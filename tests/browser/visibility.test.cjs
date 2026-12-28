@@ -19,7 +19,7 @@ function start(data,answers=[],storage=new Map()) {
   const element=tag=>({tag,children:[],dataset:{enabled:'true'},append(...items){this.children.push(...items);},
     querySelector(tag){return all(this).find(n=>n.tag===tag);},replaceChildren(...items){this.children=items;},setAttribute(){},focus(){this.focused=true;}});
   const events={};
-  const document={addEventListener:(name,fn)=>events[name]=fn,createElement:element,getElementById:id=>nodes[id]??=element(id)};
+  const document={dispatchEvent:e=>events[e.type]?.(e),addEventListener:(name,fn)=>events[name]=fn,createElement:element,getElementById:id=>nodes[id]??=element(id)};
   const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   const fetch=async(url,request)=>{
     let status=url.startsWith('api/rows')?404:200, body=await data;
@@ -39,11 +39,30 @@ function start(data,answers=[],storage=new Map()) {
     return {ok:status===200,status,headers:new Map([['X-OUF-Review-Actor','a'.repeat(64)]]),json:async()=>body,clone(){return this;}};
   };
   vm.runInNewContext(asset('published-data.js').toString('utf8'),{
-    document,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
+    document,Event,CustomEvent,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
     crypto:require('node:crypto'),confirm:()=>true,setTimeout:(fn,ms)=>timers.push(Object.assign(fn,{ms})),clearTimeout:()=>{}});
   const all=node=>[node,...node.children.flatMap(all)];
   return {events,withdraw:()=>all(nodes["withdrawal-body"]),nodes,posts,timers,next,text:()=>all(nodes['visibility-body']).map(n=>n.textContent).filter(Boolean).join(' '),items:()=>all(nodes['visibility-body']),click:text=>all(nodes['visibility-body']).find(n=>n.textContent===text).onclick()};
 }
+test('apre dalla sezione internet una colonna chiusa al caricamento solo dopo la decisione',async()=>{
+  const selected=columns.slice(0,1);
+  const p=start({...view,selected,state:{...view.state,open:{columns:selected,links:[]}}},['CARD','APPROVED']);
+  await ready();
+  let updates=0;
+  p.events['ouf-visibility-changed']=()=>updates++;
+  p.events['ouf-open-column']({detail:{iri:columns[1]}});
+  assert.equal(p.posts.length,0);
+  assert.equal(p.items().filter(n=>n.tag==='input')[1].checked,true);
+  p.click('Controlla le modifiche');
+  await ready();
+  assert.deepEqual(p.posts[0].sent.openColumns,columns);
+  assert.equal(updates,0);
+  p.next({...view,state:{...view.state,number:1,stateHash:'nuovo'},card});
+  p.click('Approva l’apertura');
+  await ready();
+  assert.equal(updates,1);
+  assert.equal(p.posts.length,2);
+});
 test('anche senza righe, stesse spunte e collegamento solo con decisione THS',async()=>{
   const p=start(view,['CARD','APPROVED']);
   await ready();

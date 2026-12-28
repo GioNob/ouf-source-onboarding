@@ -284,6 +284,15 @@
   let spot=note, leavingOpen=false, reason='', leavingShown;
   let page, slot, submitting=false, shown, timer, polls=0, read;
   const draft=new Map();
+  let chooseOpening, stableVisibility, returnToInternet=false;
+  document.addEventListener('ouf-open-column',event=>{
+    const iri=event.detail.iri;
+    if (submitting || !page?.owner || page.busy || page.withdrawn || page.confirmation || !chooseOpening) {
+      message('L’apertura richiede la scheda disponibile e il permesso di chi ha approvato i dati.');
+      return;
+    }
+    returnToInternet=chooseOpening(iri);
+  });
   const when=stamp=>new Date(stamp).toLocaleString('it-IT');
   // The history can name a column of an earlier version. A person never reads a technical address.
   const listed=(ids,known,other)=>[...new Set(ids.flatMap(id=>known?.[id]?.length ? known[id] : [other]))].join(', ');
@@ -383,6 +392,20 @@
       effect();
     };
     if (draft.size) effect();
+    chooseOpening=iri=>{
+      const box=checks.get(iri);
+      if (!box || box.disabled) {
+        message('Questa colonna non è disponibile per l’apertura. Aggiorna lo stato.');
+        return false;
+      }
+      box.checked=true;
+      form.onchange();
+      const missing=page.dependencies[iri].filter(id=>!checks.get(id)?.checked);
+      message(missing.length?'Per aprirla seleziona anche '+names(missing)+'.':
+        'Hai indicato «'+names([iri])+'». Premi «Controlla le modifiche», poi approva l’apertura.');
+      box.focus();
+      return true;
+    };
     button(form,'Controlla le modifiche',()=>{
       const {closing,openColumns}=effect();
       if (closing.length && !confirm('Vuoi rendere riservate queste colonne? '+names(closing))) return;
@@ -482,6 +505,7 @@
     button(block,'Annulla',()=>toggle(false)).className='quiet';
   }
   function show() {
+    chooseOpening=null;
     panel.replaceChildren();
     child(panel,'h3',page.name);
     byId('visibility-title').textContent=!page.withdrawn ? 'Cambia che cosa è pubblico' :
@@ -708,6 +732,9 @@
       const actor=response.headers.get('X-OUF-Review-Actor');
       const currentSlot=actor && 'ouf-visibility:'+actor+':'+practice;
       if (slot && slot!==currentSlot) {
+        stableVisibility=null;
+        returnToInternet=false;
+        draft.clear();
         reason='';
         reviewed=null;
         leavingOpen=false;
@@ -729,6 +756,16 @@
       panel.inert=leaving.inert=false;
       if (page.withdrawn) spot=note;
       if (feedback) message(typeof feedback==='function' ? feedback() : feedback);
+      if (!page.withdrawn && !timer && !page.busy && !page.closing && !page.hidden && page.state) {
+        const hash=page.state.stateHash;
+        if (stableVisibility && stableVisibility!==hash) {
+          const event=new Event('ouf-visibility-changed');
+          event.returnToInternet=returnToInternet;
+          document.dispatchEvent(event);
+          returnToInternet=false;
+        }
+        stableVisibility=hash;
+      }
       const job=pending();
       if (job && job.body.practice===practice && ['','/confirm','/decide',WITHDRAW].includes(job.path)) send(job.path,null,job);
     } catch {

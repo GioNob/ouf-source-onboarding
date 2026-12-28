@@ -5,6 +5,11 @@ import static it.comune.trieste.ouf.onboarding.application.RowCsvPractice.Phase.
 import org.junit.jupiter.api.Test;
 
 class RowCsvStateTest {
+  @Test void identicalIsNotSupersededInChat() {
+    var reply=CsvPracticeState.of(CURRENT).observe(java.util.Map.of("state","CURRENT"));
+    assertThat(reply.get("workflowState").toString()).isEqualTo("CURRENT");
+  }
+
   @Test void renewalIsOneRecordedTransitionAndCannotReopenAPass() {
     IN_REVIEW.check(IN_REVIEW);
     assertThatThrownBy(()->IN_REVIEW.check(PASS)).isInstanceOf(RuntimeException.class);

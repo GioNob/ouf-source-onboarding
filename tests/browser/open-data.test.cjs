@@ -26,12 +26,13 @@ function start(data,preview={},io={}) {
   let focused;
   const element=tag=>({tag,children:[],append(child){child.parentNode=this;this.children.push(child);},
     replaceChildren(){this.children=[];},setAttribute(k,v){this[k]=v;},focus(){focused=this;}});
-  const document={dispatchEvent:e=>io.notify?.(e.type),createElement:element,getElementById:id=>nodes[id]??=element(id),
+  const document={dispatchEvent:e=>io.notify?.(e.type,e.detail),createElement:element,getElementById:id=>nodes[id]??=element(id),
     addEventListener(name,fn){if(io.events) io.events[name]=fn;}};
   const fetch=async(url,request)=>{
     if (request.method==='GET') return {ok:true,headers:{get:()=>io.actor || 'a'.repeat(64)},json:async()=>io.read?io.read(url):data};
     const sent=JSON.parse(request.body);
     calls.push({url,sent,headers:request.headers});
+    if (url.endsWith('prepare') && io.prepare) return io.prepare(sent);
     if (url.endsWith('stop') && io.stop) return io.stop(sent);
     if (url.endsWith('preview')) {
       if (io.previewError) return {ok:false,status:io.previewError};
@@ -40,7 +41,7 @@ function start(data,preview={},io={}) {
     }
     return {ok:true,json:async()=>({})};
   };
-  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch},Event,document,location:{search:'?practice='+practice},
+  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch,publication:(...args)=>io.turn=args},CustomEvent,Event,document,location:{search:'?practice='+practice},
     Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:io.confirm || (()=>true),
     setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
@@ -55,6 +56,105 @@ function start(data,preview={},io={}) {
   }
   return {calls,items,find,box,timers,keydown,focus:()=>focused,text:()=>items().map(n=>n.textContent || '').join(' '),click:s=>find(s).onclick()};
 }
+function online() {
+  const data=structuredClone(view);
+  data.form.columns=[col('prima'),col('seconda',{open:false,label:'Significato'})];
+  data.signals=[];
+  const selected=[{node:'record',iri:'urn:prima',header:'prima'}];
+  data.input={hvd:'NO',answer:'THINGS',reason:'Dati verificati',columns:selected};
+  Object.assign(data.state,{status:'ACTIVE',rule:{columns:selected},published:{url:'https://public.example',publishedAt:'2026-07-14T08:15:00Z',rows:1}});
+  return data;
+}
+test('il file online si confronta con la regola pubblicata, non con la bozza',async()=>{
+  const data=online(), io={};
+  data.form.columns[1].open=true;
+  data.rule={columns:data.form.columns};
+  const p=start(data,{},io);
+  await wait();
+  assert.match(io.turn[2],/1 colonna.*1 colonna ora pubblica/);
+  assert.match(p.text(),/10:15.*prima/);
+  p.click('Aggiorna il file su internet');
+  assert.match(p.text(),/Ora pubblica, non ancora nel file su internet/);
+  assert.equal(p.box('seconda · Significato').checked,false);
+
+  assert.match(io.turn[2],/1 colonna ora pubblica/);
+  const added=p.box('seconda · Significato');
+  added.checked=true;
+  const update=p.items().find(n=>n.textContent==='Aggiorna il file su internet');
+  if (update && !update.hidden) update.onclick();
+  assert.equal(p.box('seconda · Significato').checked,true);
+});
+for (const rejected of [false,true]) test('apertura e nuovo invio con risposte conservate, 409 '+rejected,async()=>{
+  let data=online(),requested;
+  const io={events:{},read:url=>url.includes('refresh=true')?{...data,form:null,verifying:true}:data,
+    notify:(name,detail)=>{if (name==='ouf-open-column') requested=detail;},
+    prepare:sent=>sent.visibilityHash===data.visibilityHash?{ok:true,json:async()=>({})}:
+      {ok:false,status:409,json:async()=>({code:'OPEN_DATA_DRAFT_CHANGED'})}};
+  const p=start(data,{},io);
+  await wait();
+  p.click('Cambia');
+  completeCatalog(p);
+  const title=p.items().find(n=>n.parentNode?.textContent==='Titolo');
+  title.value='Titolo modificato';
+  if (!rejected) {
+    p.click('Apri la colonna «seconda»');
+    assert.equal(requested.iri,'urn:seconda');
+    assert.equal(p.calls.length,0);
+  }
+  data=structuredClone(data);
+  data.visibilityHash='nuovo';
+  data.form.columns[1].open=true;
+  if (rejected) {
+    p.items().find(n=>n.tag==='form').onsubmit({preventDefault(){}});
+  } else io.events['ouf-visibility-changed']();
+  await wait();
+  while (p.timers.length) { await p.timers.shift()(); await wait(); }
+  if (rejected) {
+    assert.match(p.text(),/visibilità.*file.*non è cambiato/i);
+    assert.doesNotMatch(p.text(),/oppure/);
+  }
+  const check=p.box('seconda · Significato');
+  assert.ok(!check.checked && !check.disabled);
+  check.checked=true;
+  check.onchange();
+  p.items().find(n=>n.tag==='form').onsubmit({preventDefault(){}});
+  await wait();
+  assert.equal(p.calls.at(-1).sent.visibilityHash,'nuovo');
+  assert.equal(p.calls.at(-1).sent.input.title,'Titolo modificato');
+  assert.equal(p.calls.at(-1).sent.input.columns.length,2);
+});
+test('rientro dalla scheda di apertura direttamente sulle scelte senza preparare la bozza',async()=>{
+  let data=online();
+  const io={events:{},read:()=>data};
+  const p=start(data,{},io);
+  await wait();
+  p.click('Apri la colonna «seconda»');
+  data=structuredClone(data);
+  data.visibilityHash='aperta';
+  data.form.columns[1].open=true;
+  io.events['ouf-visibility-changed']({returnToInternet:true});
+  await wait();
+  assert.ok(p.find('Prepara la bozza'));
+  assert.equal(p.box('seconda · Significato').checked,false);
+  assert.equal(p.focus().tag,'internet-status');
+  assert.equal(p.calls.length,0);
+});
+test('un 409 conserva anche le spunte che richiedono decisioni sulle singole righe',async()=>{
+  const data=online();
+  data.signals=[{...data.form.columns[0],signal:'NEW_VALUE'}];
+  const p=start(data,{},{prepare:()=>({ok:false,status:409})});
+  await wait();
+  p.click('Cambia');
+  completeCatalog(p);
+  const box=p.box('prima');
+  box.checked=true;
+  box.onchange();
+  p.items().find(n=>n.tag==='form').onsubmit({preventDefault(){}});
+  await wait();
+  assert.equal(p.calls.length,1);
+  assert.equal(p.box('prima').checked,true);
+  assert.match(p.text(),/bozza è cambiata.*file.*non è cambiato/i);
+});
 test('nessuna risposta iniziale, riservate, persone, intestazioni e posizioni',async()=>{
   const p=start(view);
   await wait();
@@ -301,6 +401,12 @@ test('Cambia ripristina la colonna scelta e il nome nel file dopo Ho guardato',a
   assert.ok(p.box('nome').checked);
   assert.ok(p.items().some(i=>i.value==='nome' && !i.disabled && !i.parentNode.hidden));
 });
+test('la bozza rifiutata spiega il motivo e lascia intatto il file pubblicato',async()=>{
+  const p=start({...draft,state:{...draft.state,draft:{status:'REFUSED',code:'COLUMN_NOT_OPEN'}}});
+  await wait();
+  assert.match(p.text(),/colonna.*riservata.*file.*non è cambiato/i);
+  assert.ok(p.find('Cambia'));
+});
 for(const [change,reason,action] of [
   [{status:'COMPUTING'},/in preparazione/, 'Aggiorna lo stato'],
   [{status:'REFUSED'},/rifiutata/, 'Cambia'],
@@ -453,8 +559,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'7698df91e8ba4d4c24a564e821a85aa6138bc28f2ee86839590cdbfe9a7afa06',
-    '097065f8bfde1e32aa9cfc636723ce7dfaf506d06d3336a813a37c98b36831f4');
+  same(asset('published-data.js'),'8114f358d6bf5a0611d3888b080fbbb7cb354e124f6b34834f0824ab72cfa8ea',
+    'c5dbd0fc42cc395a9034da8ea1100003f8068b4e0b7fd5f06750978502735ca5');
   same(asset('published-data.css'),'759cd6fb0d3d659ae33caaaa4028d020c67f782d74e3de7239ad31f9b8db6dab',
     '266bb64f8d7bc1bc6f215507100587a9d2069a18c0f14783f4eebead7d2962f9');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),

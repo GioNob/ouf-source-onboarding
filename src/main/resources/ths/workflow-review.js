@@ -479,7 +479,7 @@
       sessionStorage.removeItem(slot);
       busy=false; controls();
       status('Verifica riuscita. Esamina le differenze e conferma quando sei pronto.');
-      if (focus) $(focus)?.focus();
+      if (focus && focus!=='approve') $(focus)?.focus();
     } catch { suspend('refused'); }
   }
 
@@ -601,12 +601,15 @@
     const {card,article}=item;
     const columns=article.meanings.rows.filter(r=>decided(r.choice)).map(r=>({ordinal:r.column.ordinal,...r.choice}));
     if (!columns.length) return null;
+    const complete=article.meanings.ready() && !pendingRows(rowBook(card)) &&
+      (!article.meanings.confirmChoices || item.job.confirmed);
     return JSON.stringify({contract:'ouf.csv-meaning-selection.v1',configurationHash:card.configuration_hash,
-      expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),complete:article.meanings.ready(),columns});
+      expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),complete:!!complete,columns});
   }
   function finishMeaning(item,job,text) {
     restoringMeanings=false;
     item.editing=false;
+    item.closing=false;
     item.job=null;
     const view=item.article.meanings;
     for (const row of view.rows) {
@@ -697,9 +700,13 @@
         row.notice=lost?'La proposta è cambiata. Scegli di nuovo.':'Questa colonna è cambiata in un’altra finestra. Controlla la scelta mostrata.';
         if (!lost) row.pending=edit;
         conflict=true;
+      } else if (!decided(edit.choice)) {
+        row.choice={...choice,open:undefined};
+        row.review='Scegli di nuovo chi potrà leggerla.';
       } else {
+        row.review='';
         row.choice=choice;
-        changed ||= decided(choice);
+        changed=true;
       }
       row.sync?.();
     }
@@ -719,7 +726,7 @@
     }
     if (job.rejected) view.showConflicts(job.rejected,job.reasons);
     else view.update();
-    if (focus?.id) {
+    if (focus?.id && focus.id!=='approve') {
       if (focusedRow>=0 && view.rows[focusedRow]) view.build(view.rows[focusedRow]);
       const target=$(focus.id) || $(focus.id.startsWith('row-')?'rows-title':'column-'+focusedRow);
       target?.focus({preventScroll:true});
@@ -727,7 +734,7 @@
       else window.scrollTo(0,position);
     } else window.scrollTo(0,position);
     finishMeaning(current,job,!canApprove(current)?'Scheda aggiornata. Controlla lo stato della pratica.':
-      view.recordProblem?'Controlla l’avviso accanto ad «Approva».':
+      view.recordProblem?'Controlla l’avviso accanto ad «Approva e pubblica».':
       job.rejected?'Controlla le colonne indicate e correggi la scelta.':
       job.rowsRefused?job.rowsRefused:
       job.rows && !job.receipt?'Scheda aggiornata. Controlla quali righe entrano prima di approvare.':
@@ -768,6 +775,10 @@
       const command=job.body && JSON.parse(job.body);
       // The choices on the rows are always the complete ones, and always verified.
       const whole=job.rows || command?.complete;
+      if (item && whole && (item.card.meaningReview.sameFile || item.card.listVersion?.mode==='REPLACE')) {
+        item.closing=true;
+        controls();
+      }
       const signal=AbortSignal.timeout(Math.max(1,Math.min(60000,job.started+86400000-Date.now())));
       let auth=item;
       if (!item || job.read || job.attempts>1) {
@@ -858,7 +869,7 @@
         const newer=view.rows.some(r=>decided(r.choice) && !sameChoice(r.choice,sent.get(r.column.ordinal)));
         view.showConflicts(groups,job.reasons);
         if (newer) view.recordProblem='';
-        finishMeaning(item,job,view.recordProblem?'Controlla l’avviso accanto ad «Approva».':
+        finishMeaning(item,job,view.recordProblem?'Controlla l’avviso accanto ad «Approva e pubblica».':
           groups.flat().length?'Controlla le colonne indicate e correggi la scelta.':
           'Il salvataggio non è riuscito. Controlla e correggi le scelte.');
         if (expired(item.card)) return readMeaning(item);
@@ -869,7 +880,7 @@
         return;
       }
       if (response.status!==200 || !Number.isInteger(result.version) || result.version<command.expectedVersion) throw new Error();
-      if (!job.rows && whole && result.state==='CURRENT') return stopMeaning(item,job,alreadyCurrent);
+      if (whole && result.state==='CURRENT') return stopMeaning(item,job,alreadyCurrent);
       const sent=new Map((command.columns || []).map(({ordinal,...choice})=>[ordinal,choice]));
       const verified=result.state==='IN_REVIEW' && whole && uuid.test(result.challengeId) &&
         Number.isInteger(result.revision) && typeof result.configurationHash==='string';
@@ -897,7 +908,7 @@
           view.showConflicts(result.conflicts,result.conflictReasons);
           finishMeaning(item,job,result.conflicts.length?'Le tue scelte sono salvate. Controlla le colonne indicate.':'Le tue scelte sono salvate.');
           if (expired(card)) return readMeaning(item);
-          if (view.ready() || Object.values(job.edits).some(edit=>decided(edit.choice))) queueMeanings(item);
+          if (!view.confirmChoices && view.ready() && !pendingRows(rowBook(card)) || Object.values(job.edits).some(edit=>decided(edit.choice))) queueMeanings(item);
           return;
         }
       }
@@ -1037,7 +1048,10 @@
       confirmChoices.type='button';
       confirmChoices.onclick=()=>{
         const item=cards.get(card.challenge_id);
-        if (item && !item.stale && !busy && item.card===card && view.ready()) queueMeanings(item);
+        if (!item || !canApprove(item) || busy || item.card!==card || !view.ready() || pendingRows(rowBook(card))) return;
+        item.closing=true;
+        meaningJob(item).confirmed=true;
+        queueMeanings(item);
       };
     }
     if (card.meaningReview.baseUnavailable)
@@ -1072,13 +1086,15 @@
       const base=meaningChoice(column,column.choice,warning);
       const previous=editable && !card.meaningReview.baseUnavailable && column.published;
       const suggested=previous && meaningChoice(column,{...previous,checked:false,open:previous.open && !warning},warning);
+      const review=!column.choice && suggested && previous.open && warning ? 'Controlla i dati personali e scegli di nuovo chi potrà leggerla.' : '';
+      if (review) suggested.open=undefined;
       const box=element('section','',list);
       box.className='csv-column meaning-column pending-column';
       const body=element('div','',box);
       const side=element('div','',box);
       const note=element('div','',box);
       flag('FIELD',field,note);
-      return {column,field,keyView,warning,base,choice:column.choice ? base : suggested || null,suggested,box,body,side};
+      return {column,field,review,keyView,warning,base,choice:column.choice ? base : suggested || null,suggested,box,body,side};
     });
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,confirmChoices,ready:()=>!view.recordProblem &&
@@ -1182,13 +1198,14 @@
         input.onchange=()=>{ if (input.checked) select(); };
         return input;
       }
-      function change(choice) {
+      function change(choice,review='') {
         const item=cards.get(card.challenge_id);
-        if (!item || item.stale || item.card!==card || busy || !canApprove({card})) return;
+        if (!item || item.stale || item.closing || item.card!==card || busy || !canApprove({card})) return;
         row.notice=row.pending=null;
         const nextChoice=meaningChoice(column,choice,warning);
         if (!sameChoice(row.choice,nextChoice)) row.pendingCheck=false;
-        row.choice=nextChoice;
+        row.review=review;
+        row.choice=review ? {...nextChoice,open:undefined} : nextChoice;
         view.recordProblem='';
         row.sync();
         update();
@@ -1197,7 +1214,13 @@
       const buttons=options.map((option,i)=>{
         const {title,lines}=row.keyView || optionView(option,false,false);
         return radio(group,'meaning','meaning-'+ordinal+'-'+i,title || 'Proposta '+(i+1),
-          ()=>change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:false}),option,lines);
+          ()=>{
+            const keep=row.choice?.open || !!row.review;
+            const review=!keep?'':!option.openable?'Questo significato non può essere pubblico. Scegli di nuovo la visibilità o il significato.':
+              option.requiresReopening?'Questa proprietà è riservata finché non la riapri. Scegli di nuovo chi potrà leggerla.':
+              warning?'Controlla i dati personali e scegli di nuovo chi potrà leggerla.':'';
+            change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:!!keep && !review},review);
+          },option,lines);
       });
       const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Escludi questa colonna',()=>change({action:'EXCLUDE'}));
       if (warning) element('p',meaningText(warning) || 'Possibili dati personali.',body).className='warnings';
@@ -1212,7 +1235,7 @@
         element('span','Ho verificato: non contiene dati personali',label);
         checked.onchange=()=>{
           row.pendingCheck=checked.checked && !row.choice?.open;
-          if (!checked.checked && row.choice?.open) return change({...row.choice,open:false});
+          if (!checked.checked && row.choice?.open) return change({...row.choice,open:false},'Scegli di nuovo chi potrà leggerla.');
           opened.disabled=!checked.checked;
           help.hidden=checked.checked;
         };
@@ -1225,6 +1248,8 @@
       row.outside=outsideNotice(body);
       showOutside(row.outside,row.left);
       const fixed=element('p','Questa colonna resterà riservata.',body);
+      const review=element('p','',body);
+      review.className='warnings';
       const resolve=element('div','',body);
       row.sync=()=>{
         const choice=row.choice;
@@ -1248,14 +1273,19 @@
         if (reopen) reopen.hidden=!row.requiresReopening;
         buttons.forEach((b,i)=>b.checked=i===index);
         if (exclude) exclude.checked=choice?.action==='EXCLUDE';
-        privacy.hidden=!options.some(o=>o.openable) || choice?.action==='EXCLUDE' || !!choice && !options[index]?.openable;
+        review.hidden=!row.review;
+        review.textContent=row.review || '';
+        privacy.hidden=!row.review && (!options.some(o=>o.openable) || choice?.action==='EXCLUDE' || !!choice && !options[index]?.openable);
         privacy.disabled=!editable || index<0 || privacy.hidden;
-        fixed.hidden=index<0 || !!options[index]?.openable;
-        closed.checked=!privacy.hidden && choice?.open===false;
+        fixed.hidden=!!row.review || index<0 || !!options[index]?.openable;
+        closed.checked=index>=0 && choice?.open===false;
         opened.checked=choice?.open===true;
-        if (checked) checked.checked=!!choice?.checked || !!row.pendingCheck;
-        opened.disabled=!!warning && !checked.checked;
-        help.hidden=!opened.disabled;
+        if (checked) {
+          checked.checked=!!choice?.checked || !!row.pendingCheck;
+          checked.disabled=index>=0 && !options[index]?.openable;
+        }
+        opened.disabled=!options[index]?.openable || !!warning && !checked.checked;
+        help.hidden=!warning || !options[index]?.openable || !opened.disabled;
       };
       row.sync();
       row.focus=()=>{ heading.focus({preventScroll:true}); heading.scrollIntoView({block:'center'}); };
@@ -1278,7 +1308,7 @@
       else if (cards.get(card.challenge_id)?.article===article) controls();
     }
     draw();
-    if (editable) element('p','Il caricamento inizierà soltanto quando approverai la scheda.',article);
+    if (editable) element('p','Con «Approva e pubblica» avvii subito la pubblicazione.',article);
     if (card.termVerification!=='COMPLETE') element('p','Alcuni significati sono ancora da verificare.',article).className='warnings';
   }
 
@@ -1292,7 +1322,7 @@
     CHANGES_REQUESTED:'Hai chiesto modifiche a questa proposta'};
   const moment=value=>{
     const date=new Date(value);
-    return value && Number.isFinite(date.valueOf()) ? ' ('+date.toLocaleString('it-IT',{dateStyle:'long',timeStyle:'short'})+')' : '';
+    return value && Number.isFinite(date.valueOf()) ? ' ('+date.toLocaleString('it-IT',{timeZone:'Europe/Rome',dateStyle:'long',timeStyle:'short'})+')' : '';
   };
   const csvMessage=text=>text?.replace(/ (Codice |e comunica il codice )LOT_INSTALL_HELD(?::[A-Z_]+)?\.$/,
     (_,prefix)=>prefix==='Codice '?'':'.');
@@ -1316,6 +1346,7 @@
       section.className=large || csvStopped(onboardingState)?'warnings':'state';
       // Written only when it changes, or a screen reader would repeat it at every read.
       const texts=['Stato: '+(csvStates[onboardingState] || 'da verificare'),csvMessage(progress?.message) || '',
+        taken?.outcome==='APPROVED' && taken.actor ? 'Approvazione di '+taken.actor+moment(taken.at)+'.' :
         csvDecisions[taken?.outcome] ? csvDecisions[taken.outcome]+moment(taken.at)+'.' : ''];
       for (const [i,part] of [state,reason,decision].entries()) {
         if (part.textContent!==texts[i]) part.textContent=texts[i];
@@ -2035,6 +2066,7 @@
     let bar;
     view.sync=sync;
     function edit(change) {
+      if (card && cards.get(card.challenge_id)?.closing) return;
       const now=chosen();
       const next={notRecords:new Set(now.notRecords),guaranteed:new Set(now.guaranteed)};
       change(next);
@@ -2219,6 +2251,7 @@
     // The new card starts from what the server has saved: what this page shows comes back on it.
     for (const row of item.article.meanings.rows) if (decided(row.choice)) rememberMeaning(job,row);
     job.rows=true;
+    if (card.meaningReview.sameFile || card.listVersion?.mode==='REPLACE') item.closing=true;
     book.sent=book.local;
     job.body=JSON.stringify({configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),
       notRecords:[...book.local.notRecords].sort((a,b)=>a-b),guaranteed:[...book.local.guaranteed].sort().map(key=>JSON.parse(key))});
@@ -2863,6 +2896,9 @@
       if (['CREATED','OPEN','EXPIRED'].includes(card.status) && expired(card)) return 'La richiesta è scaduta.';
       if (item.stopped) return 'Controllo sospeso. Lo stato è da verificare.';
       if (item.editing && item.job?.failures) return 'Controllo in attesa. Riprenderò automaticamente.';
+      const review=view?.rows.find(r=>r.review);
+      if (review) return {text:'«'+review.field+'» · '+review.review,ordinal:review.column.ordinal,build:()=>view.build(review)};
+      if (view && pendingRows(rowBook(card)) && !item.editing) return 'Applica le scelte sulle righe prima di approvare.';
       if (item.editing && view?.ready() && !item.job?.rows) return 'Sto preparando il riepilogo finale.';
       if (view && !view.recordProblem) {
         const conflict=view.rows.find(r=>r.problem || r.notice);
@@ -2922,7 +2958,16 @@
     $('outside').className=message ? 'warnings' : '';
     $('outside').hidden=!message;
     if (($('outside').textContent || '')!==message) $('outside').textContent=message;
-    const described=['zeroPublic','outside','approvalReason'].filter(id=>$(id).className).join(' ');
+    const summary=$('publicationSummary'), card=items[0]?.card;
+    summary.hidden=!card?.csvPractice || $('approve').disabled;
+    if (!summary.hidden) {
+      const included=rows.length ? rows.filter(r=>r.choice.action!=='EXCLUDE').map(r=>[r.field,r.choice.open && !r.requiresReopening]) :
+        card.rowModel.plan.leaves.filter(l=>l.action==='INCLUDE').map(l=>[l.field,l.dataAccessLabel==='OPEN']);
+      const names=open=>included.filter(([field,readable])=>(readable && !outside.includes(field))===open)
+        .map(([field])=>'«'+field+'»').join(', ') || 'nessuna';
+      summary.textContent='Leggibili da tutti · '+names(true)+'. Riservate · '+names(false)+'. Con l’approvazione avvii subito la pubblicazione.';
+    }
+    const described=['zeroPublic','outside','approvalReason'].filter(id=>$(id).className).concat(summary.hidden?[]:['publicationSummary']).join(' ');
     if (described) $('approve').setAttribute('aria-describedby',described);
     else $('approve').removeAttribute?.('aria-describedby');
   }
@@ -2946,7 +2991,10 @@
     const items = selected(); $('actions').disabled = busy || items.length === 0;
     if (items.some(item=>item.card.personalWarnings || item.card.meaningReview)) $('refresh').disabled=busy || items.some(item=>item.card.meaningReview && item.editing);
     for (const item of items) if (item.card.personalWarnings || item.card.meaningReview) {
-      item.article.inert=busy || !!item.pendingDecision;
+      item.article.inert=busy || !!item.pendingDecision || !!item.closing;
+      const view=item.article.meanings;
+      if (view?.confirmChoices) view.confirmChoices.disabled=item.article.inert || !canApprove(item) ||
+        !view.ready() || pendingRows(rowBook(item.card));
       rowBooks.get(item.card.onboarding_version_id || item.card.challenge_id)?.view?.sync?.();
       if (item.stale || item.card.status==='CREATED' && expired(item.card))
         for (const field of item.article.querySelectorAll?.('input, button, textarea') || []) field.disabled = true;
@@ -2954,6 +3002,7 @@
     const flagged = items.some(item => item.flags.some(flag => flag.box.checked));
     const reason=approvalReason(items,flagged);
     $('approve').disabled=!!reason;
+    if (reason) approvalKey=null;
     $('approvalReason').textContent=reason.text || reason;
     if (reason.build) {
       const link=element('a',reason.key?' Vai alla colonna chiave':' Vai alla colonna '+(reason.ordinal+1),$('approvalReason'));
@@ -2987,8 +3036,8 @@
     if (csvCard?.meaningReview) {
       $('title').textContent=decidedCsv ? 'Caricamento della tabella' : 'Esamina il caricamento della tabella';
       $('intro').textContent=decidedCsv ? 'Qui trovi lo stato della pratica e le scelte registrate nella scheda.' : 'Scegli che cosa rappresenta ogni colonna. Resta riservata finché non scegli «Rendi pubblica». Puoi cambiare le scelte fino all’approvazione.';
-      $('approve').textContent='Approva il caricamento';
     }
+    if (csvCard) $('approve').textContent='Approva e pubblica';
     const zero=items.some(item=>(!item.card.meaningReview || item.article.matchesAccess()) && noPublicColumns(item));
     $('zeroPublic').className=zero ? 'warnings' : ''; $('zeroPublic').hidden=!zero;
     $('zeroPublic').textContent=zero ? zeroMessage : '';
@@ -3019,7 +3068,8 @@
     if (card.status==='EXPIRED' || ['OPEN','CREATED'].includes(card.status) && expired(card)) return turn('expired');
     if (item.stopped || item.paused) return turn('unknown');
     if (item.waitTerms) return turn('checking','Verifico i significati nel registro.');
-    if (card.csvPractice && card.status==='CONFIRMED' && card.progress?.next?.action==='POLL') return turn('loading');
+    if (card.csvPractice && card.status==='CONFIRMED' && card.progress?.next?.action==='POLL')
+      return turn('loading','Pubblicazione in corso'+(card.decision?.actor?' · Avviata da '+card.decision.actor+moment(card.decision.at):'')+'.');
     if (state==='VISIBLE') return turn('published',null,article.publishedLink?.hidden ? null : article.publishedLink);
     if (csvStopped(state)) return turn('blocked',csvMessage(card.progress?.next?.userMessage));
     if (['CANCELLED','CANCELED','REVOKED'].includes(state)) return turn('cancelled');
@@ -3032,8 +3082,10 @@
       return turn('terms','Premi «Apri la revisione del lotto».',()=>article.querySelector('a[href^="?challenge="]'));
     if (card.progress?.activationProgress?.humanBudgetGrantAvailable && item.reason && $('budget').disabled)
       return turn('recovery','Scrivi il motivo, poi premi «'+$('budget').textContent+'».',item.reason);
+    if (article.meanings?.rows.some(r=>r.review) && reason.build)
+      return turn('choices',reason.text,()=>{ reason.build(); return $('column-'+reason.ordinal); });
     if (item.editing || item.pendingDecision || restoringMeanings) return turn('checking');
-    if (article.meanings?.confirmChoices && article.meanings.ready())
+    if (article.meanings?.confirmChoices && !article.meanings.confirmChoices.disabled)
       return turn('choices',reason,article.meanings.confirmChoices);
     if (semantic && !item.checkbox) {
       if (!item.updateBatch) turn('unknown');
@@ -3042,6 +3094,8 @@
     if (semantic && !items.length) return turn('review','Seleziona la proposta, poi premi «'+$('approve').textContent+'».',item.checkbox);
     for (const id of ['complete','resume','budget','changes','approve']) {
       const field=$(id);
+      if (id==='approve' && card.csvPractice && !field.disabled)
+        return turn('review','Con «Approva e pubblica» avvii subito la pubblicazione.',$('publicationSummary'));
       if (!field.hidden && !field.disabled) return turn('review','Premi «'+field.textContent+'».',field);
     }
     if (card.csvPractice && card.progress?.next?.action==='BLOCKED') return turn('blocked');
@@ -3638,6 +3692,27 @@
   $('changes').hidden = semantic; $('changes').onclick = () => decide('changes');
   $('budget').hidden = semantic;
   $('budget').onclick = () => decide('budget');
+  // A press must start and finish on the same enabled card. Leave pointer and assistive clicks native.
+  let approvalKey=null;
+  const approve=$('approve');
+  const cancelPress=()=>{ approvalKey=null; };
+  approve.onblur=cancelPress;
+  document.addEventListener?.('visibilitychange',cancelPress);
+  window.addEventListener?.('blur',cancelPress);
+  approve.onkeydown=event=>{
+    if (!['Enter',' '].includes(event.key)) return;
+    event.preventDefault();
+    if (!event.repeat && !busy && !approve.disabled && !document.hidden && document.activeElement===approve)
+      approvalKey={key:event.key,card:selected()[0]?.card};
+  };
+  approve.onkeyup=event=>{
+    if (!['Enter',' '].includes(event.key)) return;
+    event.preventDefault();
+    const press=approvalKey;
+    cancelPress();
+    if (press?.key===event.key && press.card===selected()[0]?.card && !busy && !approve.disabled &&
+        !document.hidden && document.activeElement===approve) approve.click();
+  };
   $('approve').onclick = () => {
     if ($('approve').disabled) return;
     if (selected().some(noPublicColumns) &&

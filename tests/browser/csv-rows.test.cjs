@@ -85,7 +85,7 @@ async function visit(answer,run,start='?challenge='+first) {
     await new Promise(resolve=>server.close(resolve));
   }
 }
-const approve=page=>page.getByRole('button',{name:'Approva il caricamento'});
+const approve=page=>page.getByRole('button',{name:'Approva e pubblica'});
 const total=(page,text)=>page.locator('.csv-rows-total').filter({hasText:text}).waitFor();
 
 test('the person reads which rows enter, answers with the keyboard and approves what was counted again',async()=>{

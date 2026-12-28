@@ -26,6 +26,7 @@ enum CsvPracticeState {
   /** Approved, then stopped for a recorded reason. The message names it. */
   STOPPED(State.APPROVED,Reason.READINESS_BLOCKED,Action.NONE),
   PUBLISHED(State.ACTIVE,Reason.PUBLICATION_ACTIVE,Action.NONE),
+  CURRENT(State.CURRENT,Reason.CSV_ALREADY_CURRENT,Action.NONE),
   /** Another practice of the same person publishes the same content. */
   REPLACED(State.SUPERSEDED,Reason.PUBLICATION_SUPERSEDED,Action.NONE),
   /** The authorization was withdrawn, or the source disabled before the publication. */
@@ -51,7 +52,7 @@ enum CsvPracticeState {
       case CHANGES_REQUESTED -> CHANGES_REQUESTED;
       case IN_REVIEW -> IN_REVIEW;
       case REJECTED -> REJECTED;
-      case CURRENT -> REPLACED;
+      case CURRENT -> CURRENT;
       case APPROVED -> LOADING;
     };
   }

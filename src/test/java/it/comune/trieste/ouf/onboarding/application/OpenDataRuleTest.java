@@ -45,6 +45,22 @@ class OpenDataRuleTest {
     input.putArray("rows");
   }
 
+  @Test void openingAloneInvalidatesThePreviousPrepareRequest() {
+    var journal=JSON.createObjectNode();
+    journal.putObject("state").put("number",1).put("stateHash",hash(model)).putNull("draft");
+    var current=JSON.createObjectNode().put("stateHash",hash(visible));
+    var body=JSON.createObjectNode().put("baseNumber",1).put("baseHash",hash(model))
+        .put("draftVersion",OpenDataWire.draftVersion(journal)).put("visibilityHash",hash(visible));
+    OpenData.prepareBase(body,journal,current);
+    current.put("stateHash",hash(visible.deepCopy().put("number",1)));
+    var conflict=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+        ()->OpenData.prepareBase(body,journal,current));
+    assertEquals(409,conflict.status().value());
+    assertEquals("OPEN_DATA_DRAFT_CHANGED",conflict.code());
+    body.set("visibilityHash",current.get("stateHash"));
+    OpenData.prepareBase(body,journal,current);
+  }
+
   OpenDataFamilies families() {
     return new OpenDataFamilies(model,SETTINGS,release,this::familyReply);
   }
@@ -63,6 +79,18 @@ class OpenDataRuleTest {
   }
   OpenDataRule form() { return new OpenDataRule(new VisibilityPlan(model,empty),visible,families(),empty); }
   ObjectNode build() { return form().build(input,empty,empty); }
+  @Test void aRestrictedColumnCanJoinTheFileOnlyAfterItsOpening() {
+    model.withObject("/source").put("mode","CSV");
+    model.withArray("/plan/groups").addObject().put("action","INCLUDE").putArray("key");
+    model.withObject("/plan/nodes/0/path/0").putArray("key");
+    for (var leaf:model.at("/plan/leaves"))
+      ((ObjectNode)leaf).put("policyRef",RowV2.CSV_POLICY).put("dataAccessLabel","RESTRICTED");
+    input.withArray("columns").add(key.deepCopy().put("iri","urn:reserved").put("header","extra"));
+    rejects();
+    var plan=new VisibilityPlan(model,empty);
+    visible.set("open",plan.target(List.of("urn:item","urn:reserved")));
+    assertEquals("extra",build().at("/columns/1/header").asText());
+  }
   @Test void headerStaysInAnswersForTheSameColumnOnlyAndNeverGoesToUdp() {
     var column=key.deepCopy().put("iri","urn:cognome");
     input.putArray("columns").add(column.deepCopy().put("header","a"));

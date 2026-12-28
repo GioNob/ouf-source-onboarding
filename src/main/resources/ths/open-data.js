@@ -30,21 +30,37 @@ function internetNotice(parent,kind,count) {
   const labels = {PREPARE:'Bozza richiesta', PREPARE_DONE:'Richiesta ricevuta', APPROVE:'Pubblicazione richiesta',
     APPROVE_DONE:'Pubblicazione confermata', REJECT:'Bozza rifiutata', STOP:'Rimozione richiesta',
     STOP_DONE:'Rimozione confermata', STOP_DELAYED:'Rimozione ancora in attesa dopo 24 ore', REFUSED:'Richiesta non applicata'};
-  function explanation(code, n) {
-    return ({
-      EXCLUDED_ROWS_UNKNOWN:'Non riconosco '+n+' righe che avevi lasciato fuori. Controlla la bozza prima di pubblicare.',
-      COLUMNS_CHANGED:'Le colonne sono cambiate. Rivedi la scelta.',
-      INVALID_OPEN_DATA_RULE:'Una delle scelte approvate non è più valida. Rivedi la scheda.',
-      COLUMN_NOT_OPEN:'Una colonna è riservata. Toglila dalla scelta.',
-      LOCATION_NOT_ACCEPTED:'Controlla se le posizioni possono indicare la casa di qualcuno.',
-      EMPTY:'La tabella non contiene righe.',
-      TOO_MANY_HELD:'Ci sono troppe righe da decidere ('+n+'). Il file precedente resta su internet.',
-      ROWS_TO_DECIDE:'Righe da decidere · '+n+'. Controllale nella bozza.'
-    })[code] || 'Non sono riuscito a preparare il file. Le tue scelte vanno bene. Puoi riprovare.';
+  function explanation(code,n,refused=false) {
+    const [reason,action]=({
+      EXCLUDED_ROWS_UNKNOWN:['Non riconosco '+n+' righe che avevi lasciato fuori.','Controlla la bozza prima di pubblicare.'],
+      COLUMNS_CHANGED:['Le colonne sono cambiate.','Rivedi la scelta.'],
+      INVALID_OPEN_DATA_RULE:['Una delle scelte approvate non è più valida.','Rivedi la scheda.'],
+      COLUMN_NOT_OPEN:['Una colonna è riservata.','Toglila dalla scelta.'],
+      LOCATION_NOT_ACCEPTED:['Le posizioni potrebbero indicare la casa di qualcuno.','Controllale.'],
+      EMPTY:['La tabella non contiene righe.'],
+      TOO_MANY_HELD:['Ci sono troppe righe da decidere ('+n+').','Il file precedente resta su internet.'],
+      ROWS_TO_DECIDE:['Righe da decidere · '+n+'.','Controllale nella bozza.']
+    })[code] || ['Non sono riuscito a preparare il file.','Puoi riprovare.'];
+    if (refused) return 'Bozza rifiutata. '+reason+' Il file già su internet non è cambiato. Premi «Cambia» per rivedere le scelte.';
+    return action?reason+' '+action:reason;
   }
   const key = c => ({node:c.node,iri:c.iri});
   const same = (a,b) => a?.node===b.node && a.iri===b.iri;
-  const date = t => new Date(t).toLocaleString('it-IT');
+  const date = t => new Date(t).toLocaleString('it-IT',{timeZone:'Europe/Rome'});
+  const caption=c=>c.label && c.label!==c.field ? c.field+' · '+c.label : c.field;
+  const online=()=>page.state?.published && page.state.rule?.columns;
+  const missing=c=>c.open && !c.personal && Array.isArray(online()) && !online().some(s=>same(s,c));
+  function publicationGap() {
+    const absent=page.form?.columns.filter(missing) || [];
+    const count=n=>n===1?'1 colonna':n+' colonne';
+    return absent.length?'Il file su internet ha '+count(online().length)+'. '+count(absent.length)+
+      (absent.length===1?' ora pubblica non c’è ancora.':' ora pubbliche non ci sono ancora.'):'';
+  }
+  function opening(row,c) {
+    add(row,'small',c.linkClosed?'Il collegamento è riservato.':'La colonna è riservata e non può uscire su internet.');
+    button(row,'Apri la colonna «'+c.field+'»',()=>
+      document.dispatchEvent(new CustomEvent('ouf-open-column',{detail:{iri:c.iri}})));
+  }
   const slug = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
     .replace(/[^a-z0-9]+/g,'-').slice(0,80).replace(/^-|-$/g,'');
   function suggestHeader(field,used) {
@@ -108,8 +124,7 @@ function internetNotice(parent,kind,count) {
     return box;
   }
   function problem(error) {
-    return error===409?'La bozza è cambiata, è scaduta, oppure l’indirizzo internet è già di un’altra pubblicazione, anche ritirata. '+
-        'Rileggi le risposte salvate, o scegli un altro nome nell’indirizzo, prima di preparare una nuova bozza.':
+    return error===409?'La bozza è cambiata. Il file già su internet non è cambiato.':
       error===422?'Controlla la risposta sulle persone, il motivo, i segnali e i nomi delle colonne.':
       error===403?'Non puoi modificare questa pubblicazione.':
       error===413?'La scelta è troppo grande. Riduci il numero di righe da decidere.':
@@ -117,6 +132,16 @@ function internetNotice(parent,kind,count) {
       'Il servizio è occupato o non risponde. Riprova fra poco.';
   }
   let errors, editor, reviewActor;
+  let updating, reviewChoices;
+  function reread(rejected=false,back=false,input) {
+    if (closed || removal || removing) return;
+    if (editor) editor.prepare.disabled=true;
+    updating={rejected,back,input};
+    polls=0;
+    message('Verifico la visibilità delle colonne.');
+    return refresh(false,!rejected);
+  }
+  document.addEventListener('ouf-visibility-changed',event=>reread(false,event?.returnToInternet));
   function changed(text,blocked=false) {
     const {banner,prepare}=editor;
     banner.replaceChildren();
@@ -246,6 +271,7 @@ function internetNotice(parent,kind,count) {
   function stop() {
     if (closed || removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
     editor=null;
+    updating=null;
     removal ??= {id:crypto.randomUUID(),attempts:0,due:0};
     return sendStop();
   }
@@ -255,7 +281,7 @@ function internetNotice(parent,kind,count) {
   }
   const unsent=new Map();
   async function command(action,data={}) {
-    if (closed || removal || sending) return;
+    if (closed || removal || updating || sending) return;
     sending=true;
     body.inert=true;
     clearTimeout(timer); timer=null;
@@ -276,21 +302,29 @@ function internetNotice(parent,kind,count) {
       }
     } catch (e) {
       if (turn===generation) {
-        guide('unknown');
-        message('Salvataggio non confermato.',true);
-        if (editor && e===409) changed(problem(e));
-        else failure(e,null,()=>refresh(true));
+        if (e===409) return reread(true,false,data.input);
+        if ([400,403,413,422].includes(e)) {
+          const reason=e===422?'Le risposte non sono valide. Controlla il modulo.':
+            e===400?'Il servizio non ha accettato la richiesta. Controlla il modulo.':problem(e);
+          const text=reason+' Il file già su internet non è cambiato.';
+          guide('blocked',text);
+          message(text,true);
+        } else {
+          guide('unknown');
+          message('Salvataggio non confermato.',true);
+          failure(e);
+        }
       }
     } finally { if (!removing) { sending=false; body.inert=false; } }
   }
 
-  function choices(seen=new Map(),rows=page.input?.rows || [],acceptedSignals=page.input?.accepted || []) {
+  function choices(seen=new Map(),rows=page.input?.rows || [],acceptedSignals=page.input?.accepted || [],local) {
     clearTimeout(timer);
     errors?.replaceChildren();
     if (page.cardHash && !page.state.published && !page.publishing)
       message('Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».');
     body.replaceChildren();
-    const f=page.form, saved=page.input || {}, signals=page.signals || [];
+    const f=page.form, saved=local?.input || page.input || {}, signals=page.signals || [];
     if (f.person) {
       add(body,'p','Questa tabella riguarda persone. La pubblicazione su internet di queste tabelle è disattivata.');
       return;
@@ -332,6 +366,7 @@ function internetNotice(parent,kind,count) {
     add(columns,'p','Le colonne riservate non escono. Anche un segnale in una colonna riservata può fermare una riga.');
     const checks=[], accepts=[];
     const headers=new Set(['id',...(saved.columns || []).map(c=>c.header)]);
+    const localHeaders=local?.headers;
     f.columns.forEach(c=>{
       const row=add(columns,'div',undefined,'column');
       const available=c.open && !c.personal;
@@ -340,12 +375,14 @@ function internetNotice(parent,kind,count) {
       if (available && c.warning) flags.add('HEADER');
       if (available && c.location) flags.add('LOCATION');
       const previous=saved.columns?.find(s=>same(s,c));
-      const title=c.label && c.label!==c.field?c.field+' · '+c.label:c.field;
-      const box=check(row,title,available && !flags.size && (!!previous || !saved.columns && !c.previousWarning));
+      const title=caption(c);
+      const box=check(row,title,available && !flags.size && (!!previous || !saved.columns && !missing(c) && !c.previousWarning));
+      if (missing(c)) add(row,'small','Ora pubblica, non ancora nel file su internet');
       if (available && c.previousWarning && !flags.size)
         add(row,'small','Al caricamento alcuni valori hanno richiesto una verifica. Controlla la colonna prima di sceglierla.');
       box.disabled=!available;
-      if (!available && !local) add(row,'small',c.personal?'Riguarda una persona. Non può uscire.':'Riservata. Non esce.');
+      if (!c.open && !local) opening(row,c);
+      if (c.personal) add(row,'small','Riguarda una persona. Non può uscire.');
       const overridable=[];
       for (const signal of flags) {
         add(row,'small',reasons[signal] || 'Segnale da verificare');
@@ -375,7 +412,8 @@ function internetNotice(parent,kind,count) {
         else if (!removed && (previous || confirmed) && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
       };
       updateBox();
-      const header=edit(row,'Nome nel file',previous?.header || suggestHeader(c.field,headers),63);
+      if (localHeaders && previous && !box.disabled) box.checked=true;
+      const header=edit(row,'Nome nel file',previous?.header ?? localHeaders?.find(h=>same(h,c))?.header ?? suggestHeader(c.field,headers),63);
       header.setAttribute('aria-label','Nome nel file \u00b7 '+title);
       header.pattern='[a-z][a-z0-9_]{0,62}';
       const toggle=()=>{header.disabled=!box.checked; header.parentNode.hidden=!box.checked;};
@@ -387,9 +425,9 @@ function internetNotice(parent,kind,count) {
     const catalog=group(rest,'Scheda di catalogo');
     const title=page.name.replace(/\.[^.]+$/,'').replace(/[_-]/g,' ').slice(0,200);
     const fields={
-      title:edit(catalog,'Titolo',saved.title || title,200),
-      description:edit(catalog,'Descrizione',saved.description || (f.meaning?title+' · '+f.meaning:title),4000,true),
-      name:edit(catalog,'Nome nell’indirizzo internet',saved.name || slug(title),80),
+      title:edit(catalog,'Titolo',saved.title ?? title,200),
+      description:edit(catalog,'Descrizione',saved.description ?? (f.meaning?title+' · '+f.meaning:title),4000,true),
+      name:edit(catalog,'Nome nell’indirizzo internet',saved.name ?? slug(title),80),
       theme:select(catalog,'Tema',Object.fromEntries(Object.entries(f.themes).map(([id,title])=>{
         const description=f.themeDescriptions?.[id];
         return [id,description?title+' · '+description:title];
@@ -430,8 +468,9 @@ function internetNotice(parent,kind,count) {
       }
     }
     const prepare=add(rest,'button','Prepara la bozza');
-    editor={banner,prepare};
-    guide('internet','Scegli che cosa pubblicare, poi premi «Prepara la bozza».',()=>body.querySelector('input:enabled,select:enabled') || prepare);
+    editor={banner,prepare,read:()=>({seen,input:answersNow(),
+      headers:checks.map(({c,header})=>({...key(c),header:header.value}))})};
+    guide('internet',[publicationGap(),'Scegli che cosa pubblicare, poi premi «Prepara la bozza».'].filter(Boolean).join(' '),()=>body.querySelector('input:enabled,select:enabled') || prepare);
     prepare.type='submit';
     function update() {
       const some=answer==='SOME_ROWS';
@@ -482,13 +521,11 @@ function internetNotice(parent,kind,count) {
       }
       return true;
     }
-    form.onsubmit=e=>{
-      e.preventDefault();
-      if (rest.hidden || prepare.disabled || closed || !validate()) return;
+    function answersNow() {
       const input=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]));
       input.answer=answer;
       input.reason=reason.value;
-      if (answer==='SOME_ROWS') {
+      if (answer==='SOME_ROWS' && lists[which.value]) {
         input.criterion=key(lists[which.value]);
         input.out=exclude.filter(([,b])=>b.checked).map(([id])=>id).sort();
       }
@@ -497,7 +534,12 @@ function internetNotice(parent,kind,count) {
         (x.signal!=='FORMULA' || input.columns.some(col=>same(col,x.c))))
         .map(x=>({...key(x.c),signal:x.signal}));
       input.rows=rows.filter(row=>retained.get(row.id)?.checked!==false);
-      sendRule(input);
+      return input;
+    }
+    form.onsubmit=e=>{
+      e.preventDefault();
+      if (rest.hidden || prepare.disabled || closed || updating || !validate()) return;
+      sendRule(answersNow());
     };
   }
   function sendRule(input) {
@@ -514,18 +556,18 @@ function internetNotice(parent,kind,count) {
   }
   function report() {
     const f=page.form, r=page.rule, d=page.state.draft, input=page.input;
-    const blocker=d.status==='REFUSED'?'Bozza rifiutata. Premi «Cambia» per rivedere le scelte.':
+    const blocker=d.status==='REFUSED'?explanation(d.code,d.notIncluded,true):
       d.status==='COMPUTING'?'Bozza in preparazione.':
       !Array.isArray(d.signals)?'Bozza incompleta, mancano gli avvisi.':
       !Number.isInteger(d.rows) || d.rows<0?'Non conosco il numero di righe.':
       !page.ready && d.rows>0?'Bozza non pronta.':'';
     if (blocker) {
       message(blocker);
-      if (d.status==='REFUSED') guide('internet','Premi «Cambia» per rivedere le scelte.',button(body,'Cambia',()=>choices()));
+      if (d.status==='REFUSED') guide('internet',blocker,button(body,'Cambia',()=>choices()));
       else follow();
       return;
     }
-    const label=s=>{const c=f.columns.find(c=>same(c,s)); return c?.label || c?.field || 'Colonna riservata';};
+    const label=s=>{const c=f.columns.find(c=>same(c,s)); return c ? caption(c) : 'Colonna riservata';};
     const emptyHeld=d.rows===0 && d.toDecide>0;
     const pending=d.toDecide>0;
     const partialWarning=pending?(d.toDecide===1?'1 riga su '+(d.rows+1)+' aspetta':d.toDecide+' righe su '+(d.rows+d.toDecide)+' aspettano')+
@@ -566,6 +608,7 @@ function internetNotice(parent,kind,count) {
     const confirmArea=add(body,'div');
     let viewed=false,viewedOut=page.state.waiting?.code!=='EXCLUDED_ROWS_UNKNOWN',dirty=false,version=0;
     const accepted=[...(input.accepted || [])];
+    reviewChoices=()=>({seen,input:{...input,accepted,rows:[...decisions.values()]}});
     function confirmFile() {
       confirmArea.replaceChildren();
       const next=dirty?'Premi «Aggiorna la bozza».':
@@ -573,8 +616,9 @@ function internetNotice(parent,kind,count) {
         !d.rows?'La bozza è vuota. Cambia le scelte per includere almeno una riga.':
         !viewedOut?'Apri «Righe escluse» prima di approvare.':
         !viewed?'Controlla «Vedi il file».':'Per approvare premi «Pubblica su internet».';
-      guide('internet',next,()=>[...body.querySelectorAll('button')].find(b=>next.includes('«'+b.textContent+'»')) || body);
-      const state=page.state.published?'Il file è su internet.':'Il file non è ancora su internet.';
+      const gap=publicationGap();
+      guide('internet',gap?gap+' '+next:next,()=>[...body.querySelectorAll('button')].find(b=>next.includes('«'+b.textContent+'»')) || body);
+      const state=gap || (page.state.published?'Il file è su internet.':'Il file non è ancora su internet.');
       message(pending && !dirty ? partialWarning+' '+(emptyHeld || !viewedOut || !viewed?next:'Apri «Righe da decidere».')+' '+state : state+' '+next);
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
@@ -739,7 +783,8 @@ function internetNotice(parent,kind,count) {
     guide('publishing',page?.stopping?'Verifico la rimozione da internet.':'Verifico la pubblicazione su internet.');
     timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls++*1000));
   }
-  function show(editing) {
+  function show(editing,local) {
+    reviewChoices=null;
     const state=page.state;
     errors=null;
     actions.replaceChildren();
@@ -757,6 +802,17 @@ function internetNotice(parent,kind,count) {
       for (const item of page.history) add(history,'p',[date(item.at),item.actor==='UDP'?'Servizio dati':item.actor,
         labels[item.kind] || 'Modifica',item.reviewOffice?'Dubbio registrato nella pratica':''].filter(Boolean).join(' · '));
     }
+    const behind=publicationGap();
+    if (active && publicFile) {
+      add(actions,'p',downloads);
+      if (publicFile.url.startsWith('https://')) add(actions,'a',publicFile.url).href=publicFile.url;
+      const fields=online()?.map(c=>{
+        const field=page.form?.columns.find(s=>same(s,c))?.field;
+        return field && field!==c.header ? field+' ('+c.header+')' : c.header;
+      });
+      add(actions,'p','Ultima edizione · '+date(publicFile.publishedAt)+' · Righe pubblicate · '+publicFile.rows+
+        (fields?' · Colonne nel file · '+fields.join(', '):''));
+    }
     if (page.verifying) {
       message(page.stopping?'Rimozione in corso. Attendo la conferma.':
         page.reason && !['SERVICE','DATABASE'].includes(page.reason)?
@@ -765,11 +821,6 @@ function internetNotice(parent,kind,count) {
       follow();
       return;
     }
-    if (active && publicFile) {
-      add(actions,'p',downloads);
-      if (publicFile.url.startsWith('https://')) add(actions,'a',publicFile.url).href=publicFile.url;
-      add(actions,'p','Ultima edizione · '+date(publicFile.publishedAt)+' · Righe pubblicate · '+publicFile.rows);
-    }
     if (state?.waiting) add(actions,'p',explanation(state.waiting.code,state.waiting.rows),'notice');
     if (page.waiting || page.pending) {
       message(page.stopping?'Rimozione in corso. Attendo la conferma.':page.pending?
@@ -777,14 +828,30 @@ function internetNotice(parent,kind,count) {
       follow();
       return;
     }
-    message(page.result==='REFUSED'?problem(409):active?(publicFile?'Il file è su internet.':'Il file è in aggiornamento.'):
-      state.status==='STOPPED'?'Il file è stato tolto da internet.':'Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».');
+    message(page.result==='REFUSED'?'La richiesta non è stata applicata. Il file già su internet non è cambiato. Rivedi le scelte.':
+      behind || (active?(publicFile?'Il file è su internet.':'Il file è in aggiornamento.'):
+      state.status==='STOPPED'?'Il file è stato tolto da internet.':'Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».'));
     if (!page.form) return guide('done');
+    if (local) return choices(local.seen,local.input.rows,local.input.accepted,local);
     if (page.form.person || editing) return choices();
     if (page.cardHash) return report();
-    if (state.draft?.status==='REFUSED') add(body,'p',explanation(state.draft.code,state.draft.notIncluded),'notice');
+    if (state.draft?.status==='REFUSED') add(body,'p',explanation(state.draft.code,state.draft.notIncluded,true),'notice');
     if (active && state.waiting && page.input) button(body,'Rivedi le righe',()=>sendRule(page.input));
-    if (active) { guide('done'); button(body,'Cambia',()=>choices()); }
+    if (active) {
+      if (behind) {
+        const update=button(actions,'Aggiorna il file su internet',()=>editor ? editor.prepare.focus() : choices(),'primary');
+        guide('internet',behind+' Premi «Aggiorna il file su internet».',update);
+      } else guide('done');
+      button(body,'Cambia',()=>choices());
+      for (const c of page.form.columns) {
+        if (missing(c)) add(body,'p',caption(c)+' · Ora pubblica, non ancora nel file su internet');
+        if (!c.open && c.iri!=='urn:ouf:csv:local-key:v1') {
+          const row=add(body,'div');
+          add(row,'strong',caption(c));
+          opening(row,c);
+        }
+      }
+    }
     else {
       choices();
       // Nothing is waiting for the person: the internet is a further choice.
@@ -802,6 +869,31 @@ function internetNotice(parent,kind,count) {
       if (page && (data.state?.status!==page.state?.status || !!data.state?.published!==!!page.state?.published ||
           data.result!==page.result || !!data.publishing!==!!page.publishing ||
           !!data.stopping!==!!page.stopping || !!data.pending!==!!page.pending)) exposureChanged();
+      if (updating) {
+        if (actor!==reviewActor || !actor) {
+          updating=null;
+          guide('unknown');
+          if (editor) changed('È cambiato l’accesso alla pratica.',true);
+          return;
+        }
+        // The forced read schedules verification. Only the subsequent full page carries the new hashes.
+        if (data.verifying || data.pending || data.waiting || !data.form || !data.visibilityHash) return follow();
+        const {rejected,back,input}=updating;
+        const local=editor?.read() || reviewChoices?.() || (input && {input});
+        const visibilityChanged=data.visibilityHash!==page.visibilityHash;
+        const expired=page.expires && Date.parse(page.expires)<=Date.now();
+        updating=null;
+        editor=null;
+        page=data;
+        show(back,local);
+        if (rejected) {
+          const cause=visibilityChanged?'La visibilità delle colonne è cambiata.':expired?'La bozza è scaduta.':'La bozza è cambiata.';
+          const text=cause+' Il file già su internet non è cambiato. Controlla le scelte e premi «Prepara la bozza».';
+          message(text,true);
+          guide('internet',text,editor?.prepare);
+        } else if (back) get('internet-status').focus();
+        return;
+      }
       if (editor && editor!==replace) {
         errors?.replaceChildren();
         if (actor!==reviewActor) changed('È cambiato l’accesso alla pratica.',true);
@@ -830,7 +922,7 @@ function internetNotice(parent,kind,count) {
       } else {
         area.hidden=false;
         failure(e,()=>refresh(editing,force));
-        if (([408,429,502,503,504].includes(e) || ['TypeError','TimeoutError'].includes(e?.name)) && !editor && polls<128) {
+        if (([408,429,502,503,504].includes(e) || ['TypeError','TimeoutError'].includes(e?.name)) && (!editor || updating) && polls<128) {
           guide('retry');
           const delay=Math.max(readAfter-Date.now(),ThsSession.backoff?.(polls) || 5000);
           polls++;

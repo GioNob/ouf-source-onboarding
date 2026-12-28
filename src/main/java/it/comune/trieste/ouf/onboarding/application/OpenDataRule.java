@@ -48,6 +48,7 @@ final class OpenDataRule {
       if("dataset".equals(node)) continue;
       var c=new Key(node,iri).json().put("field",field.asText()).put("subject",families.subject(node))
           .put("open",open.contains(iri) && links.containsAll(paths.getOrDefault(node,List.of())))
+          .put("linkClosed",open.contains(iri) && !links.containsAll(paths.getOrDefault(node,List.of())))
           .put("personal",families.reaches(node,iri,config.personRoots()))
           .put("warning",RowCsvAccess.warning(field.asText(),Collections.emptyIterator())!=null)
           .put("previousWarning",plan.warnings.has(field.asText()))

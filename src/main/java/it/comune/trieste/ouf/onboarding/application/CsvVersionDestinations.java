@@ -7,6 +7,8 @@ import java.util.*;
 import static it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.*;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import org.springframework.http.HttpStatus;
 import java.time.Instant;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -81,6 +83,14 @@ final class CsvVersionDestinations {
 
   /** The practice holds a share lock on the source. Never use the opening selector as evidence of today's head. */
   Optional<CsvIdentityPlan.Base> latest(CsvVersions.Owner owner,String source) {
+    // UDP can already have moved the head, even before its receipt reaches Onboarding.
+    if (db.sql("""
+        select exists(select from ouf_onboarding.csv_execution x
+          join ouf_onboarding.csv_practice p using(practice_id)
+          where p.tenant_id=:t and p.source_id=:s and
+            (x.phase in ('EXECUTING','PROMOTING') or x.observed_head is not null and x.visible_head is null))
+        """).param("t",owner.tenant()).param("s",source).query(Boolean.class).single())
+      throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_PROMOTION_PENDING","CSV_PROMOTION_PENDING");
     return db.sql("select p.practice_id,b.bundle_ref "+OWNED+" and p.source_id=:s")
         .param("t",owner.tenant()).param("i",owner.issuer()).param("u",owner.subject()).param("s",source)
         .query((r,i)->JSON.createObjectNode().put("mode","REPLACE").put("sourceId",source)

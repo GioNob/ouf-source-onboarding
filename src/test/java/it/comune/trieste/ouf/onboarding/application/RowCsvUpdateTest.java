@@ -99,8 +99,11 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       boolean replace=entry.start.has("continuity");
       var out=entry.result.put("comparisonRef",entry.ref).put("state","READY").put("openedAt",entry.opened.toString())
           .put("expiresAt",entry.opened.plus(7,ChronoUnit.DAYS).toString()).put("effectsHash",hash(request)).put("uncertain",0);
-      out.putObject("counts").put("rows",rows).put("represented",entering.size()).put("heldRows",rows-entering.size()).put("excluded",0)
-          .put("identicalCopies",0).put("notRecords",0).put("new",entering.size()-recognized).put("recognized",recognized)
+      int notRecords=0;
+      for (var group:entry.groups.values()) for (var item:group.get("items"))
+        if ("!NOT_A_RECORD".equals(item.path("group").asText())) notRecords++;
+      out.putObject("counts").put("rows",rows).put("represented",entering.size()).put("heldRows",rows-entering.size()-notRecords).put("excluded",0)
+          .put("identicalCopies",0).put("notRecords",notRecords).put("new",entering.size()-recognized).put("recognized",recognized)
           .put("returned",0).put("kept",kept).put("ceased",absent.size()-kept);
       if(replace) out.putObject("visibilityBase").put("number",0).put("stateHash",hash(entry.start));
       else out.putNull("visibilityBase");
@@ -286,6 +289,31 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     }
   }
 
+  private Map<String,Object> changedRows(Practice p,PrincipalContext human,RowCsvChoices choices) {
+    var challenge=(UUID)p.review.get("challengeId");
+    var cmd=new RowCsvChoices.Command((String)p.review.get("configurationHash"),(int)p.review.get("version"),
+        UUID.randomUUID(),choices,Map.of());
+    doAnswer(call->{
+      call.<Runnable>getArgument(2).run();
+      var request=call.getArgument(1,ObjectNode.class);
+      int version=request.get("expectedVersion").asInt();
+      p.basis=request.get("basis").deepCopy();
+      p.page(version,0,PAGE);
+      var receipt=csv.attest(()->p.worker(RowModelService.ATTEST),p.scope,version,p.callback().put("expectedVersion",version));
+      return JSON.createObjectNode().put("state",receipt.state()).put("version",receipt.version()).put("receiptRef",receipt.id().toString());
+    }).when(semantic).assessCsv(eq(owner),any(),any());
+    assertThat(csv.rows(human,challenge,p.scope.practiceRef(),cmd)).containsEntry("state","VERIFYING");
+    csv.resumeOne(owner);
+    for (int n=0;n<40;n++) {
+      var stale=catchThrowableOfType(DomainFailure.class,()->card(p));
+      assertThat(stale).isNotNull();
+      if (!"VERIFYING".equals(stale.properties().get("state")))
+        return csv.rows(human,challenge,p.scope.practiceRef(),cmd);
+      comparisons.resume();
+    }
+    throw new AssertionError("Comparison did not finish");
+  }
+
   @Test void identicalSelectionClosesOnceAgainstThePublicationVisibleAtConfirmation() throws Exception {
     ReflectionTestUtils.setField(csv,"columnAccess",true);
     ReflectionTestUtils.setField(csv,"meaningEnabled",true);
@@ -310,12 +338,31 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       assertThat(csv.meanings(human,challenge,id,command)).isEqualTo(answer);
       var read=csv.read(same.user,same.id,id);
       assertThat(read).containsEntry("message",answer.get("message")).doesNotContainKeys("challengeId","reviewUrl");
+      assertThat(read.get("workflowState").toString()).isEqualTo("CURRENT");
       assertThat(JSON.valueToTree(read).at("/next/action").asText()).isEqualTo("DONE");
       assertThatThrownBy(()->card(same)).isInstanceOfSatisfying(DomainFailure.class,f->
           assertThat(JSON.valueToTree(f.properties()).at("/closed/reason").asText()).isEqualTo("CURRENT"));
       assertThat(db.sql("select count(*) from ouf_onboarding.csv_execution where practice_id=:p")
           .param("p",id).query(Integer.class).single()).isZero();
       assertThat(visible(first.id)).isEqualTo(first.scope.practiceRef()+" ACTIVE");
+
+      // Restore the published rows after confirming the columns on a different set of rows.
+      var edited=file("M1;Uno","M2;Due");
+      var columns=meaningReview(edited);
+      edited.review=changedRows(edited,human,new RowCsvChoices(new TreeSet<>(List.of(1)),Set.of()));
+      assertThat(edited.review).containsEntry("state","IN_REVIEW");
+      columns.put("configurationHash",(String)edited.review.get("configurationHash")).put("expectedVersion",(int)edited.review.get("version"));
+      edited.review=csv.meanings(human,(UUID)edited.review.get("challengeId"),edited.scope.practiceRef(),RowCsvMeaningsTest.parseChoice(columns));
+      assertThat(edited.review).containsEntry("state","IN_REVIEW");
+      assertThat(changedRows(edited,human,RowCsvChoices.NONE)).containsEntry("state","CURRENT");
+
+      var outdated=file("M1;Uno","M2;Due");
+      var proposal=RowCsvMeaningsTest.parseChoice(meaningReview(outdated));
+      when(semantic.catalog(owner)).thenReturn(new RowSemantic.Release(outdated.release.catalog(),
+          JSON.getNodeFactory().textNode(UUID.randomUUID().toString())));
+      assertThatThrownBy(()->csv.meanings(human,(UUID)outdated.review.get("challengeId"),outdated.scope.practiceRef(),proposal))
+          .isInstanceOf(DomainFailure.class);
+      when(semantic.catalog(owner)).thenReturn(outdated.release);
 
       var old=file("M1;Uno","M2;Due");
       var oldChoices=RowCsvMeaningsTest.parseChoice(meaningReview(old));
@@ -327,7 +374,12 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
           RowCsvMeaningsTest.parseChoice(changed));
       approve(quick,null);
       quick.publish();
-      new Load(quick,2,load).run();
+      var promoting=new Load(quick,2,load);
+      promoting.untilOutcome();
+      promoting.promoteAtUdp();
+      assertThatThrownBy(()->csv.meanings(human,(UUID)old.review.get("challengeId"),old.scope.practiceRef(),oldChoices))
+          .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(503));
+      promoting.confirmPromotion();
       assertThat(csv.meanings(human,(UUID)slow.review.get("challengeId"),slow.scope.practiceRef(),pending))
           .containsEntry("state","CURRENT");
       assertThat(csv.meanings(human,(UUID)old.review.get("challengeId"),old.scope.practiceRef(),oldChoices))
@@ -837,10 +889,18 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     }
 
     void promote() {
+      promoteAtUdp();
+      confirmPromotion();
+    }
+
+    void promoteAtUdp() {
       for (String key:List.of("sequenceNo","lotId","ingestionRunId")) head.set(key,lot.get(key));
       head.set("outcomeHash",outcome.get("outcomeHash"));
       head.put("visibleHash",hash(JSON.createArrayNode().add("visible").add(head.get("outcomeHash"))));
       udp.promoted(p);
+    }
+
+    void confirmPromotion() {
       next("VISIBLE");
       comparisons.resume(); // The published version learns its generation.
     }

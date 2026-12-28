@@ -306,10 +306,12 @@ test('published choices use ordinary save without carrying checks or approval',a
   columns[3].published={action:'EXCLUDE'};
   const ui=await page((path,o)=>o.method?response(412,{}):response(200,data));
   assert.ok(meaningNode(ui,'meaning-0-0').checked);
-  assert.ok(meaningNode(ui,'private-1').checked && !meaningNode(ui,'checked-1').checked);
+  assert.ok(!meaningNode(ui,'private-1').checked && !meaningNode(ui,'checked-1').checked);
   assert.ok(meaningNode(ui,'private-2').checked && meaningNode(ui,'exclude-3').checked);
   assert.ok(ui.nodes.some(n=>n.textContent==="L'ultima volta era pubblica. Verifica i valori per renderla di nuovo pubblica."));
   assert.ok(ui.nodes.some(n=>n.textContent==='Come nella versione pubblicata.'));
+  assert.match(ui.context.turn[1],/Altezza.*scegli di nuovo/i);
+  choose(ui,'private-1');
   await ui.tick();
   const body=JSON.parse(posts(ui)[0].options.body);
   assert.equal(body.contract,'ouf.csv-meaning-selection.v1');
@@ -372,6 +374,120 @@ test('a fresh check allows one click to publish and unflagged columns keep their
   choose(ui,'checked-1');
   choose(ui,'public-1');
   assert.ok(meaningNode(ui,'public-1').checked);
+});
+test('cambiare significato mantiene la lettura pubblica se consentita',async()=>{
+  const data=meaningData(2);
+  data.card.personalWarnings={};
+  const ui=await page(()=>response(200,data));
+  choose(ui,'meaning-1-0');
+  choose(ui,'public-1');
+  choose(ui,'meaning-1-1');
+  assert.ok(meaningNode(ui,'public-1').checked);
+  await ui.tick();
+  assert.equal(JSON.parse(posts(ui)[0].options.body).columns[0].open,true);
+});
+for (const personal of [true,false]) test('visibilità da rivedere, dati personali '+personal,async()=>{
+  const data=meaningData(2);
+  if (!personal) {
+    data.card.personalWarnings={};
+    data.card.meaningReview.columns[1].options[1].openable=false;
+  }
+  const ui=await page(()=>response(200,data));
+  choose(ui,'meaning-0-0');
+  choose(ui,'meaning-1-0');
+  if (personal) choose(ui,'checked-1');
+  choose(ui,'public-1');
+  choose(ui,'meaning-1-1');
+  assert.ok(!meaningNode(ui,'private-1').checked && !meaningNode(ui,'public-1').checked);
+  assert.match(ui.context.turn[1],/Altezza.*scegli di nuovo/i);
+  await ui.tick();
+  assert.equal(JSON.parse(posts(ui)[0].options.body).complete,false);
+  choose(ui,'private-1');
+  assert.ok(meaningNode(ui,'private-1').checked);
+});
+test('il significato già chiuso richiede una nuova scelta di visibilità',async()=>{
+  const data=meaningData(2);
+  data.card.personalWarnings={};
+  data.card.meaningReview.columns[1].options[1].requiresReopening=true;
+  const ui=await page(()=>response(200,data));
+  choose(ui,'meaning-1-0');
+  choose(ui,'public-1');
+  choose(ui,'meaning-1-1');
+  assert.match(ui.context.turn[1],/riservata.*scegli di nuovo/i);
+  assert.ok(!meaningNode(ui,'private-1').checked && !meaningNode(ui,'public-1').checked);
+});
+test('riepilogo e pubblicazione immediata, senza approvazione da un tasto tenuto premuto',async()=>{
+  const data=verifiedChoices(), col=data.card.meaningReview.columns[2];
+  col.choice={action:'SELECT',optionId:col.options[0].optionId,open:true};
+  const ui=await page(()=>response(200,data)), button=ui.fields.approve;
+  assert.equal(button.textContent,'Approva e pubblica');
+  assert.match(ui.fields.publicationSummary.textContent,/Leggibili.*Fioritura.*Riservate.*Inventario/);
+  assert.match(ui.context.turn[1],/subito/);
+  assert.notEqual(ui.context.turn[2],button);
+  for (const key of ['Enter',' ']) {
+    let prevented=false;
+    button.onkeydown({key,repeat:true,preventDefault(){prevented=true;}});
+    assert.ok(prevented);
+  }
+  assert.equal(posts(ui).length,0);
+  let activations=0;
+  button.click=()=>activations++;
+  button.focus();
+  for (const key of ['Enter',' ']) {
+    const event={key,preventDefault(){}};
+    button.onkeydown(event);
+    button.onblur();
+    button.onkeyup(event);
+    assert.equal(activations,0);
+  }
+  const event={key:'Enter',preventDefault(){}};
+  button.onkeydown(event);
+  button.onkeyup(event);
+  assert.equal(activations,1);
+});
+test('chi ha approvato e ora italiana anche durante la pubblicazione',async()=>{
+  const data=verifiedChoices();
+  Object.assign(data.card,{status:'CONFIRMED',onboardingState:'APPROVED',progress:{next:{action:'POLL'}},
+    decision:{outcome:'APPROVED',actor:'Operatrice',at:'2026-07-14T08:15:00Z'}});
+  const ui=await page(()=>response(200,data));
+  assert.match(ui.context.turn[1],/in corso.*Operatrice/);
+  assert.ok(ui.nodes.some(n=>/Operatrice.*10:15/.test(n.textContent)));
+});
+function sameReview() {
+  const data=meaningData(2);
+  data.card.meaningReview.sameFile=true;
+  for (const c of data.card.meaningReview.columns)
+    c.published=c.use==='KEY'?{action:'KEEP',open:false}:{action:'SELECT',optionId:c.options[0].optionId,open:false};
+  return data;
+}
+test('un cambio su file identico resta una bozza fino a conferma esplicita',async()=>{
+  const data=sameReview();
+  const ui=await page((path,o)=>o.method?savedDraft(5,2,2):response(200,data));
+  choose(ui,'meaning-1-1');
+  await ui.tick();
+  assert.equal(JSON.parse(posts(ui)[0].options.body).complete,false);
+  assert.equal(ui.timers.size,0);
+});
+test('una riga ancora da applicare impedisce la conferma delle colonne',async()=>{
+  const data=sameReview();
+  data.card.rowCounts={rows:2,entered:2,held:0,excluded:0,codes:{}};
+  const rows={...data.card.rowCounts,choices:{notRecords:[],guaranteed:[]},editable:true,questions:[],spread:[],groups:[],
+    entering:{first:[{row:1,line:2,removable:true,cells:[],width:0}],last:[]}};
+  const ui=await page(path=>response(200,path.endsWith('/rows')?rows:data));
+  choose(ui,'row-0-1');
+  const confirm=ui.nodes.find(n=>n.textContent==='Conferma le scelte');
+  assert.ok(confirm.disabled);
+  confirm.onclick();
+  assert.equal(ui.timers.size,0);
+  assert.match(ui.context.turn[1],/righe/);
+});
+test('la richiesta che può chiudere impedisce modifiche in viaggio',async()=>{
+  const data=sameReview();
+  const ui=await page((path,o)=>o.method?new Promise(()=>{}):response(200,data));
+  ui.nodes.find(n=>n.textContent==='Conferma le scelte').onclick();
+  await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.ok(ui.nodes.find(n=>n.tag==='article').inert);
 });
 test('only the confirmed choices can close an identical update',async()=>{
   const data=meaningData(3), review=data.card.meaningReview;
@@ -458,7 +574,7 @@ test('pending privacy check respects '+remote,async()=>{
   assert.equal(meaningNode(ui,'public-1').disabled,!open);
   if (open) {
     choose(ui,'checked-1',false);
-    assert.ok(meaningNode(ui,'private-1').checked);
+    assert.ok(!meaningNode(ui,'private-1').checked);
   }
 });
 test('meanings require explicit choices including sole proposals, keys and publication',async()=>{
@@ -478,7 +594,7 @@ test('meanings require explicit choices including sole proposals, keys and publi
   choose(ui,'checked-1');
   choose(ui,'public-1');
   choose(ui,'meaning-1-1');
-  assert.ok(meaningNode(ui,'private-1').checked);
+  assert.ok(!meaningNode(ui,'private-1').checked);
   assert.ok(!meaningNode(ui,'checked-1').checked && !meaningNode(ui,'public-1').checked);
   assert.ok(meaningNode(ui,'public-1').disabled);
   assert.equal(posts(ui).length,0);
@@ -1313,6 +1429,8 @@ test('meanings without opening permission cannot carry an earlier public choice'
   const ui=await page((path,options)=>options.method?savedDraft(5,1,3):response(200,data));
   choose(ui,'meaning-1-0');choose(ui,'checked-1');choose(ui,'public-1');
   choose(ui,'meaning-1-3');await ui.tick();
+  assert.equal(posts(ui).length,0);
+  choose(ui,'private-1');await ui.tick();
   const [{open,checked}]=JSON.parse(posts(ui)[0].options.body).columns;
   assert.equal(open,false);
   assert.equal(checked,false);
@@ -2592,7 +2710,7 @@ test('a public column that stays out says why beside it, at every choice',async(
   assert.equal(ui.fields.outside.hidden,false);
   assert.equal(ui.fields.outside.textContent,'Se approvi così, chi legge non vedrà data di inizio, data di fine, anche se le hai rese pubbliche. '+
     'Il motivo è scritto accanto a ciascuna colonna.');
-  assert.equal(ui.fields.approve['aria-describedby'],'outside');
+  assert.equal(ui.fields.approve['aria-describedby'],'outside publicationSummary');
   assert.equal(ui.fields.approve.disabled,false);
   setOpen(ui,1,true);
   assert.deepEqual([2,3].map(i=>noticeOf(ui,i)),['','']);
@@ -2650,7 +2768,7 @@ test('chiave e riepilogo finale',async()=>{
   await ui.tick();
   assert.equal(ui.fields.approve.disabled,false);
   assert.equal(ui.fields.approvalReason.hidden,true);
-  assert.equal(ui.context.turn[1],'Premi «Approva il caricamento».');
+  assert.match(ui.context.turn[1],/Approva e pubblica.*subito/);
 });
 
 test('sette risposte con conflitto alle colonne 5 e 6: una sola indicazione e il punto esatto',async()=>{

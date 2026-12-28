@@ -114,6 +114,14 @@ public final class OpenData {
     return body;
   }
 
+  static void prepareBase(JsonNode body,JsonNode j,JsonNode visible) {
+    var state=j.get("state");
+    VisibilityWire.base(body,"baseNumber","baseHash");
+    fresh(draftVersion(j).equals(body.path("draftVersion").textValue())
+        && body.get("baseNumber").asLong()==state.path("number").asLong()
+        && body.get("baseHash").equals(state.get("stateHash")) && visible.get("stateHash").equals(body.get("visibilityHash")));
+  }
+
   public ObjectNode post(PrincipalContext actor,String action,byte[] bytes) {
     var body=parseBody(bytes);
     var practice=uuid(body.get("practice"));
@@ -160,10 +168,7 @@ public final class OpenData {
             && p.ref().equals(j.at("/state/bundleRef").asText()));
         var state=j.get("state");
         if(prepare) {
-          VisibilityWire.base(body,"baseNumber","baseHash");
-          fresh(draftVersion(j).equals(body.path("draftVersion").textValue())
-              && body.get("baseNumber").asLong()==state.path("number").asLong()
-              && body.get("baseHash").equals(state.get("stateHash")) && visible.get("stateHash").equals(body.get("visibilityHash")));
+          prepareBase(body,j,visible);
           var form=new OpenDataRule(plan,visible,families,j.path("signals"));
           var input=body.required("input");
           var removed=body.has("removed")?body.get("removed"):JSON.createArrayNode();
