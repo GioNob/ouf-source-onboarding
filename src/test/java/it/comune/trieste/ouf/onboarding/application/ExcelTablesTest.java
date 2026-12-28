@@ -16,6 +16,83 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.env.MockEnvironment;
 
 class ExcelTablesTest {
+  @Test void titleAboveTwoNumericColumnsAndOneRecord() throws Exception {
+    try (var book=new HSSFWorkbook()) {
+      var sheet=book.createSheet();
+      line(sheet,"Riepilogo");
+      line(sheet,"Minimo","Massimo");
+      line(sheet,1,20);
+      var p=reader.preview(bytes(book),"xls",null,null);
+      assertThat(p.headerRow()).isEqualTo(2);
+      assertThat(p.warnings()).contains("UNCERTAIN_HEADER");
+    }
+  }
+
+  @Test void yearsAboveNumericValuesAndEmptyColumn() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var sheet=book.createSheet();
+      line(sheet,2023,2024,2025);
+      for (int i=10;i<=15;i++) line(sheet,i,"",i+2);
+      var p=reader.preview(bytes(book),"xlsx",null,null);
+      assertThat(p.headerRow()).isEqualTo(1);
+      assertThat(p.columns()).extracting(ExcelTables.Column::name).containsExactly("2023","2024","2025");
+    }
+  }
+
+  @Test void similarTextRowsSuggestFirstWithWarningAndCanBeConfirmed() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var sheet=book.createSheet();
+      line(sheet,"Nome","Zona");
+      line(sheet,"Anna","Nord");
+      line(sheet,"Luca","Ovest");
+      byte[] file=bytes(book);
+      var p=reader.preview(file,"xlsx",null,null);
+      assertThat(p.headerRow()).isEqualTo(1);
+      assertThat(p.warnings()).contains("UNCERTAIN_HEADER");
+      assertThat(reader.confirm(file,"xlsx",p.choice()).origin().sheetRows()).containsExactly(2,3);
+    }
+  }
+
+  private static void line(Sheet sheet, Object... values) {
+    Row row = sheet.createRow(sheet.getPhysicalNumberOfRows());
+    for (int i=0;i<values.length;i++) {
+      if (values[i] instanceof Integer n) row.createCell(i).setCellValue(n);
+      else row.createCell(i).setCellValue((String)values[i]);
+    }
+  }
+
+  @Test void textAddressesKeepTheirHeaderEvenWhenTooLargeToConfirm() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var sheet=book.createSheet();
+      line(sheet,"CODICE STRADA","TIPO","NOME","CIVICO","BARRATO","RIONE","CIRCOSCRIZIONE");
+      for (int i=1;i<=31382;i++) {
+        line(sheet,"70","VIA","MARIO BIANCHI",String.valueOf(i),i%100==0?"A":"","07","5");
+        if (i==12 || i==31382) {
+          var preview=reader.preview(bytes(book),"xlsx",null,null);
+          if (i==12) {
+            assertThat(preview.choice()).isNotNull();
+            assertThat(preview.warnings()).doesNotContain("UNCERTAIN_HEADER");
+          } else {
+            assertThat(preview.rejection()).isEqualTo("SHEET_LIMIT");
+            assertThat(preview.choice()).isNull();
+          }
+          assertThat(preview.headerRow()).isEqualTo(1);
+        }
+      }
+    }
+  }
+
+  @Test void regularDataWithoutLabelsNeedsManualSelection() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var sheet=book.createSheet();
+      for (int i=1;i<=12;i++) line(sheet,String.valueOf(i),"VIA","07");
+      var preview=reader.preview(bytes(book),"xlsx",null,null);
+      assertThat(preview.headerRow()).isNull();
+      assertThat(preview.lines()).hasSize(12);
+      assertThat(preview.choice()).isNull();
+    }
+  }
+
   @Test void ordinaryProfileOfDerivedCsvSkipsOnlyTheDamagedRow() {
     byte[] bytes="id\r\n\"\",!EXCEL_ERROR\r\nok\r\n".getBytes(UTF_8);
     var json=new com.fasterxml.jackson.databind.ObjectMapper();

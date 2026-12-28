@@ -101,7 +101,8 @@ const notes={
   CELL_ERROR:'valore o formato non leggibile',
   EMPTY_SHEET:'Il foglio è vuoto. Scegline un altro.',
   NO_VISIBLE_SHEET:'Scegli un foglio. Nessun foglio è visibile.',
-  INVALID_HEADER:'Indica una riga di intestazione non vuota.',
+  UNCERTAIN_HEADER:'La proposta di intestazione è incerta. Controlla la riga indicata e correggila se necessario.',
+  INVALID_HEADER:'Guarda l’anteprima e inserisci il numero della riga con i nomi delle colonne.',
   MERGED_CELLS:'Ci sono celle unite nell’intestazione o nei dati. Controlla la riga scelta o separa le celle.',
   NO_DATA:'Non ci sono righe di dati dopo l’intestazione.'
 };
@@ -269,7 +270,7 @@ async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
   sendFile.textContent=proposal?'Conferma e carica':'Mostra anteprima';
   status.textContent=notes[data.rejection] || '';
   ThsSession.turn('preview',status.textContent || 'Controlla foglio, intestazione e nomi delle colonne, poi premi «Conferma e carica».',
-    ()=>proposal?sendFile:sheet);
+    ()=>proposal?sendFile:data.rejection==='INVALID_HEADER'?header:sheet);
 }
 form.addEventListener('submit', async event => {
   event.preventDefault();

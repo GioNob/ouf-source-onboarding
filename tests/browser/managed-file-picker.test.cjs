@@ -83,7 +83,8 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
          sheetIndex,headerRow,lines:[{row:headerRow,cells:['<b>nome</b>',' 001\n02 ']}],columns:[{column:1,name:'Colonna A',raw:''}],
          issues:[{row:8,column:1,code:'XLSX_TIME_GAP'}],
          limits:{columns:512,rows:10000,cells:2000000,bytes:10485760},
-         warnings:['CACHED_FORMULAS'],choice:{sheetIndex,headerRow,fingerprint:'sha256:'+'1'.repeat(64)}}:
+         warnings:['CACHED_FORMULAS','UNCERTAIN_HEADER'],choice:{sheetIndex,headerRow,fingerprint:'sha256:'+'1'.repeat(64)},
+         ...(sheetIndex===1 && !query.has('header') ? {headerRow:null,choice:null,warnings:[],columns:[],rejection:'INVALID_HEADER'} : {})}:
         {assetId:'00000000-0000-4000-8000-000000000001'}};
     }};
     const delays=[];
@@ -99,9 +100,13 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     assert.equal(nodes.lines.children[0].children[1].textContent,'<b>nome</b>');
     assert.equal(nodes.lines.children[0].children[2].children[0].textContent,' 001\n02 ');
     assert.equal(nodes.header.value,'2');
+    assert.match(nodes.warnings.children.map(n=>n.textContent).join(' '),/intestazione è incerta/);
     nodes.sheet.value='1';
     await nodes.sheet.onchange();
     assert.match(calls[1].path,/&sheet=1$/);
+    assert.equal(nodes.header.value,'');
+    assert.equal(nodes.send.textContent,'Mostra anteprima');
+    assert.match(nodes.status.textContent,/numero della riga.*nomi delle colonne/);
     nodes.header.value='3';
     nodes.header.oninput();
     await nodes.header.onchange();

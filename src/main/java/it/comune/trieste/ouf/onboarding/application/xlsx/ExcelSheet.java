@@ -32,6 +32,7 @@ final class ExcelSheet {
   private final ByteArrayOutputStream output = new ByteArrayOutputStream();
   private final DataFormatter formatter = new DataFormatter(Locale.ROOT);
   private int text;
+  private Integer proposedHeader;
 
   ExcelSheet(Request request, Workbook book) {
     this.request = request;
@@ -60,7 +61,7 @@ final class ExcelSheet {
     } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure failure) {
       if (!"ONB_EXCEL_LIMIT".equals(failure.code())) throw failure;
       output.reset();
-      return new Result(sheets,index,request.header(),lines,"SHEET_LIMIT",null);
+      return new Result(sheets,index,request.header()==null ? proposedHeader : request.header(),lines,"SHEET_LIMIT",null);
     }
   }
 
@@ -82,7 +83,10 @@ final class ExcelSheet {
       candidates.add(row);
     }
     if (candidates.isEmpty()) return new Result(sheets,index,null,lines,"EMPTY_SHEET",null);
-    int number = request.header() == null ? propose(candidates.subList(0,Math.min(12,candidates.size())),ranges) : request.header();
+    var proposal = propose(candidates.subList(0,Math.min(12,candidates.size())),ranges);
+    proposedHeader = proposal.row();
+    Integer selected = request.header()==null ? proposedHeader : request.header();
+    int number = selected==null ? 1 : selected;
     if (number < 1 || number > book.getSpreadsheetVersion().getMaxRows()) throw Failure.CHOICE.error();
     Row header = sheet.getRow(number-1);
     int position=0;
@@ -93,6 +97,9 @@ final class ExcelSheet {
       for (int c=0;c<Math.min(row.getLastCellNum(),24);c++) values.add(shorten(value(row.getCell(c),false),160));
       lines.add(new Line(row.getRowNum()+1,values));
     }
+    if (selected==null) return new Result(sheets,index,null,lines,"INVALID_HEADER",null);
+    // Confirmation reads the same row explicitly. Keep the origin fingerprint stable.
+    if (selected.equals(proposedHeader) && proposal.uncertain()) warnings.add("UNCERTAIN_HEADER");
     int width = header == null ? 0 : width(header);
     if (width < 1) return new Result(sheets,index,number,lines,"INVALID_HEADER",null);
     for (int i=position+1;i<candidates.size();i++) width=Math.max(width,width(candidates.get(i)));
@@ -134,23 +141,69 @@ final class ExcelSheet {
     return width;
   }
 
-  /** Prefer an unmerged, full row of labels followed by a run of rows that fit it. Ties go to the earliest. */
-  private static int propose(List<Row> sample, List<CellRangeAddress> ranges) {
-    int best = Integer.MIN_VALUE, proposal = sample.getFirst().getRowNum()+1;
-    for (int i = 0; i < sample.size(); i++) {
-      Row row = sample.get(i);
-      int width = width(row), labels = 0;
-      for (var cell : row) if (cell.getCellType() == CellType.STRING && !normalize(cell.getStringCellValue()).isEmpty()) labels++;
-      int score = 20*labels/width + Math.min(labels,8);
-      if (ranges.stream().anyMatch(r -> r.getFirstColumn() < width && r.getFirstRow() <= row.getRowNum()
-          && r.getLastRow() >= row.getRowNum())) score -= 50;
-      // The unmerged row just under a group can have gaps and a narrower last label.
-      if (ranges.stream().anyMatch(r -> r.getLastRow()==row.getRowNum()-1 && r.getFirstColumn()<width))
-        score+=40;
-      for (int j = i+1; j < Math.min(sample.size(),i+5); j++) score += width(sample.get(j)) <= width ? 3 : -4;
-      if (score > best) { best = score; proposal = row.getRowNum()+1; }
+  private record Proposal(Integer row, boolean uncertain) {}
+
+  /** Compare lexical values, including numbers stored as strings. Empty cells abstain. */
+  private Proposal propose(List<Row> sample, List<CellRangeAddress> ranges) {
+    int width = Math.min(request.columns(),sample.stream().mapToInt(ExcelSheet::width).max().orElse(0));
+    String[][] values = new String[sample.size()][width];
+    for (int i=0;i<sample.size();i++) for (int c=0;c<width;c++) {
+      Cell cell=sample.get(i).getCell(c);
+      try {
+        values[i][c]=cell==null ? "" : shorten(normalize(XlsxUnitReader.lexical(cell,epoch,zone,true).text()),160);
+      } catch (XlsxUnitReader.Rejected | IllegalArgumentException | IllegalStateException |
+               IndexOutOfBoundsException | ArithmeticException invalid) {
+        values[i][c]="";
+      }
     }
-    return proposal;
+    int best=Integer.MIN_VALUE, second=Integer.MIN_VALUE;
+    Proposal proposal=new Proposal(null,false);
+    for (int i=0;i<sample.size()-1;i++) {
+      int row=sample.get(i).getRowNum();
+      if (ranges.stream().anyMatch(r -> r.getFirstRow()<=row && r.getLastRow()>=row && r.getFirstColumn()<width)) continue;
+      boolean grouped=ranges.stream().anyMatch(r -> r.getLastRow()==row-1 && r.getFirstColumn()<width);
+      Set<String> names=new HashSet<>();
+      int labels=0, numeric=0, contrasts=0, repeats=0;
+      for (int c=0;c<width;c++) {
+        String label=values[i][c];
+        if (label.isEmpty()) continue;
+        labels++;
+        names.add(label.toLowerCase(Locale.ROOT));
+        boolean number=digits(label);
+        if (number) numeric++;
+        int count=0, numbers=0, min=Integer.MAX_VALUE, max=0;
+        Set<String> below=new HashSet<>();
+        for (int j=i+1;j<sample.size();j++) {
+          String v=values[j][c];
+          if (v.isEmpty()) continue;
+          count++;
+          below.add(v);
+          if (digits(v)) numbers++;
+          min=Math.min(min,v.length());
+          max=Math.max(max,v.length());
+        }
+        if (below.contains(label)) repeats++;
+        else if (!number && count>0 && numbers*4>=count*3) contrasts++;
+        else if (count>=2 && (label.length()>=max+2 || label.length()+2<=min || below.size()*2<=count))
+          contrasts++;
+      }
+      if (labels==0 || !grouped && width>1 && labels==1) continue;
+      boolean complete=names.size()==width;
+      if (!grouped && contrasts==0 && (numeric>0 || repeats>0 || !complete)) continue;
+      // Reward coverage and contrast, favour the first complete row and preserve merged groups.
+      int score=10*names.size()/width + 12*contrasts/labels - 6*repeats/labels
+          + (grouped ? 20 : 0) + (i==0 && complete ? 6 : 0);
+      if (score>best) {
+        second=best;
+        best=score;
+        proposal=new Proposal(row+1,contrasts==0 || !complete || numeric==labels || sample.size()-i==2);
+      } else second=Math.max(second,score);
+    }
+    return second!=Integer.MIN_VALUE && best-second<=2 ? new Proposal(proposal.row(),true) : proposal;
+  }
+
+  private static boolean digits(String value) {
+    return value.codePoints().allMatch(Character::isDigit);
   }
 
   private List<Column> columns(Row header, StringBuilder[] prefixes) {
