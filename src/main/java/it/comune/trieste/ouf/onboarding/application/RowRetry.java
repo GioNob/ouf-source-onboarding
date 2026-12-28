@@ -69,7 +69,12 @@ public final class RowRetry {
 
   /** The file is larger than a service of the chain admits. The same file would be refused at every attempt. */
   static boolean tooLarge(RuntimeException failure) {
-    return failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()==413;
+    return failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()==413
+        && !"INSTALLED".equals(f.reason()) && !"HEAD".equals(f.reason());
+  }
+
+  static boolean disabled(String code) {
+    return "CODELIST_VERSION_UNSUPPORTED".equals(code) || "CSV_VERSION_DISABLED".equals(code);
   }
 
   static boolean content(String code) {
@@ -82,7 +87,8 @@ public final class RowRetry {
   static boolean closes(RuntimeException failure) {
     if(failure instanceof SourceApiFetchPort.Failure f && f.httpStatus()!=0)
       return switch(f.httpStatus()) {
-        case 413,422 -> true;
+        case 413 -> tooLarge(f);
+        case 422 -> !disabled(f.reason());
         case 400,409 -> content(f.reason());
         default -> false;
       };

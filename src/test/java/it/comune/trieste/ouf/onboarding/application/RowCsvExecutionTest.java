@@ -8,6 +8,58 @@ import java.util.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 class RowCsvExecutionTest {
+  private static RuntimeException udp(String operation,int status,String code) throws Exception {
+    return RowControlGateway.csvRefusal(new RowControlGateway.Key("t","s","ONBOARDING","UDP",operation),
+        status,List.of("90"),List.of(),new java.io.ByteArrayInputStream(JSON.writeValueAsBytes(Map.of("code",code))));
+  }
+
+  @Test void finalReadsDoNotMeasureFileSize() throws Exception {
+    for(String operation:List.of("INSTALLED","HEAD")) {
+      var failure=udp(operation,413,"UNKNOWN");
+      assertThat(RowRetry.closes(failure)).isFalse();
+      assertThat(RowRetry.reason(failure)).isEqualTo("CONFIGURATION");
+      assertThat(RowCsvPractice.retryDelay(failure)).hasSeconds(90);
+    }
+    assertThat(RowRetry.closes(udp("CHECK",413,"UNKNOWN"))).isTrue();
+  }
+
+  @Test void disabledVersionsKeepApproval() throws Exception {
+    for(var failure:List.of(refusal("CODELIST_VERSION_UNSUPPORTED"),udp("CHECK",422,"CSV_VERSION_DISABLED"))) {
+      assertThat(RowRetry.closes(failure)).isFalse();
+      assertThat(RowRetry.reason(failure)).isEqualTo("CONFIGURATION");
+    }
+  }
+
+  @Test void interruptedRefusalIsAnOutage() throws Exception {
+    var key=new RowControlGateway.Key("t","s","ONBOARDING","UDP","CHECK");
+    for(int status:List.of(422,400,409)) {
+      var failure=RowControlGateway.csvRefusal(key,status,List.of("90"),List.of(),new java.io.InputStream() {
+        public int read() throws java.io.IOException { throw new java.io.EOFException(); }
+      });
+      assertThat(RowRetry.closes(failure)).isFalse();
+      assertThat(RowRetry.reason(failure)).isEqualTo("SERVICE");
+      assertThat(RowCsvPractice.retryDelay(failure)).hasSeconds(90);
+    }
+  }
+
+  @Test void permissionAndLongestDelaySurviveBothChecks() throws Exception {
+    for(int delay:List.of(0,180)) for(boolean reverse:List.of(false,true)) {
+      var service=new RowDelivery.Transient(delay,503);
+      var access=RowControlGateway.csvRefusal(new RowControlGateway.Key("t","s","ONBOARDING","UDP","CHECK"),
+          403,List.of(),List.of(),java.io.InputStream.nullInputStream());
+      var both=reverse?RowBothChecks.both(access,service):RowBothChecks.both(service,access);
+      assertThat(RowRetry.reason(both)).isEqualTo("ACCESS");
+      assertThat(RowCsvPractice.retryDelay(both)).hasSeconds(delay);
+    }
+  }
+
+  @Test void staleUdpComparisonRequiresNewApproval() throws Exception {
+    var failure=udp("CHECK",409,"CSV_BASE_CHANGED");
+    assertThat(RowRetry.closes(failure)).isTrue();
+    assertThat(failure).hasMessage(RowCsvExecution.BASE_CHANGED);
+    assertThat(RowCsvExecution.stopped(failure.getMessage(),false)).contains("rifai il confronto","approva");
+  }
+
   @Test void onlyTheUdpInstallationProblemClosesTheTwoReads() throws Exception {
     String code="{\"code\":\"LOT_INSTALL_HELD\"";
     String valid=code+",\"reason\":\"UDP_LOT_INVALID\"}";

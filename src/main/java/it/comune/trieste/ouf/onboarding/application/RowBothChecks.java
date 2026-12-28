@@ -30,13 +30,18 @@ final class RowBothChecks {
     return proofs.add(answer(second));
   }
 
-  /** The first decides, unless both only ask to wait: then the longer wait does. */
+  /** Keep a refusal first. For two waits show the administrative cause and respect both delays. */
   static RuntimeException both(RuntimeException first,RuntimeException second) {
     if(first==second) return first;
     var wait=RowCsvPractice.dependencyDelay(first);
     var other=RowCsvPractice.dependencyDelay(second);
-    boolean longer=wait!=null && other!=null && other.compareTo(wait)>0;
-    boolean preferSecond=!RowRetry.closes(first) && (RowRetry.closes(second) || longer);
+    boolean firstCloses=RowRetry.closes(first),secondCloses=RowRetry.closes(second);
+    boolean preferSecond=!firstCloses && secondCloses;
+    if(wait!=null && other!=null && !firstCloses && !secondCloses) {
+      boolean admin=RowRetry.administrative(RowRetry.reason(first));
+      boolean otherAdmin=RowRetry.administrative(RowRetry.reason(second));
+      preferSecond=admin!=otherAdmin?otherAdmin:other.compareTo(wait)>0;
+    }
     var thrown=preferSecond?second:first;
     thrown.addSuppressed(preferSecond?first:second);
     return thrown;

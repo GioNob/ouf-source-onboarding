@@ -1245,11 +1245,12 @@ final class RowCsvExecution {
           """).param("p",w.id).param("s",w.source).param("replaces",w.row.get("base_practice")!=null).query().singleRow();
       var model=doc(row,"model");
       var pin=doc(row,"document");
-      if (pin.has("typedColumns"))
+      boolean typed=pin.has("typedColumns");
+      if (typed)
         RowRetry.same(practice.typedEnabled() && RowCsvReaderBinding.present(model),"CSV_INCOMPATIBLE");
       var terms=doc(row,"term_configuration");
-      var release=published(()->CodelistProfiles.joint(pin)?CodelistProfiles.catalog(semantic,pin,tenant,pin.has("typedColumns"),false)
-          :pin.has("typedColumns")?semantic.readerCatalog(tenant,false):semantic.catalog(tenant));
+      var release=published(()->CodelistProfiles.joint(pin)?CodelistProfiles.catalog(semantic,pin,tenant,typed,typed)
+          :typed?semantic.readerCatalog(tenant,true):semantic.catalog(tenant));
       RowRetry.same(tenant.equals(text(model,"tenant"))
           && w.source.equals(model.at("/source/sourceId").asText()),"CSV_DRIFT");
       var cfg=JSON.createObjectNode().put("batchId",row.get("batch_id").toString()).put("receiptRef",row.get("receipt_id").toString());

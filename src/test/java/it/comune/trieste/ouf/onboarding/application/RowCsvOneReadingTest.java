@@ -39,6 +39,24 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
 
   interface Step { void run() throws Exception; }
 
+  @Test void typedApprovalKeepsTheCatalogDenialUntilRecovery() throws Exception {
+    ReflectionTestUtils.setField(csv,"readerProofs",true);
+    var p=new Practice(PAGE,true);
+    p.propose();
+    p.pages();
+    p.attest();
+    assertThat(p.prepare()).containsEntry("state","IN_REVIEW");
+    p.approve();
+    doThrow(new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",java.time.Duration.ZERO,null,null,null,403))
+        .doReturn(p.release).when(semantic).readerCatalog(p.tenant,true);
+    p.execution().resume();
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_execution set next_at=clock_timestamp()
+        where practice_id=:p and phase='APPROVED' and waiting_reason='ACCESS' and incident is null
+        """).param("p",p.scope.practiceRef()).update()).isOne();
+    p.publish();
+  }
+
   static int scans(Step step) throws Exception {
     try (var counted=mockStatic(RowCsv.class,CALLS_REAL_METHODS)) {
       step.run();

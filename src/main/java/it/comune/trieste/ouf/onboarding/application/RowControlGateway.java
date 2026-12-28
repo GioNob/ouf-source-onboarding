@@ -1035,7 +1035,8 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         && Set.of("INSTALLED","HEAD").contains(key.operation);
   }
 
-  static RowRetry.Definitive installRefusal(Key key,List<String> types,InputStream body) throws InterruptedException {
+  static RowRetry.Definitive installRefusal(Key key,List<String> types,InputStream body)
+      throws InterruptedException,ExecutionException,TimeoutException {
     return installRefusal(key,types,smallProblem(body));
   }
 
@@ -1049,7 +1050,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         ?new RowRetry.Definitive(INSTALL_HELD+":"+reason):null;
   }
 
-  private static ObjectNode smallProblem(InputStream body) throws InterruptedException {
+  private static ObjectNode smallProblem(InputStream body) throws InterruptedException,ExecutionException,TimeoutException {
     var read=CompletableFuture.supplyAsync(()->{
       try { return body.readNBytes(4097); }
       catch(IOException e) { throw new UncheckedIOException(e); }
@@ -1057,7 +1058,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     try {
       var raw=read.get(8,TimeUnit.SECONDS);
       if(raw.length>0 && raw.length<=4096) return parse(raw);
-    } catch(ExecutionException | TimeoutException | RuntimeException unreadable) {
+    } catch(RuntimeException unreadable) {
       // An incomplete answer proves no specific refusal.
     }
     return null;
@@ -1065,13 +1066,20 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   static RuntimeException csvRefusal(Key key,int status,List<String> retry,List<String> types,InputStream body)
       throws InterruptedException {
-    var problem=Set.of(400,409,422).contains(status)?smallProblem(body):null;
+    ObjectNode problem;
+    try {
+      problem=Set.of(400,409,422).contains(status)?smallProblem(body):null;
+    } catch(ExecutionException | TimeoutException interrupted) {
+      LOG.warn("CSV_REFUSAL operation={} service={} status={} code=UNREADABLE",key.operation,key.recipient,status);
+      return new RowDelivery.Transient(RowRetry.hint(retry));
+    }
     var held=status==409?installRefusal(key,types,problem):null;
     String code=null;
     if(problem!=null && !INSTALL_HELD.equals(problem.path("code").asText())) {
       for(String field:List.of("reason","reasonCode","code")) {
         String value=problem.path(field).asText("");
-        if(RowRetry.content(value) || RowCsvExecution.LIMITS.containsKey(value)) {
+        if(RowRetry.content(value) || RowCsvExecution.LIMITS.containsKey(value)
+            || RowRetry.disabled(value) || "CSV_BASE_CHANGED".equals(value)) {
           code=value;
           break;
         }
@@ -1080,13 +1088,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     LOG.warn("CSV_REFUSAL operation={} service={} status={} code={}",key.operation,key.recipient,status,
         held!=null?held.getMessage():code==null?"UNKNOWN":code);
     if(held!=null) return held;
+    if(status==409 && "UDP".equals(key.recipient) && "CHECK".equals(key.operation) && "CSV_BASE_CHANGED".equals(code))
+      return new RowRetry.Definitive(RowCsvExecution.BASE_CHANGED);
+    if(status==413 && installationRead(key))
+      return new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",Duration.ofSeconds(RowRetry.hint(retry)),
+          key.operation,null,null,status);
     if(code!=null && RowCsvExecution.LIMITS.containsKey(code) && "INGESTION_RUNTIME".equals(key.recipient))
       return new RowRetry.Definitive(code);
     String kind=switch(status) {
       case 401,403 -> "SOURCE_ADMISSION_DENIED";
       case 409 -> "SOURCE_REQUEST_REJECTED";
       case 413 -> "SOURCE_RESPONSE_TOO_LARGE";
-      case 400,422 -> "SOURCE_REQUEST_INVALID";
+      case 400,422 -> RowRetry.disabled(code)?"SOURCE_RESPONSE_INVALID":"SOURCE_REQUEST_INVALID";
       default -> "SOURCE_RESPONSE_INVALID";
     };
     return new SourceApiFetchPort.Failure(kind,Duration.ofSeconds(RowRetry.hint(retry)),code,null,null,status);

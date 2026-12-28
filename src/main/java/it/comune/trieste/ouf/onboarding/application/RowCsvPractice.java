@@ -1836,7 +1836,16 @@ public class RowCsvPractice {
   }
 
   public static Duration retryDelay(RuntimeException failure) {
-    return classify(failure).retryDelay();
+    var classified=classify(failure);
+    var delay=classified.retryDelay();
+    // RowBothChecks preserves the other service's Retry-After on the suppressed failure.
+    if(delay!=null && !classified.database()) for(var suppressed:failure.getSuppressed()) {
+      if(suppressed instanceof RuntimeException other) {
+        var asked=dependencyDelay(other);
+        if(asked!=null && asked.compareTo(delay)>0) delay=asked;
+      }
+    }
+    return delay;
   }
 
   /** Null stops retry, zero uses the existing reservation's backoff. */
