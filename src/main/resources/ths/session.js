@@ -113,13 +113,14 @@ const ThsSession = (() => {
       jump = document.createElement('button');
       jump.type = 'button';
       jump.textContent = 'Portami lì';
-      Object.assign(jump.style,{marginLeft:'.75rem',background:'white',color:'#102e49',padding:'.45rem'});
+      const buttonStyle={marginLeft:'.75rem',background:'white',color:'#102e49',padding:'.45rem'};
+      Object.assign(jump.style,buttonStyle);
       update=document.createElement('button');
       update.type='button';
       update.textContent='Aggiorna lo stato';
       update.hidden=!readers.length;
       update.onclick=refresh;
-      Object.assign(update.style,jump.style);
+      Object.assign(update.style,buttonStyle);
       bar.append(summary,jump,update);
       document.body.prepend(bar);
     }

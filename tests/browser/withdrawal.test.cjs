@@ -173,7 +173,7 @@ test('il file su internet: avviso prima, attesa, poi conferma, senza comandi rim
 
 test('doppio clic, risposta persa e servizio fermo: lo stesso comando e un solo ritiro',async()=>{
   const owner=service();
-  owner.fail=['LOST',503];
+  owner.fail=[503,'LOST'];
   await open(owner,async visit=>{
     const page=await visit();
     await start(page).click();
@@ -182,7 +182,9 @@ test('doppio clic, risposta persa e servizio fermo: lo stesso comando e un solo 
     await page.getByText(/Riprovo da solo/).waitFor();
     // Closed and opened again in the meantime: the same command goes on.
     await page.reload();
-    await page.getByText('Ritiro salvato.').waitFor({timeout:60000});
+    // The owner confirms withdrawal on the next read. Never send again after that evidence.
+    await page.getByText('Ritiro in corso. Sto riprovando da solo.').waitFor({timeout:60000});
+    assert.equal(owner.posts.length,1);
     assert.equal(owner.effects,1);
     assert.equal(new Set(owner.posts.map(post=>post.commandId)).size,1);
   });

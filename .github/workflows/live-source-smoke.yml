@@ -6,6 +6,11 @@ on:
       - 'scripts/live-source-smoke.sh'
       - 'fixtures/sources/world-bank-italy-population.json'
       - '.github/workflows/live-source-smoke.yml'
+env:
+  # A stalled download stops after a minute, then checkout tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   world-bank:
     runs-on: ubuntu-latest

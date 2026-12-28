@@ -29,7 +29,6 @@
   }
 
   function status(message, error = false) {
-    if (error) ThsSession.turn('unknown');
     $('status').textContent = message;
     $('status').classList.toggle('error', error);
   }
@@ -419,7 +418,7 @@
     busy = true;
     status('Aggiornamento della scheda in corso…');
     try { await task(); }
-    catch (error) { reloadRequired = true; status(error.message, true); }
+    catch (error) { reloadRequired = true; ThsSession.turn('unknown'); status(error.message, true); }
     finally { busy = false; $('view').disabled = reloadRequired; }
   }
 
@@ -486,6 +485,7 @@
   if (id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) read(0);
   else {
     $('refresh').disabled = true;
+    ThsSession.turn('unknown');
     status('Riapri il collegamento alla revisione dalla conversazione OUF.', true);
   }
 })();
