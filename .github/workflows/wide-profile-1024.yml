@@ -5,6 +5,11 @@ on:
   pull_request:
     paths: ['src/**', '.github/workflows/wide-profile-1024.yml']
 permissions: {contents: read}
+env:
+  # A stalled download stops after a minute, then checkout tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   native-wide-profile:
     runs-on: ubuntu-24.04
