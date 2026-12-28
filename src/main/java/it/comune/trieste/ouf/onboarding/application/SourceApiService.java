@@ -44,6 +44,7 @@ public class SourceApiService {
   private final ObjectMapper json;
   private final CanonicalHash hashes;
   private final TransactionTemplate tx;
+  private final SourceColumnIdentity columns;
   private final ObjectProvider<SourceApiFetchPort> fetch;
   @org.springframework.beans.factory.annotation.Autowired private ManagedPreviewPaging paging;
   private final String defaultOwner;
@@ -75,6 +76,7 @@ public class SourceApiService {
   public SourceApiService(JdbcClient db, ObjectMapper json, CanonicalHash hashes, TransactionTemplate tx,
       ObjectProvider<SourceApiFetchPort> fetch, @Value("${ouf.onboarding.default-owner:}") String defaultOwner) {
     this.db = db; this.json = json; this.hashes = hashes; this.tx = tx; this.fetch = fetch;
+    this.columns=new SourceColumnIdentity(db,tx);
     this.defaultOwner = defaultOwner == null ? "" : defaultOwner.strip();
   }
 
@@ -257,6 +259,7 @@ public class SourceApiService {
           .param("f", fields).param("e", read.entry().epoch(), java.sql.Types.VARCHAR).param("raw", write(Map.of("entry", read.entry().raw(), "bindingTitle", installation.title(request.bindingRef()), "snapshotGuarantees", installation.guarantees(request.bindingRef()), "schema", read.schema().raw())))
           .param("unit", write(unit)).param("h", unit.get("schemaHash")).param("x", write(stored)).param("r", write(readinessView))
           .param("st", readiness.status()).update();
+      if (readiness.ready()) columns.api(tenant,request.sourceId(),profileId);
       if (readiness.ready() && registration.isEmpty()) {
         db.sql("insert into ouf_onboarding.api_unit_registration(tenant_id,binding_ref,collection,source_id,registered_by,first_profile_id) values(:t,:b,:c,:s,:u,:p)")
             .param("t", tenant).param("b", request.bindingRef()).param("c", request.collection()).param("s", request.sourceId())
@@ -266,6 +269,10 @@ public class SourceApiService {
           .param("t", tenant).param("u", subject).param("k", request.commandKey()).param("h", requestHash).param("p", profileId).update();
       return result(snapshot(profileId).orElseThrow());
     });
+  }
+
+  void registerProjection(String tenant,String source,UUID profile,SourceApiSchemaV2.Projection projection) {
+    columns.projection(tenant,source,profile,projection);
   }
 
   record PrepareRequest(String bindingRef, String collection, String sourceId, String name, String owner, JsonNode extraction,
@@ -332,6 +339,30 @@ public class SourceApiService {
             StandardCharsets.UTF_8)).find();
   }
 
+  // Row-model IRIs can contain fragments and @UUID pins. Inspect credential material
+  // without confusing these references with user-provided endpoint URLs.
+  static void checkOutcomeMetadata(JsonNode event,JsonNode mapping) {
+    var fields=RowModel.index(mapping.required("include"),"field").keySet();
+    for (var section:event.properties()) {
+      if (!Set.of("measures","reviews","anomalies").contains(section.getKey()) || !section.getValue().isArray()) {
+        checkRowMetadata(section.getValue());
+        continue;
+      }
+      for (var item:section.getValue()) {
+        if (!item.isObject()) throw new IllegalArgumentException("REPORT_FIELD");
+        if (!item.path("field").isTextual() || !fields.contains(item.get("field").textValue()))
+          throw new IllegalArgumentException("REPORT_FIELD");
+        for (var part:item.properties()) if (!"field".equals(part.getKey())) checkRowMetadata(part.getValue());
+      }
+    }
+  }
+
+  static void checkRowMetadata(JsonNode node) {
+    if (node.isTextual() && SECRET_VALUE.matcher(node.textValue()).find())
+      throw new IllegalArgumentException("ONB_API_PLAINTEXT_FORBIDDEN");
+    if (node.isContainerNode()) node.forEach(SourceApiService::checkRowMetadata);
+  }
+
   private static boolean opaqueCredential(String value) {
     return value != null && SourceApiFileCustody.validSecret(value.strip().getBytes(StandardCharsets.UTF_8));
   }
@@ -361,14 +392,30 @@ public class SourceApiService {
     return read(tenant, bindingRef, Map.of("resource","COLLECTIONS"), correlation, body -> SourceApiSchema.catalogue(body, json));
   }
 
+  // Use the same fenced metadata read and incident budget as v1. No instance route.
+  JsonNode schemaMetadata(String tenant, String binding, String collection, String correlation) {
+    return read(tenant, binding, Map.of("resource","SCHEMA","collection",collection), correlation, Function.identity(),true);
+  }
+
   private <T> T read(String tenant, String bindingRef, Map<String,Object> parameters, String correlation, Function<JsonNode,T> parse) {
+    return read(tenant,bindingRef,parameters,correlation,parse,false);
+  }
+
+  private <T> T read(String tenant,String bindingRef,Map<String,Object> parameters,String correlation,
+                     Function<JsonNode,T> parse,boolean exact) {
     var port = fetch.getIfAvailable();
     if (port == null) throw failure(HttpStatus.SERVICE_UNAVAILABLE, "ONB_API_FETCH_UNCONFIGURED", false);
+    var rejected = new java.util.concurrent.atomic.AtomicBoolean();
     try {
       port.requireTenant(tenant);
       return recovery.fetch(tenant,bindingRef,parameters.get("resource")+"/"+parameters.getOrDefault("collection",""), () -> {
-        var response = port.fetch(bindingRef, parameters, correlation);
-        try { return parse.apply(decode(response)); }
+        SourceApiFetchPort.Response response;
+        try { response = port.fetch(bindingRef, parameters, correlation); }
+        catch (SourceApiFetchPort.Failure failure) {
+          rejected.set(SourceApiFetchPort.Failure.CREDENTIAL_REJECTED.equals(failure.reason()));
+          throw failure;
+        }
+        try { return parse.apply(decode(response,exact)); }
         catch (java.io.IOException | IllegalArgumentException | ClassCastException unreadable) {
           throw new SourceApiSchema.Unreadable();
         }
@@ -385,11 +432,20 @@ public class SourceApiService {
       };
     } catch (SourceApiSchema.Unreadable unreadable) {
       throw failure(HttpStatus.UNPROCESSABLE_ENTITY, SourceApiSchema.Unreadable.CODE, false);
+    } catch (DomainFailure waiting) {
+      // The refusal of a credential that has been replaced says nothing about the one in force.
+      if (!rejected.get() || waiting instanceof SourceApiRecovery.Replaced) throw waiting;
+      var properties = new HashMap<>(waiting.properties());
+      properties.put("reason", SourceApiFetchPort.Failure.CREDENTIAL_REJECTED);
+      throw new DomainFailure(waiting.status(), waiting.code(), waiting.getMessage(), properties);
     }
   }
 
-  private JsonNode decode(SourceApiFetchPort.Response response) throws java.io.IOException {
-    JsonNode body = json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+  private JsonNode decode(SourceApiFetchPort.Response response,boolean exact) throws java.io.IOException {
+    var reader=json.reader();
+    if (exact) reader=reader.with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    JsonNode body = reader
+        .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
         .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(response.body());
     if (!(body instanceof com.fasterxml.jackson.databind.node.ObjectNode object))
       throw new SourceApiSchema.Unreadable();
@@ -565,7 +621,10 @@ public class SourceApiService {
 
   private Map<String,Object> replay(Map<String,Object> prior, String requestHash) {
     if (!requestHash.equals(prior.get("request_hash"))) throw failure(HttpStatus.CONFLICT, "ONB_COMMAND_KEY_CONFLICT", false);
-    return result(snapshot((UUID)prior.get("profile_id")).orElseThrow());
+    var row=snapshot((UUID)prior.get("profile_id")).orElseThrow();
+    if ("READY".equals(row.get("status")))
+      columns.api((String)row.get("tenant_id"),(String)row.get("source_id"),(UUID)row.get("profile_id"));
+    return result(row);
   }
 
   /** ouf.source-api-registration.v1 (§3.2), derived only from the immutable snapshot. */

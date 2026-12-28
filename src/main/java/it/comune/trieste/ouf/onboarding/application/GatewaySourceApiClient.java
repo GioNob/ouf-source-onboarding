@@ -72,6 +72,10 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
   }
 
+  // An error body is short, but a number in it may be as long as the whole body: too long is a delay too.
+  private static final ObjectMapper ERRORS = new ObjectMapper(com.fasterxml.jackson.core.JsonFactory.builder()
+      .streamReadConstraints(com.fasterxml.jackson.core.StreamReadConstraints.builder().maxNumberLength(65_536).build()).build());
+
   private Response post(URI destination, Map<String,Object> body) {
     long deadline = System.nanoTime() + timeout.toNanos();
     String bearer = token();
@@ -88,23 +92,32 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       throw new Failure("SOURCE_REQUEST_REJECTED", null);
+    } catch (javax.net.ssl.SSLHandshakeException refused) {
+      throw new Failure("SOURCE_UNAVAILABLE",null);
     } catch (javax.net.ssl.SSLException identity) {
       throw new Failure("SOURCE_RESPONSE_INVALID", null);
     } catch (IOException network) {
       throw new Failure("SOURCE_UNAVAILABLE", null);
     }
+    // Decided before the body: whatever it says, or fails to say, cannot turn a wait into a refusal.
+    int status = response.statusCode();
+    boolean waits = RowRetry.temporary(status);
     byte[] bytes;
     var closeAtDeadline = DEADLINES.schedule(() -> {
       try { response.body().close(); } catch(IOException ignored) { /* the reading thread classifies the failure */ }
     }, Math.max(0,deadline-System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
     try (InputStream stream = response.body()) {
-      bytes = bounded(stream, response.statusCode() == 200 ? maxBytes : 65_536, deadline);
+      bytes = bounded(stream, status == 200 ? maxBytes : 65_536, deadline);
+    } catch (Failure oversized) {
+      if (!waits) throw oversized;
+      bytes = new byte[0];
     } catch (IOException interruptedBody) {
-      throw new Failure("SOURCE_UNAVAILABLE", null);
+      if (!waits) throw new Failure("SOURCE_UNAVAILABLE", null);
+      bytes = new byte[0];
     } finally {
       closeAtDeadline.cancel(false);
     }
-    if (response.statusCode() == 200) {
+    if (status == 200) {
       var headers = response.headers();
       return new Response(bytes, headers.firstValue("X-Ouf-Source-Schema-Version").orElse(null),
           headers.firstValue("X-Ouf-Source-Epoch").orElse(null),
@@ -112,50 +125,37 @@ public class GatewaySourceApiClient implements SourceApiFetchPort {
     }
     String code = null;
     String reason = null, schemaVersion = null, epoch = null;
-    Duration retryAfter = seconds(response.headers().firstValue("Retry-After").orElse(null));
+    Duration retryAfter = Duration.ofSeconds(RowRetry.hint(response.headers().allValues("Retry-After")));
     try {
-      JsonNode error = json.readTree(bytes);
+      JsonNode error = ERRORS.readTree(bytes);
       if (error != null && error.path("code").isTextual()) code = error.get("code").textValue();
       if (error!=null) {
         reason=SourceApiSchema.text(error,"reason");
         schemaVersion=SourceApiSchema.text(error,"schemaVersion");
         epoch=SourceApiSchema.text(error,"epoch");
       }
-      if (error != null && error.path("retryAfter").canConvertToLong() && error.get("retryAfter").asLong() > 0)
-        retryAfter = Duration.ofSeconds(Math.max(retryAfter==null?0:retryAfter.toSeconds(),error.get("retryAfter").asLong()));
+      if (error != null) retryAfter = Duration.ofSeconds(Math.max(retryAfter.toSeconds(),RowRetry.hint(error.path("retryAfter"))));
     } catch (IOException | RuntimeException unreadable) {
       // An untyped error uses the HTTP fallback from contract §2.2.
     }
-    if (code == null || !Failure.CODES.contains(code)) {
-      code = switch (response.statusCode()) {
-        case 429 -> "SOURCE_RATE_LIMITED";
-        case 502, 503, 504 -> "SOURCE_UNAVAILABLE";
-        default -> "SOURCE_RESPONSE_INVALID";
-      };
-    }
+    // Of all the answers of the source that the Gateway reports with 502, a person can act only on this one, during the wait.
+    if (waits) throw new Failure(status == 429 ? "SOURCE_RATE_LIMITED" : "SOURCE_UNAVAILABLE", retryAfter,
+        Failure.CREDENTIAL_REJECTED.equals(code) ? code : null, schemaVersion, epoch, status);
+    if (code == null || !Failure.CODES.contains(code)) code = "SOURCE_RESPONSE_INVALID";
     throw new Failure(code, retryAfter, reason, schemaVersion, epoch);
   }
 
+  // The identity provider rotates the file: until it is there, whole, the reading waits.
   private String token() {
     try {
       String value = Files.readString(tokenFile).strip();
-      if (value.isEmpty() || value.contains("\n")) throw new Failure("SOURCE_ADMISSION_DENIED",null);
+      if (value.isEmpty() || value.contains("\n")) throw new Failure("SOURCE_UNAVAILABLE",null);
       return value;
     } catch (IOException unavailable) {
-      throw new Failure("SOURCE_ADMISSION_DENIED",null);
+      throw new Failure("SOURCE_UNAVAILABLE",null);
     }
   }
 
-  private static Duration seconds(String value) {
-    if (value==null) return null;
-    try {
-      if(value.matches("[0-9]+")) return Duration.ofSeconds(Long.parseLong(value));
-      var instant=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      return Duration.ofSeconds(Math.max(0,instant.getEpochSecond()-java.time.Instant.now().getEpochSecond()+1));
-    } catch(java.time.DateTimeException | NumberFormatException invalid) {
-      throw new Failure("SOURCE_RESPONSE_INVALID",null);
-    }
-  }
 
   /** Counts actual bytes, chunked or not, against the limit and the overall deadline. */
   private static byte[] bounded(InputStream stream, int limit, long deadline) throws IOException {

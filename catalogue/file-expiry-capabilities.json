@@ -1,0 +1,13 @@
+[
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.managed-source.file.expiry.manage",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.managed-source.file.expiry.manage",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  }
+]

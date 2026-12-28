@@ -1,6 +1,11 @@
 name: R2f trusted review browser
 on: [push, pull_request, workflow_dispatch]
 permissions: {contents: read}
+env:
+  # A stalled download stops after a minute, then checkout tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   browser:
     runs-on: ubuntu-24.04
@@ -12,7 +17,7 @@ jobs:
         with: {node-version: '22'}
       - run: npm install --no-save --package-lock=false playwright@1.62.1
       - run: python3 -m unittest discover -s tests -p test_mcp_latency.py
-      - run: node --test tests/browser/r2f-review.test.cjs tests/browser/permissions.test.cjs tests/browser/workflow-review.test.cjs tests/browser/onboarding-card.test.cjs tests/browser/resolution-comparison.test.cjs tests/browser/profile-recovery.test.cjs tests/browser/ingestion-run-recovery.test.cjs
+      - run: node --test tests/browser/r2f-review.test.cjs tests/browser/permissions.test.cjs tests/browser/workflow-review.test.cjs tests/browser/onboarding-card.test.cjs tests/browser/resolution-comparison.test.cjs tests/browser/profile-recovery.test.cjs tests/browser/ingestion-run-recovery.test.cjs tests/browser/codelist-doubts.test.cjs tests/browser/file-expiry.test.cjs tests/browser/csv-rows.test.cjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -58,20 +58,23 @@
       : 'Ingestion non ha restituito un budget di recupero precedente.';
   }
 
+  const follow=ThsSession.observe(runId+':'+version);
   async function read() {
+    ThsSession.turn('reading');
     review = null;
-    form.reset();
-    confirm.disabled = true;
-    element('run').hidden = true;
+    const previous=form.elements.action.value;
+    ThsSession.limit(confirm,true);
     element('decision').hidden = true;
     reload.hidden = true;
     if (!endpoint) {
+      ThsSession.turn('unknown');
       status.textContent = 'Il collegamento non identifica un run e una versione validi. Riapri la scheda dal collegamento di recupero.';
       return;
     }
     try {
-      const response = await ThsSession.fetch(endpoint);
+      const response = await ThsSession.read(endpoint);
       if (!response.ok) {
+        ThsSession.turn('unknown');
         status.textContent = [403, 404].includes(response.status)
           ? 'Questo run non è disponibile per il tuo account.' : 'Impossibile leggere lo stato dell’acquisizione.';
         reload.hidden = [401, 403, 404].includes(response.status);
@@ -80,11 +83,19 @@
       const envelope = await response.json();
       const card = envelope.card;
       render(card);
+      if (!['READY','RUNNING','DRAINING'].includes(card.state)) follow(false);
       if (!envelope.linkCurrent || String(card.control_version) !== version) {
+        ThsSession.turn('stale');
         status.textContent = 'Lo stato è cambiato dopo l’emissione del collegamento. Apri il nuovo collegamento di recupero per prendere una decisione.';
         return;
       }
+      if (['READY','RUNNING','DRAINING'].includes(card.state)) {
+        follow(true,'Verifico lo stato dell’acquisizione.');
+        status.textContent='Acquisizione in corso.';
+        return;
+      }
       if (card.state !== 'PAUSED') {
+        ThsSession.turn('done');
         status.textContent = 'Il run non è in pausa. Qui puoi consultare lo stato attuale.';
         return;
       }
@@ -93,15 +104,19 @@
       element('resume-option').hidden = resume.disabled;
       review = envelope;
       choices.disabled = false;
+      if (resume.disabled && previous==='resume') form.reset();
+      ThsSession.limit(confirm,!form.elements.action.value);
+      ThsSession.turn('recovery',null,()=>element('decision').querySelector('input:enabled'));
       element('decision').hidden = false;
       status.textContent = 'Esamina lo stato prima di confermare.';
     } catch {
+      ThsSession.turn('unknown');
       status.textContent = 'Impossibile leggere lo stato dell’acquisizione.';
       reload.hidden = false;
     }
   }
 
-  form.addEventListener('change', () => { confirm.disabled = !review || !form.elements.action.value; });
+  form.addEventListener('change', () => { ThsSession.limit(confirm,!review || !form.elements.action.value); });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const action = form.elements.action.value;
@@ -109,12 +124,19 @@
     const {csrfHeader, csrfToken} = review;
     review = null;
     choices.disabled = true;
+    ThsSession.turn('saving');
     status.textContent = 'Decisione in corso…';
     try {
       const result = await ThsSession.fetch(endpoint + '/' + action, {method: 'POST', headers: {[csrfHeader]: csrfToken}});
       if (result.ok) {
-        render(await result.json());
+        const updated=await result.json();
         status.textContent = action === 'resume' ? 'Ingestion ha accettato la ripresa.' : 'Ingestion ha confermato l’interruzione.';
+        render(updated);
+        if (['READY','RUNNING','DRAINING'].includes(updated.state)) {
+          follow(true,'Verifico la ripresa dell’acquisizione.');
+          return;
+        }
+        ThsSession.turn('done');
       } else if (result.status === 409 || result.status === 412) {
         status.textContent = 'La decisione non è stata accettata. Rileggi lo stato prima di decidere.';
         reload.hidden = false;
@@ -125,12 +147,17 @@
         throw new Error('Decision outcome unavailable');
       }
     } catch {
+      ThsSession.turn('unknown');
+      if (ThsSession.state==='stale') return;
       status.textContent = 'Esito della decisione da verificare. Rileggi lo stato prima di decidere di nuovo.';
       reload.hidden = false;
+      return read();
     } finally {
+      if (!reload.hidden) ThsSession.turn('unknown');
       element('decision').hidden = true;
     }
   });
-  reload.addEventListener('click', read);
+  ThsSession.monitor(read);
+  reload.addEventListener('click', ThsSession.refresh);
   read();
 })();

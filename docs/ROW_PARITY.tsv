@@ -1,0 +1,70 @@
+versione	file	atteso	osservato Java	scarto
+1	casi-riferimento/array-errore.json	DA_RIVEDERE	N/D	N/D
+1	casi-riferimento/array.json	VERIFICATO_SU_SCHEMA	N/D	N/D
+1	casi-riferimento/attesa.json	ATTESA_LOTTO	N/D	N/D
+1	casi-riferimento/csv-errore.json	BLOCKED	N/D	N/D
+1	casi-riferimento/csv.json	PASS	N/D	N/D
+1	casi-riferimento/esclusione.json	PASS	N/D	N/D
+1	casi-riferimento/prima.json	VERIFICATO_SU_SCHEMA	N/D	N/D
+1	casi-riferimento/rettifica.json	VERIFICATO_SU_SCHEMA	N/D	N/D
+1	esempi/array.json	OK	N/D	N/D
+1	esempi/attesa.json	OK	N/D	N/D
+1	esempi/csv.json	OK	N/D	N/D
+1	esempi/esclusione.json	OK	N/D	N/D
+1	esempi/no-accesso.json	$.plan.leaves[0].dataAccessLabel enum	N/D	N/D
+1	esempi/no-attesa.json	$.result.rules contains	N/D	N/D
+1	esempi/no-catalogo.json	CATALOG_HASH	N/D	N/D
+1	esempi/no-ciclo.json	NODE_CYCLE	N/D	N/D
+1	esempi/no-conferma.json	STALE_APPROVAL	N/D	N/D
+1	esempi/no-esclusione.json	$.plan.leaves[1] not	N/D	N/D
+1	esempi/no-osservazione.json	$.evidence[0] not	N/D	N/D
+1	esempi/no-piano.json	STALE_BINDING	N/D	N/D
+1	esempi/no-schema.json	SCHEMA_HASH	N/D	N/D
+1	esempi/prima.json	OK	N/D	N/D
+1	esempi/rettifica.json	OK	N/D	N/D
+2	casi-riferimento/array-errore.json	DA_RIVEDERE	N/D	N/D
+2	casi-riferimento/array.json	VERIFICATO_SU_SCHEMA	N/D	N/D
+2	casi-riferimento/attesa.json	ATTESA_LOTTO	N/D	N/D
+2	casi-riferimento/csv-errore.json	BLOCKED	N/D	N/D
+2	casi-riferimento/csv.json	PASS	N/D	N/D
+2	casi-riferimento/decimali.json	PASS	N/D	N/D
+2	casi-riferimento/esclusione.json	PASS	N/D	N/D
+2	casi-riferimento/liste.json	PASS	N/D	N/D
+2	casi-riferimento/prima.json	VERIFICATO_SU_SCHEMA	N/D	N/D
+2	casi-riferimento/rettifica.json	VERIFICATO_SU_SCHEMA	N/D	N/D
+2	esempi/attesa.json	OK	N/D	N/D
+2	esempi/bundle-attesa.json	OK	N/D	N/D
+2	esempi/bundle-decimali.json	OK	N/D	N/D
+2	esempi/bundle-esclusione.json	OK	N/D	N/D
+2	esempi/bundle-liste.json	OK	N/D	N/D
+2	esempi/composizione.json	OK	N/D	N/D
+2	esempi/decimali.json	OK	N/D	N/D
+2	esempi/esito-bloccato.json	OK	N/D	N/D
+2	esempi/esito-list_changed.json	OK	N/D	N/D
+2	esempi/esito-list_missing.json	OK	N/D	N/D
+2	esempi/esito.json	OK	N/D	N/D
+2	esempi/liste.json	OK	N/D	N/D
+2	esempi/no-ambigui.json	SCHEMA	N/D	N/D
+2	esempi/no-ambito.json	LIST_ATTESTATION	N/D	N/D
+2	esempi/no-copertura.json	CODELIST_COVERAGE	N/D	N/D
+2	esempi/no-decimale.json	SCHEMA	N/D	N/D
+2	esempi/no-dipendenza.json	LIST_DEPENDENCY	N/D	N/D
+2	esempi/no-distribuzione.json	COVERAGE	N/D	N/D
+2	esempi/no-etichetta.json	MODEL_PROJECTION	N/D	N/D
+2	esempi/no-falso-ok.json	SCHEMA	N/D	N/D
+2	esempi/no-hash.json	BUNDLE_HASH	N/D	N/D
+2	esempi/no-incompleto.json	RULE_SET	N/D	N/D
+2	esempi/no-input.json	INPUT_DEPENDENCY	N/D	N/D
+2	esempi/no-lettore.json	SCHEMA	N/D	N/D
+2	esempi/no-lotto.json	LOT_BINDING	N/D	N/D
+2	esempi/no-mix.json	SCHEMA	N/D	N/D
+2	esempi/no-originale.json	REVIEW_MISSING	N/D	N/D
+2	esempi/no-passo.json	SCHEMA	N/D	N/D
+2	esempi/no-policy.json	SCHEMA	N/D	N/D
+2	esempi/no-proiezione.json	MODEL_PROJECTION	N/D	N/D
+2	esempi/no-residui.json	SCHEMA	N/D	N/D
+2	esempi/no-v1.json	SCHEMA	N/D	N/D
+2	esempi/numero.json	OK	N/D	N/D
+2	intento.json	H PROPOSE = reconcile.requestHash	N/D	N/D
+2	lotto-duplicato.json	sha256:a2b7389bb58863d7065766911b24c239481ad060d8ccf7062be542162a6c07c6	N/D	34/35
+2	lotto-sintetico.json	sha256:32cc8f3c97d0336226badb5783ee9e96202d47cdb8688b49ca4fae658e9544ff	N/D	34/35

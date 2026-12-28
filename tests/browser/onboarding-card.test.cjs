@@ -114,6 +114,12 @@ test('la THS rende ogni colonna, raccoglie modifiche e distingue la nuova revisi
     await page.goto(base+'?challenge='+id);
     const table=page.getByRole('table',{name:'Decisione di acquisizione per ogni colonna del file'});
     await table.waitFor();
+    const bar=page.locator('#ths-turn[role=status]');
+    assert.equal(await bar.count(),1);
+    assert.match(await page.title(),/Tocca a te, qui/);
+    await bar.getByRole('button',{name:'Portami lì'}).press('Enter');
+    assert.equal(await page.locator('#approve').evaluate(node=>node===document.activeElement),true);
+    assert.ok(Math.abs((await bar.boundingBox()).y)<2);
     assert.equal(await table.getByRole('rowheader').count(),21);
     assert.equal(await table.getByText('Inclusa',{exact:true}).count(),5);
     assert.equal(await table.getByText('Esclusa · non verrà acquisita',{exact:true}).count(),14);
@@ -155,7 +161,7 @@ test('la THS rende ogni colonna, raccoglie modifiche e distingue la nuova revisi
       if(state==='UNAVAILABLE')assert.ok(notices.some(text=>text.includes('Registro semantico non disponibile')));
       else assert.match(await table.innerText(),/ha codice/);
       assert.ok(await page.locator('#approve').isDisabled());
-      assert.ok(await page.locator('#reject').isEnabled());
+      assert.equal(await page.locator('#reject').isEnabled(),state!=='UNAVAILABLE');
       assert.doesNotMatch(await article.textContent(),/FALSO-AGENTE/);
     }
     card.termVerification='COMPLETE';card.verifiedTerms=semantic;

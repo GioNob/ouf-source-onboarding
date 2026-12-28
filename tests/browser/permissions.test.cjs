@@ -7,6 +7,7 @@ test('permission review binds explicit human confirmation to hash, revision and 
  let sent,code=200,release,posts=0,delay=true,broken=false;
  await page.route('**/api/proposals/**',async route=>{if(route.request().method()==='POST'){posts++;if(broken){await route.abort();return;}if(delay)await new Promise(r=>{release=r;});sent={body:route.request().postDataJSON(),headers:route.request().headers(),url:route.request().url()};await route.fulfill({status:code,json:{state:sent.url.endsWith('/reject')?'REJECTED':'PUBLISHED',finalPolicyRef:'policy:2'}});}else await route.fulfill({json:{card,csrfHeader:'X-CSRF-TOKEN',csrfToken:'session-csrf'}});});
  await page.goto(url);await page.locator('#review:not([hidden])').waitFor();assert.equal(await page.locator('#reason img').count(),0);assert.equal(await page.locator('#confirm').isDisabled(),true);
+ assert.match(await page.locator('#after').textContent(),/Nessun limite/);
  assert.equal(await page.locator('#catalogue-additions').isHidden(),true);
  assert.equal(await page.getByRole('region',{name:'Vincoli che non si applicheranno',includeHidden:true}).isHidden(),true);
  await page.clock.install();await page.locator('#checked').check();await page.locator('#confirm').click();
@@ -21,7 +22,7 @@ test('permission review binds explicit human confirmation to hash, revision and 
  assert.equal(await page.evaluate(()=>document.activeElement.id),'decision-status');
  await page.clock.fastForward(10000);assert.match(await page.locator('#decision-status').textContent(),/Modifica pubblicata/);
  await page.locator('#status').filter({hasText:'Modifica pubblicata'}).waitFor();assert.deepEqual(sent.body,{expectedHash:'exact-hash'});assert.equal(sent.headers['if-match'],'"0"');assert.equal(sent.headers['x-csrf-token'],'session-csrf');assert.equal(sent.headers.authorization,undefined);assert.equal(await page.locator('#confirm').isDisabled(),true);
- code=409;await page.goto(url);await page.locator('#review:not([hidden])').waitFor();await page.locator('#checked').check();await page.locator('#confirm').click();await page.locator('#status').filter({hasText:'Richiedi una nuova proposta'}).waitFor();assert.equal(await page.locator('#confirm').isDisabled(),true);
+ code=409;await page.goto(url);await page.locator('#review:not([hidden])').waitFor();await page.locator('#checked').check();await page.locator('#confirm').click();await page.locator('#status').filter({hasText:'Prepara una nuova proposta'}).waitFor();assert.equal(await page.locator('#confirm').isDisabled(),true);
  code=200;await page.goto(url);await page.locator('#reject:not([disabled])').waitFor();await page.locator('#reject').click();await page.locator('#status').filter({hasText:'Proposta rifiutata'}).waitFor();assert.equal(sent.url.endsWith('/reject'),true);
  assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);fs.mkdirSync('target/browser-evidence',{recursive:true});await page.screenshot({path:'target/browser-evidence/permission-review.png',fullPage:true});
  card.afterRoles={issuer:'https://iam.example',roles:[{roleId:'operator',displayName:'<img src=x onerror=alert(1)>',permissions:[{capabilityId:'ouf.system.status',constraints:{allowedDetailLevels:['PUBLIC_OPERATIONAL']}}]}],assignments:[{roleId:'operator',subjectId:'nominal-person',validFrom:'2026-09-20',validUntil:'2027-09-20'},{roleId:'operator',externalRoleRef:'ente:it',validFrom:'2026-09-20',validUntil:'2027-09-20'}]};
@@ -42,9 +43,20 @@ test('permission review binds explicit human confirmation to hash, revision and 
  assert.deepEqual(await additions.locator('h3').allTextContents(),['ouf.semantic.discovery.status']);
  assert.deepEqual(await additions.locator('dd').allTextContents(),['2','READ','ouf.semantic.discovery','HUMAN, SERVICE']);
  await page.locator('#checked').check();await page.locator('#confirm').click();await page.locator('#status').filter({hasText:'Modifica pubblicata'}).waitFor();assert.deepEqual(sent.body,{expectedHash:'exact-hash'});await page.screenshot({path:'target/browser-evidence/role-review.png',fullPage:true});
- broken=true;await page.goto(url);await page.locator('#review:not([hidden])').waitFor();await page.locator('#checked').check();const beforePosts=posts;await page.locator('#confirm').click();await page.locator('#decision-status').filter({hasText:'esito non verificato'}).waitFor();assert.equal(posts,beforePosts+1);assert.equal(await page.locator('#confirm').isDisabled(),true);assert.doesNotMatch(await page.locator('#decision-status').textContent(),/non registrata/);
+ broken=true;await page.goto(url);await page.locator('#review:not([hidden])').waitFor();await page.locator('#checked').check();const beforePosts=posts;await page.locator('#confirm').click();await page.locator('#decision-status').filter({hasText:'Proposta ancora in attesa'}).waitFor();assert.equal(posts,beforePosts+1);assert.equal(await page.locator('#checked').isChecked(),true);assert.doesNotMatch(await page.locator('#decision-status').textContent(),/non registrata/);
  broken=false;card.state='PUBLISHED';card.finalPolicyRef='policy:2';await page.goto(url);await page.locator('#decision-status').filter({hasText:'Modifica pubblicata'}).waitFor();assert.equal(await page.locator('#confirm').isDisabled(),true);
  card.state='PENDING';delete card.finalPolicyRef;
+ const read=(name,slot='')=>({grantId:'csv-execution-v2:tenant:udp:ouf.onboarding.configuration.read'+slot,
+  servicePrincipalId:name,capabilityId:'ouf.onboarding.configuration.read',validFrom:'2026-09-20',validUntil:'2026-09-21'});
+ const first=read('first'),second=read('second',':2');
+ card.csvExecution={before:[first],after:[first,second]};
+ await page.goto(url);await page.locator('#review:not([hidden])').waitFor();
+ assert.match(await page.locator('#after').textContent(),/UDP.*entra second.*resta first/);
+ assert.equal(await page.locator('#confirm').isDisabled(),true);
+ card.csvExecution={before:[first,second],after:[second]};
+ await page.goto(url);await page.locator('#review:not([hidden])').waitFor();
+ assert.match(await page.locator('#after').textContent(),/UDP.*esce first.*resta second/);
+ delete card.csvExecution;
  card.constraintViolations=[{role:null,grantId:'direct',capabilityId:'ouf.semantic.search',field:'allowedDataLabels',missingResourceAttribute:'dataAccessLabel'}];
  await page.goto(url);await page.locator('#correction').waitFor();await page.locator('#checked').check();
  assert.equal(await page.locator('#confirm').isDisabled(),true);

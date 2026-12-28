@@ -1,18 +1,29 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import it.comune.trieste.ouf.authorization.ServletAuthorization;
+import it.comune.trieste.ouf.authorization.TrustedPrincipal;
+import it.comune.trieste.ouf.onboarding.application.ReviewCardFixture;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.net.InetSocketAddress;
+import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -25,6 +36,133 @@ import org.springframework.security.web.csrf.*;
 import org.springframework.web.server.ResponseStatusException;
 
 class WorkflowThsApiTest {
+  @Test void verifyingDoesNotForwardObsoleteCardOrOutcome() {
+    var mapper=new ObjectMapper();
+    var failure=mapper.createObjectNode().put("state","VERIFYING").put("card","obsolete")
+        .put("replacementChallengeId",UUID.randomUUID().toString());
+    var reply=WorkflowThsApi.staleCard(failure,new DefaultCsrfToken("X-CSRF","csrf","fixture"));
+    assertThat(reply.getStatusCode().value()).isEqualTo(412);
+    assertThat(reply.getBody()).isEqualTo(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING",
+        "csrfHeader","X-CSRF","csrfToken","fixture"));
+  }
+
+  private static final String CORRELATION="10000000-0000-4000-8000-000000000123";
+
+  private WorkflowThsApi adapter(ReviewCardFixture fixture,OAuth2AuthorizedClientService clients,
+      AtomicReference<MockHttpServletResponse> received) throws Exception {
+    var mapper=new ObjectMapper();
+    var owner=new ManagedOnboardingHumanApi(fixture.review,mock(TrustedActorResolver.class),null,new ReviewTermsReader(mapper,""),mapper);
+    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(owner)
+        .addFilters(new CorrelationFilter()).setControllerAdvice(new ProblemHandler()).build();
+    var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");
+    var http=mock(HttpClient.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"http",http);
+    // Pass the actual owner response through the adapter without a socket.
+    when(http.send(any(),any())).thenAnswer(call->{
+      var path=call.<HttpRequest>getArgument(0).uri().getPath();
+      var get=org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(path)
+          .header("X-Correlation-ID",CORRELATION)
+          .requestAttr(ServletAuthorization.TRUSTED_PRINCIPAL,new TrustedPrincipal(fixture.actor));
+      var result=mvc.perform(get).andReturn().getResponse();
+      received.set(result);
+      var subscriber=call.<HttpResponse.BodyHandler<Void>>getArgument(1).apply(mock(HttpResponse.ResponseInfo.class));
+      subscriber.onSubscribe(mock(java.util.concurrent.Flow.Subscription.class));
+      subscriber.onNext(List.of(java.nio.ByteBuffer.wrap(result.getContentAsByteArray())));
+      subscriber.onComplete();
+      var headers=new HashMap<String,List<String>>();
+      result.getHeaderNames().forEach(name->headers.put(name,result.getHeaders(name)));
+      var reply=mock(HttpResponse.class);
+      when(reply.statusCode()).thenReturn(result.getStatus());
+      when(reply.headers()).thenReturn(HttpHeaders.of(headers,(name,value)->true));
+      return reply;
+    });
+    return api;
+  }
+
+  @ParameterizedTest
+  @CsvSource({"csv,temporary","historical,temporary","csv,permanent","historical,permanent"})
+  void reviewCardFailure(String route,String kind) throws Exception {
+    var fixture=new ReviewCardFixture();
+    boolean csv=route.equals("csv"), temporary=kind.equals("temporary");
+    var id=csv?fixture.csvId:fixture.historicalId;
+    fixture.failBoth(temporary
+        ?new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",Map.of("retryable",true))
+        :new DataIntegrityViolationException("internal detail"));
+    var received=new AtomicReference<MockHttpServletResponse>();
+    var clients=mock(OAuth2AuthorizedClientService.class);
+    var api=adapter(fixture,clients,received);
+    try {
+      var request=session(clients);
+      if (csv && temporary) {
+        var translated=api.card("onboarding",id,request);
+        assertThat(translated.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(translated.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+        assertThat(translated.getBody()).isNull();
+      } else {
+        assertThatThrownBy(()->api.card("onboarding",id,request)).isInstanceOfSatisfying(ResponseStatusException.class,e->{
+          assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+          assertThat(e.getReason()).isEqualTo("THS_WORKFLOW_OWNER_UNAVAILABLE");
+        });
+      }
+      var owner=received.get();
+      assertThat(owner.getHeader("X-Correlation-ID")).isEqualTo(CORRELATION);
+      assertThat(owner.getHeader("Retry-After")).isEqualTo(csv && temporary?"5":null);
+      if (csv) {
+        assertThat(owner.getStatus()).isEqualTo(temporary?503:500);
+        assertThat(owner.getContentAsByteArray()).isEmpty();
+      } else {
+        assertThat(owner.getStatus()).isEqualTo(503);
+        assertThat(owner.getContentType()).isEqualTo("application/problem+json");
+        // Wire bodies from the pre-128-b controller (2f7803c), including property order.
+        String problem=temporary
+            ?"""
+             {"detail":"waiting","instance":"%s","status":503,"title":"ONB_API_SOURCE_UNAVAILABLE","type":"urn:ouf:onboarding:error:onb-api-source-unavailable","retryable":true,"code":"ONB_API_SOURCE_UNAVAILABLE","correlationId":"%s"}"""
+            :"""
+             {"detail":"The onboarding persistence operation failed","instance":"%s","status":503,"title":"ONB_PERSISTENCE_FAILURE","code":"ONB_PERSISTENCE_FAILURE","correlationId":"%s"}""";
+        var path="/api/trusted-human/v1/approval-challenges/"+id+"/review";
+        assertThat(owner.getContentAsByteArray()).isEqualTo(problem.formatted(path,CORRELATION).getBytes(StandardCharsets.UTF_8));
+      }
+    } finally { SecurityContextHolder.clearContext(); }
+  }
+
+  @Test void csvCardRecovery() throws Exception {
+    var fixture=new ReviewCardFixture();
+    var id=fixture.csvId;
+    var clients=mock(OAuth2AuthorizedClientService.class);
+    var api=adapter(fixture,clients,new AtomicReference<>());
+    fixture.csvCard()
+        .thenThrow(new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","private",
+            Map.of("state","VERIFYING","card","obsolete")))
+        .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",
+            Map.of("retryable",true,"retryAfter",180L)))
+        .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","waiting",
+            Map.of("retryable",true)))
+        .thenReturn(Map.of("challenge_id",id.toString(),"csvPractice",true))
+        .thenThrow(new DomainFailure(HttpStatus.FORBIDDEN,"ROW_DENIED","denied"))
+        .thenThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_FETCH_PAUSED","paused",
+            Map.of("retryable",false)));
+    try {
+      var request=session(clients);
+      var checking=api.card("onboarding",id,request);
+      assertThat(checking.getStatusCode().value()).isEqualTo(412);
+      assertThat(checking.getBody()).isEqualTo(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING",
+          "csrfHeader","X-CSRF-TOKEN","csrfToken","csrf-test"));
+      for (String delay:List.of("180","5")) {
+        var waiting=api.card("onboarding",id,request);
+        assertThat(waiting.getStatusCode().value()).isEqualTo(503);
+        assertThat(waiting.getHeaders().getFirst("Retry-After")).isEqualTo(delay);
+      }
+      var restored=api.card("onboarding",id,request);
+      assertThat(restored.getStatusCode().value()).isEqualTo(200);
+      assertThat(new ObjectMapper().valueToTree(restored.getBody()).at("/card/challenge_id").asText()).isEqualTo(id.toString());
+      var denied=api.card("onboarding",id,request);
+      assertThat(denied.getStatusCode().value()).isEqualTo(403);
+      assertThat(denied.getHeaders().getFirst("Retry-After")).isNull();
+      assertThatThrownBy(()->api.card("onboarding",id,request)).isInstanceOfSatisfying(
+          ResponseStatusException.class,e->assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+    } finally { SecurityContextHolder.clearContext(); }
+  }
+
   @Test void task51e06WideTermVerificationRequiresAllBatches(){
     var card=new ObjectMapper().createObjectNode();
     var configuration=card.putObject("configuration");
@@ -70,6 +208,7 @@ class WorkflowThsApiTest {
       if("POST".equals(exchange.getRequestMethod())){posts.incrementAndGet();body.set(new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));}
       String card="{\"challenge_id\":\""+id+"\",\"target_content_hash\":\""+hash+"\",\"status\":\"OPEN\"}";
       if(path.get().endsWith("/review"))card="{\"challenge_id\":\""+id+"\",\"configuration_hash\":\"sha256:"+hash+"\",\"lockVersion\":2,"
+          +"\"termReviewFingerprint\":\"sha256:"+hash+"\","
           +"\"configuration\":{\"semanticReferenceBindings\":[],\"semanticMapping\":{\"targetClasses\":[],\"propertyMappings\":[]}}}";
       byte[] out=card.getBytes(StandardCharsets.UTF_8);
       exchange.getResponseHeaders().set("Content-Type","application/json");exchange.sendResponseHeaders(200,out.length);
@@ -87,9 +226,15 @@ class WorkflowThsApiTest {
       assertThat(json.readTree(body.get())).isEqualTo(json.readTree("{\"decision\":\"APPROVED\"}"));
       api.action("semantic",id,"publish",json.writeValueAsBytes(Map.of("approvalDecisionId",id.toString(),"contentHash",hash)),request);
       assertThat(key.get()).isEqualTo("ths-semantic-publish:"+id);assertThat(posts).hasValue(2);
-      api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of("configurationHash","sha256:"+hash,"expectedVersion",2)),request);
+      var onboardingCard=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      var termFingerprint=onboardingCard.path("termReviewFingerprint").asText();
+      api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of(
+          "configurationHash","sha256:"+hash,"expectedVersion",2,"termReviewFingerprint",termFingerprint)),request);
       assertThat(path.get()).endsWith("/approval-challenges/"+id+"/review/confirm");assertThat(posts).hasValue(3);
-      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of("configurationHash","sha256:"+hash,"expectedVersion",2,"actor","HUMAN")),request)).hasMessageContaining("THS_REVIEW_INVALID");
+      assertThat(json.readTree(body.get()).path("termReviewFingerprint").asText()).isEqualTo(termFingerprint);
+      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(Map.of(
+          "configurationHash","sha256:"+hash,"expectedVersion",2,"termReviewFingerprint",termFingerprint,"actor","HUMAN")),request))
+          .hasMessageContaining("THS_REVIEW_INVALID");
       assertThat(posts).hasValue(3);
       api.action("onboarding",id,"resume",json.writeValueAsBytes(Map.of("configurationHash","sha256:"+hash,"expectedVersion",3,"expectedGeneration",1,"blockedCode","ONB_READINESS_DEPENDENCY_422")),request);
       assertThat(posts).hasValue(4);assertThat(path.get()).endsWith("/approval-challenges/"+id+"/review/resume");
@@ -112,6 +257,22 @@ class WorkflowThsApiTest {
       assertThat(json.readTree(body.get())).isEqualTo(json.valueToTree(changes));
       assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(changes),request)).hasMessageContaining("THS_REVIEW_INVALID");
       assertThat(posts).hasValue(6);
+      var csv=json.createObjectNode().put("configurationHash","sha256:"+hash).put("expectedVersion",2)
+          .put("termReviewFingerprint",termFingerprint).putNull("consentExpiresAt");
+      for (String bad:List.of("null","true","1","{}","[-1]","[1024]","[1.5]","[\"1\"]","[null]","[1,1]","[2,1]"))
+        assertThatThrownBy(()->api.action("onboarding",id,"confirm",
+            json.writeValueAsBytes(csv.deepCopy().set("shownLinkOrdinals",json.readTree(bad))),request)).as(bad)
+            .hasMessageContaining("CSV_LINKS_INVALID");
+      assertThatThrownBy(()->api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv.deepCopy().put("openLinksV1",true)),request))
+          .hasMessageContaining("THS_REVIEW_INVALID");
+      assertThatThrownBy(()->api.action("onboarding",id,"reject",json.writeValueAsBytes(Map.of(
+          "configurationHash","sha256:"+hash,"expectedVersion",2,"shownLinkOrdinals",List.of(1))),request))
+          .hasMessageContaining("CSV_LINKS_INVALID");
+      // A table can have 1024 columns, all of them shown.
+      csv.set("shownLinkOrdinals",json.valueToTree(java.util.stream.IntStream.range(0,1024).toArray()));
+      api.action("onboarding",id,"confirm",json.writeValueAsBytes(csv),request);
+      assertThat(json.readTree(body.get())).isEqualTo(csv);
+      assertThat(posts).hasValue(7);
       request.removeAttribute("ouf.permissionThsSession");
       assertThatThrownBy(()->api.card("semantic",id,request)).hasMessageContaining("THS_SESSION_REQUIRED");
     }finally{SecurityContextHolder.clearContext();server.stop(0);}
@@ -182,7 +343,7 @@ class WorkflowThsApiTest {
     }
   }
 
-  @Test void onboardingReadsPinnedPublishedTermsWithHumanTokenAndRechecksBeforeConfirm()throws Exception{
+  @Test void ownerReadsPinnedPublishedTermsWithHumanTokenAndDiagnosesUnverifiedTerms()throws Exception{
     var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
     var json=new ObjectMapper();
     var id=UUID.randomUUID();var revision=UUID.randomUUID().toString();var set=UUID.randomUUID().toString();
@@ -192,7 +353,7 @@ class WorkflowThsApiTest {
     var config=Map.of("semanticMapping",Map.of("targetClasses",List.of(Map.of("classIri",iri)),
         "propertyMappings",List.of(Map.of("targetPropertyIri",property.get("semanticId")))),
         "semanticReferenceBindings",List.of(pin,pin,property),"semanticReviewTerms",Map.of(iri,Map.of("labelIt","Falso")));
-    byte[] card=json.writeValueAsBytes(Map.of("challenge_id",id,"configuration_hash",hash,"lockVersion",3,"configuration",config,
+    ObjectNode card=json.valueToTree(Map.of("challenge_id",id,"configuration_hash",hash,"lockVersion",3,"configuration",config,
         "verifiedTerms",Map.of(iri,Map.of("labelIt","Falso")),"termVerification","COMPLETE"));
     ObjectNode active=json.valueToTree(pin);
     active.put("status","ACTIVE").put("artifactType","CLASS").put("authority_ref","Comune").put("license","CC BY");
@@ -201,22 +362,19 @@ class WorkflowThsApiTest {
     activeProperty.put("status","ACTIVE").put("artifactType","PROPERTY").put("publisher","Registro");
     activeProperty.putObject("label").put("it","Nome");
     var registryBody=new AtomicReference<>(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty,active),"missing",List.of())));
-    var status=new AtomicInteger(200);var posts=new AtomicInteger();var reads=new AtomicInteger();
+    var status=new AtomicInteger(200);
     var query=new AtomicReference<String>();var auth=new AtomicReference<String>();
     String prefix="/api/trusted-human/v1/";
-    server.createContext(prefix+"approval-challenges/"+id+"/review",exchange->{
-      if(exchange.getRequestMethod().equals("POST"))posts.incrementAndGet();
-      exchange.sendResponseHeaders(200,card.length);try(var out=exchange.getResponseBody()){out.write(card);}
-    });
     server.createContext(prefix+"semantic-published-terms",exchange->{
-      reads.incrementAndGet();query.set(exchange.getRequestURI().getRawQuery());auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+      query.set(exchange.getRequestURI().getRawQuery());auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
       var bytes=registryBody.get();exchange.sendResponseHeaders(status.get(),bytes.length);try(var out=exchange.getResponseBody()){out.write(bytes);}
     });
     server.start();
     try{
-      var clients=mock(OAuth2AuthorizedClientService.class);var request=session(clients);
-      var api=new WorkflowThsApi(clients,json,"http://127.0.0.1:"+server.getAddress().getPort());
-      var view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      var reader=new ReviewTermsReader(json,"http://127.0.0.1:"+server.getAddress().getPort());
+      String authorization="Bearer private-human-token";
+      var view=card.deepCopy();
+      assertThat(reader.verify(view,authorization)).isTrue();
       assertThat(view.path("termVerification").textValue()).isEqualTo("COMPLETE");
       var verified=view.path("verifiedTerms").path(iri);
       assertThat(verified.path("labelIt").textValue()).isEqualTo("Luogo");
@@ -225,19 +383,24 @@ class WorkflowThsApiTest {
       assertThat(view.path("verifiedTerms").path(property.get("semanticId")).path("labelIt").textValue()).isEqualTo("Nome");
       assertThat(query.get()).isEqualTo("revisionIds="+revision+","+property.get("revisionId"));
       assertThat(auth.get()).isEqualTo("Bearer private-human-token");
-      var confirm=json.writeValueAsBytes(Map.of("configurationHash",hash,"expectedVersion",3));
-      api.action("onboarding",id,"confirm",confirm,request);assertThat(posts).hasValue(1);
       status.set(503);
-      view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      assertThat(reader.verify(view,authorization)).isFalse();
       assertThat(view.path("termVerification").textValue()).isEqualTo("UNAVAILABLE");
       assertThat(view.path("verifiedTerms").size()).isZero();
-      assertThatThrownBy(()->api.action("onboarding",id,"confirm",confirm,request)).hasMessageContaining("THS_REVIEW_TERMS_UNVERIFIED");
+      assertThat(view.path("termVerificationIssues").path(iri).asText()).isEqualTo("REGISTRY_UNAVAILABLE");
       status.set(200);
       registryBody.set(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty),"missing",List.of(revision))));
-      view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      assertThat(reader.verify(view,authorization)).isFalse();
       assertThat(view.path("termVerification").textValue()).isEqualTo("INCOMPLETE");
       assertThat(view.path("verifiedTerms").size()).isEqualTo(1);
       assertThat(view.path("verifiedTerms").has(iri)).isFalse();
+      assertThat(view.path("termVerificationIssues").path(iri).asText()).isEqualTo("NOT_PUBLISHED");
+      for (var issue:Map.of("VERSION_MISMATCH",active.deepCopy().put("semanticVersion","3"),
+          "ITALIAN_LABEL_MISSING",active.deepCopy().set("label",json.createObjectNode().put("en","Fixture"))).entrySet()) {
+        registryBody.set(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty,issue.getValue()),"missing",List.of())));
+        assertThat(reader.verify(view,authorization)).isFalse();
+        assertThat(view.path("termVerificationIssues").path(iri).asText()).isEqualTo(issue.getKey());
+      }
       for(var bad:List.of(Map.of("terms",List.of(),"missing",List.of(revision)),
           Map.of("terms",List.of(active),"missing",List.of(revision)),
           Map.of("terms",List.of(active.deepCopy().put("revisionId",UUID.randomUUID().toString())),"missing",List.of()),
@@ -245,19 +408,14 @@ class WorkflowThsApiTest {
           Map.of("terms",List.of(active.deepCopy().put("semanticId","urn:wrong")),"missing",List.of()),
           Map.of("terms",List.of(active.deepCopy().put("status","DRAFT")),"missing",List.of()))){
         registryBody.set(json.writeValueAsBytes(bad));
-        view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+        assertThat(reader.verify(view,authorization)).isFalse();
         assertThat(view.path("termVerification").textValue()).isEqualTo("INCOMPLETE");
         assertThat(view.path("verifiedTerms").size()).isZero();
-        assertThatThrownBy(()->api.action("onboarding",id,"confirm",confirm,request)).hasMessageContaining("THS_REVIEW_TERMS_UNVERIFIED");
       }
       // Publication sets are cumulative: the same immutable revision in a newer set stays verified.
       registryBody.set(json.writeValueAsBytes(Map.of("terms",List.of(activeProperty,active.deepCopy().put("publicationSetId","newer-set")),"missing",List.of())));
-      view=json.valueToTree(api.card("onboarding",id,request).getBody()).path("card");
+      assertThat(reader.verify(view,authorization)).isTrue();
       assertThat(view.path("verifiedTerms").has(iri)).isTrue();
-      assertThat(posts).hasValue(1);
-      int before=reads.get();
-      api.action("onboarding",id,"reject",confirm,request);
-      assertThat(posts).hasValue(2);assertThat(reads).hasValue(before);
     }finally{server.stop(0);SecurityContextHolder.clearContext();}
   }
   @Test void gatewayOriginCannotBeSuppliedByTheBrowser(){
@@ -388,6 +546,23 @@ class WorkflowThsApiTest {
           .isInstanceOfSatisfying(ResponseStatusException.class,error->assertThat(error.getStatusCode()).isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE));
       assertThat(posts).hasValue(1);
     }finally{server.stop(0);SecurityContextHolder.clearContext();}
+  }
+
+  @Test void reviewScriptKeepsLegacyBytesUnlessThirdProfileIsEnabled() throws Exception {
+    var clients=mock(OAuth2AuthorizedClientService.class);
+    var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");
+    var request=session(clients);
+    try {
+      var charset=java.nio.charset.StandardCharsets.UTF_8;
+      byte[] current=ThsAssets.read("workflow-review.js");
+      String previous=new String(current,charset).replace(
+          "I dubbi restano da decidere e non bloccano il caricamento. Gli originali restano riservati.",
+          "I dubbi richiedono una verifica della persona. L’acquisizione continua e gli originali restano riservati.");
+      assertThat(previous).contains("L’acquisizione continua");
+      assertThat(java.util.Arrays.equals(previous.getBytes(charset),api.script(request).getBody())).isTrue();
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"thirdEnabled",true);
+      assertThat(java.util.Arrays.equals(current,api.script(request).getBody())).isTrue();
+    } finally { SecurityContextHolder.clearContext(); }
   }
 
   private MockHttpServletRequest session(OAuth2AuthorizedClientService clients){

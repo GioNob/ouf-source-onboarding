@@ -2,7 +2,8 @@ package it.comune.trieste.ouf.onboarding.api;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import it.comune.trieste.ouf.onboarding.application.RuntimePublicationEnvelope;
+import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
+import it.comune.trieste.ouf.onboarding.application.RowCsvMeanings;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -29,12 +30,13 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/trusted-human/{flow:onboarding|semantic}")
 @ConditionalOnProperty(name="ouf.workflow.ths.gateway-base-url")
 public class WorkflowThsApi {
+  @Value("${ouf.onboarding.row-model.codelist-v3-enabled:false}") private boolean thirdEnabled;
   private static final int OWNER_RESPONSE_CHARS=1_048_576;
   private static final int EXPANDED_CARD_BYTES=8*1_048_576;
   private static final int BATCH_DECISION_BYTES=60*1024;
   private static final Duration OWNER_TIMEOUT=Duration.ofSeconds(15);
   private static final String SEMANTIC_CHALLENGES="/api/trusted-human/v1/semantic-approval-challenges/";
-  private record OwnerResponse(int statusCode,String body) {}
+  record OwnerResponse(int statusCode,String body,String retryAfter) {}
   private final OAuth2AuthorizedClientService clients;
   private final ObjectMapper json;
   private final URI gateway;
@@ -42,65 +44,137 @@ public class WorkflowThsApi {
       .followRedirects(HttpClient.Redirect.NEVER).build();
   public WorkflowThsApi(OAuth2AuthorizedClientService clients,ObjectMapper json,
       @Value("${ouf.workflow.ths.gateway-base-url}") String baseUrl){
-    this.clients=clients;this.json=json;
-    gateway=URI.create(baseUrl);
+    this.clients=clients;this.json=json;gateway=gatewayOrigin(baseUrl);
+  }
+  static URI gatewayOrigin(String baseUrl) {
+    var gateway=URI.create(baseUrl);
     if(gateway.getHost()==null||gateway.getRawUserInfo()!=null||gateway.getRawQuery()!=null||gateway.getRawFragment()!=null
         ||!(gateway.getPath().isEmpty()||"/".equals(gateway.getPath()))
         ||!("https".equals(gateway.getScheme())||"http".equals(gateway.getScheme())&&Set.of("localhost","127.0.0.1").contains(gateway.getHost())))
       throw new IllegalArgumentException("THS_WORKFLOW_GATEWAY_INVALID");
+    return gateway;
   }
   private URI owner(String flow,UUID id,String suffix){
-    String path=switch(flow){case "onboarding"->"/api/trusted-human/v1/approval-challenges/"+id+"/review";
+    String path=switch(flow){case "onboarding"->"/api/trusted-human/v1/approval-challenges/"+id+("/meanings".equals(suffix)?"":"/review");
       case "semantic"->SEMANTIC_CHALLENGES+id;
       default->throw new IllegalArgumentException("THS_WORKFLOW_INVALID");};
     return URI.create(gateway.toString().replaceAll("/+$","")+path+suffix);
   }
   @GetMapping("/") public ResponseEntity<byte[]> page(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.html",MediaType.TEXT_HTML);}
-  @GetMapping("/review.js") public ResponseEntity<byte[]> script(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.js",MediaType.valueOf("text/javascript"));}
+  @GetMapping("/review.js")
+  public ResponseEntity<byte[]> script(HttpServletRequest request)throws IOException {
+    token(request);
+    var script=asset("workflow-review.js",MediaType.valueOf("text/javascript"));
+    if (thirdEnabled) return script;
+    // The shared page is also served by installations with the legacy profile.
+    var legacy=new String(script.getBody(),StandardCharsets.UTF_8).replace(
+        "I dubbi restano da decidere e non bloccano il caricamento. Gli originali restano riservati.",
+        "I dubbi richiedono una verifica della persona. L’acquisizione continua e gli originali restano riservati.");
+    return new ResponseEntity<>(legacy.getBytes(StandardCharsets.UTF_8),script.getHeaders(),script.getStatusCode());
+  }
   @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.css",MediaType.valueOf("text/css"));}
   @GetMapping("/api/{id}") public ResponseEntity<?> card(@PathVariable String flow,@PathVariable UUID id,HttpServletRequest request)throws Exception{
     String access=token(request);var response=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
+    if (response.statusCode()>=500 && response.statusCode()<600 && response.retryAfter().matches("[0-9]{1,10}"))
+      return ResponseEntity.status(503).header("Retry-After",response.retryAfter()).cacheControl(CacheControl.noStore()).build();
+    // An accepted access command invalidates the old challenge. Supply a fresh
+    // session CSRF token for reconciliation without exposing the obsolete card.
+    if ("onboarding".equals(flow) && response.statusCode()==412) {
+      var failure=json.readTree(response.body());
+      var csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
+      if ("THS_REVIEW_STALE_CARD".equals(failure.path("code").asText(failure.path("detail").asText()))
+          && (csrf!=null || "VERIFYING".equals(failure.path("state").textValue())))
+        return staleCard(failure,csrf,response.retryAfter());
+    }
     if(response.statusCode()!=200)return upstream(response);
     CsrfToken csrf=(CsrfToken)request.getAttribute(CsrfToken.class.getName());
     if(csrf==null)throw new ResponseStatusException(HttpStatus.FORBIDDEN,"THS_CSRF_REQUIRED");
     var card=json.readTree(response.body());
     if("onboarding".equals(flow)){
-      if(!(card instanceof ObjectNode ownerCard)||!id.toString().equals(card.path("challenge_id").textValue()))
+      if(!(card instanceof ObjectNode)||!id.toString().equals(card.path("challenge_id").textValue()))
         throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_REVIEW_INVALID");
-      if(!ownerCard.path("progress").has("publicationEnvelopeBlock"))verifyTerms(ownerCard,access);
     }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("card",card,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
   }
 
-  private boolean verifyTerms(ObjectNode card,String access)throws InterruptedException{
-    var terms=new PublishedReviewTerms(card);
-    long deadline=System.nanoTime()+OWNER_TIMEOUT.toNanos();
-    for(var batch:terms.batches()){
-      long remaining=deadline-System.nanoTime();
-      if(remaining<=0)break;
-      var uri=gateway.resolve("/api/trusted-human/v1/semantic-published-terms?revisionIds="+String.join(",",batch));
-      try{
-        var registry=send(HttpRequest.newBuilder(uri).GET(),access,Duration.ofNanos(remaining));
-        if(registry.statusCode()!=200)break;
-        terms.read(json.readTree(registry.body()),batch);
-      }catch(IOException|ResponseStatusException unavailable){
-        // A failed registry read must still leave the owner card and negative decisions accessible.
-        break;
-      }
-    }
-    return terms.attachTo(card);
+  static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf) {
+    return staleCard(failure,csrf,"");
   }
+
+  private static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf,String retryAfter) {
+    var response=ResponseEntity.status(412).cacheControl(CacheControl.noStore());
+    if (retryAfter.matches("[0-9]{1,10}")) response.header("Retry-After",retryAfter);
+    var reply=new LinkedHashMap<String,Object>();
+    reply.put("code","THS_REVIEW_STALE_CARD");
+    if (csrf!=null) {
+      reply.put("csrfHeader",csrf.getHeaderName());
+      reply.put("csrfToken",csrf.getToken());
+    }
+    if ("VERIFYING".equals(failure.path("state").textValue())) {
+      reply.put("state","VERIFYING");
+      return response.body(reply);
+    }
+    var replacement=failure.path("replacementChallengeId").asText();
+    if (replacement.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")) reply.put("replacementChallengeId",replacement);
+    var message=failure.path("message").textValue();
+    if ("STALE".equals(failure.path("state").textValue()) && message!=null) {
+      reply.put("state","STALE");
+      reply.put("message",message);
+    }
+    var closed=failure.path("closed");
+    var reason=closed.path("reason").asText();
+    if (Set.of("REPLACED","STALE","CURRENT").contains(reason)) {
+      var shown=new LinkedHashMap<String,Object>();
+      shown.put("reason",reason);
+      try { shown.put("at",java.time.Instant.parse(closed.path("at").asText()).toString()); }
+      catch (java.time.DateTimeException unknown) { /* The page still says what happened. */ }
+      reply.put("closed",shown);
+    }
+    return response.body(reply);
+  }
+
   @PostMapping("/api/{id}/{action}") public ResponseEntity<String> action(@PathVariable String flow,@PathVariable UUID id,
       @PathVariable String action,@RequestBody byte[] body,HttpServletRequest request)throws Exception{
     String access=token(request);
     if("onboarding".equals(flow)){
-      if(body.length>("changes".equals(action)?52*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
-      JsonNode proposed=json.readTree(body);
+      boolean meanings="meanings".equals(action);
+      if ("access".equals(action) || meanings) {
+        String checked=meanings?null:request.getHeader(RowCsvAccess.CHECKED);
+        if (meanings) RowCsvMeanings.parseCommand(body);
+        else RowCsvAccess.parseCommand(body,checked);
+        var post=HttpRequest.newBuilder(owner(flow,id,"/"+action)).header("Content-Type","application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+        if (checked!=null) post.header(RowCsvAccess.CHECKED,checked);
+        var result=send(post,access);
+        if (result.statusCode()>=500 && result.statusCode()<600 && result.retryAfter().matches("[0-9]{1,10}"))
+          return ResponseEntity.status(503).header("Retry-After",result.retryAfter()).cacheControl(CacheControl.noStore()).build();
+        return upstream(result);
+      }
+      if(body.length>("changes".equals(action)?52*1024:"confirm".equals(action)?16*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+      JsonNode proposed;
+      try {
+        proposed=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+            DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(body);
+      } catch (IOException invalid) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
+      }
       if(proposed==null||!proposed.isObject())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
       boolean budget="budget".equals(action);
-      boolean comparison="confirm".equals(action) && proposed.has("comparisonFingerprint");
-      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)||proposed.size()!=(budget?7:"resume".equals(action)?4:"changes".equals(action)||comparison?3:2)
+      boolean confirm="confirm".equals(action);
+      boolean comparison=confirm && proposed.has("comparisonFingerprint");
+      boolean links=proposed.has("shownLinkOrdinals");
+      if (links && (!confirm || !columnOrdinals(proposed.get("shownLinkOrdinals"))))
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"CSV_LINKS_INVALID");
+      boolean replacement=proposed.has("confirmReplacement");
+      if (replacement && (!confirm || !proposed.get("confirmReplacement").isBoolean()))
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
+      if(!Set.of("confirm","reject","changes","activate","resume","budget").contains(action)
+          ||confirm && proposed.has("consentExpiresAt") && !proposed.get("consentExpiresAt").isNull()
+              && !proposed.get("consentExpiresAt").isTextual()
+          ||proposed.size()-(links?1:0)-(replacement?1:0)-(confirm && proposed.has("consentExpiresAt")?1:0)!=(budget?7:"resume".equals(action)||comparison?4:"changes".equals(action)||confirm?3:2)
           ||!proposed.hasNonNull("configurationHash")||!proposed.has("expectedVersion")
+          ||confirm&&(!proposed.path("termReviewFingerprint").isTextual()
+              ||!proposed.path("termReviewFingerprint").asText().matches("sha256:[a-f0-9]{64}"))
           ||comparison&&(!proposed.path("comparisonFingerprint").isTextual()
               ||!proposed.path("comparisonFingerprint").asText().matches("sha256:[a-f0-9]{64}"))
           ||!proposed.get("configurationHash").isTextual()||!proposed.get("configurationHash").asText().matches("sha256:[a-f0-9]{64}")
@@ -128,23 +202,6 @@ public class WorkflowThsApi {
           ||proposed.path("maximumAttempts").asInt()!=3||!proposed.path("maximumElapsedSeconds").isIntegralNumber()
           ||!proposed.path("maximumElapsedSeconds").canConvertToInt()||proposed.path("maximumElapsedSeconds").asInt()!=900))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
-      if("confirm".equals(action)){
-        var current=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
-        if(current.statusCode()!=200)return upstream(current);
-        var card=json.readTree(current.body());
-        if(!(card instanceof ObjectNode ownerCard)||!id.toString().equals(card.path("challenge_id").textValue())
-            ||!proposed.get("configurationHash").equals(card.path("configuration_hash"))
-            ||!(comparison ? proposed.path("comparisonFingerprint") : com.fasterxml.jackson.databind.node.MissingNode.getInstance())
-                .equals(card.path("comparisonFingerprint"))
-            ||!card.path("lockVersion").isIntegralNumber()||!card.path("lockVersion").canConvertToLong()
-            ||proposed.get("expectedVersion").longValue()!=card.path("lockVersion").longValue())
-          throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD");
-        var envelope=ownerCard.path("progress").path("publicationEnvelopeBlock");
-        if(envelope.isObject())
-          new RuntimePublicationEnvelope.Size(envelope.path("bytes").asInt(),envelope.path("limitBytes").asInt()).requireFits();
-        if(!verifyTerms(ownerCard,access))
-          throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED");
-      }
     }else if("semantic".equals(flow)&&"decision".equals(action)){
       var current=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
       if(current.statusCode()!=200)return upstream(current);
@@ -182,11 +239,22 @@ public class WorkflowThsApi {
     if("publish".equals(action))builder.header("Idempotency-Key","ths-semantic-publish:"+id);
     return upstream(send(builder,access));
   }
-  private OwnerResponse send(HttpRequest.Builder builder,String access)throws IOException,InterruptedException{
-    return send(builder,access,builder.build().uri().getPath().endsWith("/review/activate")?Duration.ofSeconds(55):OWNER_TIMEOUT);
+  // The positions of the columns in the file, in order. The owner compares them with its own calculation.
+  private static boolean columnOrdinals(JsonNode positions) {
+    int previous=-1;
+    for (var position:positions) {
+      if (!position.isInt() || position.intValue()<=previous || position.intValue()>=1024) return false;
+      previous=position.intValue();
+    }
+    return positions.isArray();
   }
-  private OwnerResponse send(HttpRequest.Builder builder,String access,Duration timeout)throws IOException,InterruptedException{
-    var request=builder.header("Authorization","Bearer "+access).header("Accept","application/json")
+  private OwnerResponse send(HttpRequest.Builder builder,String access)throws IOException,InterruptedException{
+    String path=builder.build().uri().getPath();
+    return send(http,json,builder,"Bearer "+access,path.endsWith("/review/activate")?Duration.ofSeconds(55):OWNER_TIMEOUT);
+  }
+  static OwnerResponse send(HttpClient http,ObjectMapper json,HttpRequest.Builder builder,String authorization,Duration timeout)
+      throws IOException,InterruptedException{
+    var request=builder.header("Authorization",authorization).header("Accept","application/json")
         .timeout(timeout).build();
     boolean semanticCard="GET".equals(request.method()) && request.uri().getPath().startsWith(SEMANTIC_CHALLENGES);
     boolean onboardingCard="GET".equals(request.method()) && request.uri().getPath().endsWith("/review");
@@ -206,9 +274,9 @@ public class WorkflowThsApi {
       throw failure;
     }
     String body=received.toString(StandardCharsets.UTF_8);
-    if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isExpandedSemanticCard(body))))
+    if(body.length()>OWNER_RESPONSE_CHARS && !(response.statusCode()==200 && (onboardingCard||semanticCard&&isExpandedSemanticCard(json,body))))
       throw responseTooLarge();
-    return new OwnerResponse(response.statusCode(),body);
+    return new OwnerResponse(response.statusCode(),body,response.headers().firstValue("Retry-After").orElse(""));
   }
   private static ResponseStatusException invalidReview(){
     return new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
@@ -216,7 +284,7 @@ public class WorkflowThsApi {
   private static boolean isReviewBatch(JsonNode card){
     return "REVIEW_BATCH".equals(card.path("kind").textValue());
   }
-  private boolean isExpandedSemanticCard(String body){
+  private static boolean isExpandedSemanticCard(ObjectMapper json,String body){
     try{
       var card=json.readTree(body);
       return isReviewBatch(card)||"VALUE_MAP".equals(card.path("artifact_type").textValue());
@@ -240,7 +308,9 @@ public class WorkflowThsApi {
   private static ResponseEntity<String> upstream(OwnerResponse response){
     int status=response.statusCode();if(status<200||status>=500||status>=300&&status<400)
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_WORKFLOW_OWNER_UNAVAILABLE");
-    return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(response.body());
+    var reply=ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
+    if (response.retryAfter().matches("[0-9]{1,10}")) reply.header("Retry-After",response.retryAfter());
+    return reply.body(response.body());
   }
   static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())

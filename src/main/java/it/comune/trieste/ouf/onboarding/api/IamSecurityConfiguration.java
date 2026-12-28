@@ -23,14 +23,11 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
-import org.springframework.security.oauth2.jwt.JwtValidators;
-import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -41,14 +38,12 @@ public class IamSecurityConfiguration {
   @Bean
   JwtDecoder jwtDecoder(
       @Value("${ouf.iam.issuer}") String issuer,
-      @Value("${ouf.iam.audience}") String audience) {
+      @Value("${ouf.iam.audience}") String audience,
+      @Value("${ouf.iam.key-max-age:15m}") java.time.Duration maxAge, java.time.Clock startupClock) {
     if (issuer == null || issuer.isBlank() || audience == null || audience.isBlank()) {
       throw new IllegalStateException("OUF IAM issuer and audience are required");
     }
-    var decoder = NimbusJwtDecoder.withIssuerLocation(issuer).build();
-    OAuth2TokenValidator<Jwt> issuerValidator = JwtValidators.createDefaultWithIssuer(issuer);
-    decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(issuerValidator, requiredAudienceValidator(audience)));
-    return decoder;
+    return new IamKeys(issuer, audience, startupClock, maxAge);
   }
 
   static OAuth2TokenValidator<Jwt> requiredAudienceValidator(String audience) {
@@ -63,39 +58,44 @@ public class IamSecurityConfiguration {
       @Value("${ouf.iam.audience}") String audience,
       @Value("${ouf.iam.actor-type-claim:ouf_actor_type}") String actorTypeClaim) {
     return jwt -> {
-      String subject = text(jwt.getClaim("ouf_subject"));
-      if (subject == null) subject = jwt.getSubject();
-      String tenant = text(jwt.getClaim("tenant_id"));
-      String actorText = text(jwt.getClaim(actorTypeClaim));
-      String acr = text(jwt.getClaim("acr"));
-      if (subject == null || tenant == null || actorText == null || acr == null) {
-        throw new IllegalArgumentException("required OUF identity claims are missing");
-      }
-      PrincipalContext.ActorType actorType;
-      try {
-        actorType = PrincipalContext.ActorType.valueOf(actorText);
-      } catch (IllegalArgumentException e) {
-        throw new IllegalArgumentException("invalid OUF actor type", e);
-      }
-      String servicePrincipal = null;
-      if (actorType == PrincipalContext.ActorType.SERVICE || actorType == PrincipalContext.ActorType.AI_AGENT) {
-        servicePrincipal = text(jwt.getClaim("client_id"));
-        if (servicePrincipal == null) servicePrincipal = text(jwt.getClaim("azp"));
-      }
-      if (actorType == PrincipalContext.ActorType.SERVICE && servicePrincipal == null) {
-        throw new IllegalArgumentException("service principal claim is required");
-      }
-      Set<String> scopes = stringSet(jwt.getClaim("scope"));
-      Set<String> roles = externalRoles(jwt);
-      Set<String> amr = stringSet(jwt.getClaim("amr"));
-      Instant authenticatedAt = instant(jwt.getClaim("auth_time"));
-      var claims = new PrincipalContext.IdentityClaims(roles, acr, amr, authenticatedAt);
-      var context = new PrincipalContext(subject, tenant, actorType, servicePrincipal, acr,
-          jwt.getIssuer().toString(), audience, scopes, claims);
+      var context=verifiedPrincipal(jwt,audience,actorTypeClaim);
       Set<GrantedAuthority> authorities = new LinkedHashSet<>();
-      for (String scope : scopes) authorities.add(new SimpleGrantedAuthority("SCOPE_" + scope));
+      for (String scope : context.scopes()) authorities.add(new SimpleGrantedAuthority("SCOPE_" + scope));
       return new TrustedJwtAuthenticationToken(jwt, new TrustedPrincipal(context), authorities);
     };
+  }
+
+  /** Map claims only after the caller has verified the JWT and its audience. */
+  public static PrincipalContext verifiedPrincipal(Jwt jwt,String audience,String actorTypeClaim) {
+    String subject = text(jwt.getClaim("ouf_subject"));
+    if (subject == null) subject = jwt.getSubject();
+    String tenant = text(jwt.getClaim("tenant_id"));
+    String actorText = text(jwt.getClaim(actorTypeClaim));
+    String acr = text(jwt.getClaim("acr"));
+    if (subject == null || tenant == null || actorText == null || acr == null) {
+      throw new IllegalArgumentException("required OUF identity claims are missing");
+    }
+    PrincipalContext.ActorType actorType;
+    try {
+      actorType = PrincipalContext.ActorType.valueOf(actorText);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("invalid OUF actor type", e);
+    }
+    String servicePrincipal = null;
+    if (actorType == PrincipalContext.ActorType.SERVICE || actorType == PrincipalContext.ActorType.AI_AGENT) {
+      servicePrincipal = text(jwt.getClaim("client_id"));
+      if (servicePrincipal == null) servicePrincipal = text(jwt.getClaim("azp"));
+    }
+    if (actorType == PrincipalContext.ActorType.SERVICE && servicePrincipal == null) {
+      throw new IllegalArgumentException("service principal claim is required");
+    }
+    Set<String> scopes = stringSet(jwt.getClaim("scope"));
+    Set<String> roles = externalRoles(jwt);
+    Set<String> amr = stringSet(jwt.getClaim("amr"));
+    Instant authenticatedAt = instant(jwt.getClaim("auth_time"));
+    var claims = new PrincipalContext.IdentityClaims(roles, acr, amr, authenticatedAt);
+    return new PrincipalContext(subject, tenant, actorType, servicePrincipal, acr,
+        jwt.getIssuer().toString(), audience, scopes, claims);
   }
 
   @Bean
@@ -109,6 +109,7 @@ public class IamSecurityConfiguration {
     http.sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
     http.authorizeHttpRequests(auth -> auth
         .requestMatchers(
+            "/internal/certificate-settings/v1",
             "/api/trusted-human/v1/authorization/**",
             "/api/trusted-human/v1/installations/**",
             "/api/trusted-human/v1/approval-challenges/**",
@@ -117,6 +118,21 @@ public class IamSecurityConfiguration {
             "/api/onboarding/v1/managed-files/**",
             "/api/onboarding/v1/source-api/recovery/**",
             "/api/internal/v1/onboarding/source-api/run-receipts/**",
+            "/api/internal/v2/onboarding/row-model/pin",
+            "/api/internal/v2/onboarding/row-model/source",
+            "/api/internal/v2/onboarding/row-model/csv-evidence",
+            "/api/internal/v1/onboarding/mapping-bundles/resolve",
+            "/api/internal/v1/onboarding/mapping-evidence/resolve",
+            "/api/internal/v1/onboarding/ingestion-decision",
+            "/api/internal/v1/onboarding/lot-grants",
+            "/api/internal/v1/onboarding/lot-candidates/resolve",
+            "/api/internal/v1/onboarding/lot-runs/resolve",
+            "/api/internal/v1/authorization/ingestion-decision",
+            "/api/internal/v1/authorization/row-revocations",
+            "/api/onboarding/v1/runtime/publications/**",
+            "/api/internal/v1/onboarding/lot-outcomes",
+            "/api/internal/v2/onboarding/row-model/attest",
+            "/api/internal/v2/onboarding/row-model/catalog-changed",
             "/api/managed-sources/v1/files",
             "/api/internal/v1/onboarding/managed-files/content",
             "/api/internal/v1/onboarding/compatibility/ingestion-runtime",

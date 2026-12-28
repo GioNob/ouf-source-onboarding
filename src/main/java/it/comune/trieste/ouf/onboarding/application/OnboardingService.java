@@ -16,17 +16,20 @@ import org.springframework.transaction.annotation.Transactional;
 public class OnboardingService {
   @Value("${ouf.onboarding.source-api.time-zero-publication-enabled:false}")
   private boolean apiTimeZeroPublicationEnabled;
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowPublication> publications;
+  private RowPublication rowPublication(){return publications==null?null:publications.getIfAvailable();}
   private final JdbcClient db; private final ObjectMapper json; private final CanonicalHash hashes; private final ConfigurationValidator validator; private final PublishedBundleCompiler bundles;private final RuntimeProjectionService projections;private final SchemaSurveillanceService surveillance;private final UdpIdentityActivationVerifier identityVerifier; private final Duration challengeTtl;
   private final DatatypeResolver datatypeResolver;
   private final ObjectProvider<ManagedFileService> managedFiles;
   private final RuntimePublicationEnvelope publicationEnvelopes;
   @Value("${ouf.onboarding.provenance-row-enabled:false}")
   private boolean provenanceRowEnabled;
-  public OnboardingService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ConfigurationValidator validator,PublishedBundleCompiler bundles,RuntimeProjectionService projections,SchemaSurveillanceService surveillance,UdpIdentityActivationVerifier identityVerifier,@Value("${ouf.onboarding.approval-challenge-ttl:PT10M}") Duration challengeTtl,
+  public OnboardingService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ConfigurationValidator validator,PublishedBundleCompiler bundles,RuntimeProjectionService projections,SchemaSurveillanceService surveillance,UdpIdentityActivationVerifier identityVerifier,@Value(ReviewCardLifetime.PROPERTY) Duration challengeTtl,
       DatatypeResolver datatypeResolver,ObjectProvider<ManagedFileService> managedFiles,RuntimePublicationEnvelope publicationEnvelopes){
     this.datatypeResolver=datatypeResolver;this.managedFiles=managedFiles;this.db=db;this.json=json;this.hashes=hashes;
     this.validator=validator;this.bundles=bundles;this.projections=projections;this.surveillance=surveillance;
-    this.identityVerifier=identityVerifier;this.challengeTtl=challengeTtl;this.publicationEnvelopes=publicationEnvelopes;
+    this.identityVerifier=identityVerifier;this.challengeTtl=ReviewCardLifetime.checked(challengeTtl);this.publicationEnvelopes=publicationEnvelopes;
   }
 
   @Transactional public Map<String,Object> createSource(String id,String name,String kind,String mode,String owner,Map<String,Object> metadata,Actor actor,String correlation){
@@ -104,7 +107,7 @@ public class OnboardingService {
     Object prior=draft.get("semanticReferenceBindings");
     if(PublishedDatatypes.requiresPreparation(semantic,extraction,prior)){
       if(!"DRAFT".equals(current.get("state"))||((Number)current.get("lock_version")).longValue()!=expected)throw precondition();
-      var profiles=managedFiles.getObject().projectedTypes(sourceId,extraction);
+      var profiles=managedFiles.getObject().projectedTypes(sourceId,RowPublication.nativeProjection(draft,extraction));
       PublishedDatatypes.prepare(draft,profiles,datatypeResolver,hashes);
       if(!Objects.equals(prior,draft.get("semanticReferenceBindings"))){
         current=patchVersion(sourceId,id,expected,draft,actor,correlation);
@@ -157,10 +160,24 @@ public class OnboardingService {
         .param("s",source).param("v",version).query(UUID.class).optional().orElseThrow(()->missing("version"));
     return version(source,version);
   }
+  static boolean periodic(Map<String,Object> version) {
+    var configuration=ManagedReviewSnapshot.object(version.get("configuration"));
+    return configuration.containsKey("rowModel")
+        && "SCHEMA".equals(RowJson.JSON.valueToTree(configuration.get("rowModel")).at("/model/source/mode").textValue());
+  }
+
+  private Long reviewRevision(Map<String,Object> version) {
+    if (!ManagedReviewSnapshot.object(version.get("configuration")).containsKey("rowModel")) return null;
+    if (rowPublication()==null || !"IN_REVIEW".equals(version.get("state"))
+        || !hashes.of(version.get("configuration")).equals(version.get("configuration_hash"))) throw precondition();
+    return ((Number)version.get(periodic(version)?"version":"lock_version")).longValue();
+  }
+
   @Transactional public Map<String,Object> createChallenge(String sourceId,UUID versionId,Actor actor,String correlation){
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);if(!"IN_REVIEW".equals(v.get("state")))throw invalid("Version must be IN_REVIEW");
     UUID id=UUID.randomUUID();Instant expires=Instant.now().plus(challengeTtl);
-    db.sql("insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,status,expires_at) values(:c,:v,:s,:h,'CREATED',:e)")
+    db.sql("insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,status,expires_at,config_revision) values(:c,:v,:s,:h,'CREATED',:e,:rev)")
+      .param("rev",reviewRevision(v),java.sql.Types.BIGINT)
       .param("c",id).param("v",versionId).param("s",sourceId).param("h",v.get("configuration_hash")).param("e",OffsetDateTime.ofInstant(expires,ZoneOffset.UTC)).update();
     audit(sourceId,versionId,correlation,actor,"APPROVAL_CHALLENGE_CREATED",Map.of("challengeId",id.toString()));
     Map<String,Object> response=new LinkedHashMap<>(db.sql("select challenge_id,onboarding_version_id,source_id,configuration_hash,status,expires_at,created_at from ouf_onboarding.approval_challenge where challenge_id=:i").param("i",id).query().singleRow());response.put("trustedApprovalRef","ths://approval-challenges/"+id);
@@ -171,13 +188,24 @@ public class OnboardingService {
   static final String OPEN_REVIEW_CHALLENGE = "onboarding_version_id=:v and source_id=:s and status='CREATED' and expires_at>%s and configuration_hash=:h";
 
   @Transactional public Map<String,Object> confirm(String sourceId,UUID versionId,UUID challengeId,Actor actor,String correlation,String authenticationContextRef){
-    return confirmCompared(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,null);
+    return confirmReviewed(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,null,false);
   }
 
   @Transactional Map<String,Object> confirmCompared(String sourceId,UUID versionId,UUID challengeId,Actor actor,
       String correlation,String authenticationContextRef,String fingerprint){
+    return confirmReviewed(sourceId,versionId,challengeId,actor,correlation,authenticationContextRef,fingerprint,true);
+  }
+
+  private Map<String,Object> confirmReviewed(String sourceId,UUID versionId,UUID challengeId,Actor actor,
+      String correlation,String authenticationContextRef,String fingerprint,boolean managed){
     if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_HUMAN_APPROVAL_REQUIRED","Approval requires a HUMAN_USER identity");
     Map<String,Object> v=lockChallengeVersion(sourceId,versionId);
+    UploadedFileExpiry.file(db,versionId).ifPresent(file->UploadedFileExpiry.lockAvailable(db,file));
+    if (!managed && db.sql("""
+        select exists(select from ouf_onboarding.managed_onboarding_review where onboarding_version_id=:v
+          union all select from ouf_onboarding.csv_review where practice_id=:v)
+        """).param("v",versionId).query(Boolean.class).single())
+      throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_STALE_CARD","THS_REVIEW_STALE_CARD");
     requireCurrentApiRevision(versionId);
     if (hasSchemaComparison(versionId)) {
       if (fingerprint==null || db.sql("""
@@ -186,13 +214,15 @@ public class OnboardingService {
           """).param("c",challengeId).param("v",versionId).param("f",fingerprint).update()!=1)
         throw SourceApiConversation.conflict("ONB_API_SCHEMA_COMPARISON_STALE");
     }
-    int challenge=db.sql("update ouf_onboarding.approval_challenge set status='CONFIRMED',confirmed_at=clock_timestamp() where challenge_id=:c and "+OPEN_REVIEW_CHALLENGE.formatted("clock_timestamp()"))
+    int challenge=db.sql("update ouf_onboarding.approval_challenge set status='CONFIRMED',confirmed_at=clock_timestamp() where challenge_id=:c and config_revision is not distinct from cast(:rev as bigint) and "+OPEN_REVIEW_CHALLENGE.formatted("clock_timestamp()"))
+      .param("rev",reviewRevision(v),java.sql.Types.BIGINT)
       .param("c",challengeId).param("v",versionId).param("s",sourceId).param("h",v.get("configuration_hash")).update();
     if(challenge!=1)throw new DomainFailure(HttpStatus.CONFLICT,"ONB_APPROVAL_CHALLENGE_STALE","Challenge expired, stale, or already consumed");
     previewPublication(v).requireFits();
     int changed=db.sql("update ouf_onboarding.onboarding_version set state='APPROVED',lock_version=lock_version+1,updated_at=transaction_timestamp() where onboarding_version_id=:v and source_id=:s and state='IN_REVIEW'")
       .param("v",versionId).param("s",sourceId).update();if(changed!=1)throw invalid("Version must be IN_REVIEW");
-    db.sql("insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,decision,target_hash,authentication_context_ref) values(:d,:c,:v,:a,'APPROVE',:h,:x)")
+    db.sql("insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,actor_subject,decision,target_hash,authentication_context_ref,config_revision) values(:d,:c,:v,:a,'APPROVE',:h,:x,:rev)")
+      .param("rev",reviewRevision(v),java.sql.Types.BIGINT)
       .param("d",UUID.randomUUID()).param("c",challengeId).param("v",versionId).param("a",actor.subject()).param("h",v.get("configuration_hash")).param("x",authenticationContextRef).update();
     var approval= new LinkedHashMap<String,Object>();
     approval.put("challengeId",challengeId.toString());
@@ -210,7 +240,7 @@ public class OnboardingService {
     var published=db.sql("""
         select p.onboarding_version_id,p.active,v.state from ouf_onboarding.published_configuration p
         join ouf_onboarding.onboarding_version v using(source_id,onboarding_version_id)
-        where p.source_id=:s order by p.active desc,p.effective_from desc limit 1
+        where p.source_id=:s and not exists(select from ouf_onboarding.row_install_intent i where i.publication_id=p.publication_id and i.installed_at is null) order by p.active desc,p.effective_from desc limit 1
         """).param("s",sourceId).query().listOfRows();
     if (published.isEmpty()) return null;
     if (!Boolean.TRUE.equals(published.getFirst().get("active")) || !"ACTIVE".equals(published.getFirst().get("state")))
@@ -248,9 +278,12 @@ public class OnboardingService {
     Map<String,Object> v=version(sourceId,versionId);if(!"APPROVED".equals(v.get("state")))throw invalid("Version must be APPROVED");
     requireProvenancePublicationEnabled(v);
     var cadence = admittedApiCadence(sourceId, versionId);
-    var bundle = cadence.isEmpty() ? compilePublication(v) : cadencedPublication(v,
+    boolean mapping=ManagedReviewSnapshot.object(v.get("configuration")).containsKey("rowModel");
+    if (mapping && rowPublication()==null) throw invalid("ROW_CONTRACT");
+    var seed=mapping ? rowPublication().seed(v,cadence,false) : null;
+    var bundle = mapping ? rowBundle(v,cadence,seed) : cadence.isEmpty() ? compilePublication(v) : cadencedPublication(v,
         ((Number)cadence.get().get("poll_seconds")).longValue(), Instant.parse((String)cadence.get().get("publication_time")));
-    UUID publicationId = cadence.map(row -> (UUID)row.get("publication_id")).orElseGet(UUID::randomUUID);
+    UUID publicationId = mapping ? seed.id() : cadence.map(entry -> (UUID)entry.get("publication_id")).orElseGet(UUID::randomUUID);
     if (cadence.isPresent()) {
       var receipt = cadence.get();
       if (!Objects.equals(receipt.get("tenant_id"), publicationEnvelopes.tenant())
@@ -281,13 +314,57 @@ public class OnboardingService {
           """).param("p",revision.getFirst().get("replacement_profile_id")).param("v",versionId).query(UUID.class).optional();
       if(eligible.isEmpty())throw new DomainFailure(HttpStatus.CONFLICT,"ONB_REVISION_ASSET_DRIFT","Frozen asset is no longer eligible");
     }
+    if (mapping && periodic(v)) {
+      if (cadence.isEmpty() || !hashes.of(configuration).equals(v.get("configuration_hash"))) throw invalid("ROW_CONTRACT");
+      db.sql("""
+          insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,
+              bundle,checksum,active,effective_from)
+          values(:p,:s,:v,:n,cast(:b as jsonb),:h,false,transaction_timestamp())
+          """).param("p",publicationId).param("s",sourceId).param("v",versionId).param("n",v.get("version"))
+          .param("b",storedBundle).param("h",checksum).update();
+      // lockPublication serializes admission and the ACK switch. Never insert behind a later revision.
+      int staged=db.sql("""
+          insert into ouf_onboarding.row_install_intent(publication_id,tenant_id,source_id,revision,lock_version)
+          select :p,:t,:s,:n,:l where not exists(
+            select from ouf_onboarding.row_install_intent where tenant_id=:t and source_id=:s and revision>=:n)
+          -- An older approval without an intent has no INSTALL. The fence above prevents late admission.
+          """).param("p",publicationId).param("t",publicationEnvelopes.tenant()).param("s",sourceId)
+          .param("n",v.get("version")).param("l",v.get("lock_version")).update();
+      if(staged!=1) throw SourceApiConversation.conflict("SOURCE_API_INSTALL_ORDER");
+      rowPublication().publish(publicationEnvelopes.tenant(),publicationId,v,bundle);
+      audit(sourceId,versionId,correlation,actor,"VERSION_INSTALL_PENDING",Map.of("checksum",checksum));
+      return Map.of("publicationId",publicationId,"state","INSTALL_PENDING");
+    }
     db.sql("update ouf_onboarding.published_configuration set active=false where source_id=:s and active=true").param("s",sourceId).update();
     db.sql("update ouf_onboarding.onboarding_version set state='SUPERSEDED',lock_version=lock_version+1,updated_at=transaction_timestamp() where source_id=:s and state='ACTIVE'").param("s",sourceId).update();
     db.sql("insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,bundle,checksum,active,effective_from) values(:p,:s,:v,:n,cast(:b as jsonb),:h,true,transaction_timestamp())")
       .param("p",publicationId).param("s",sourceId).param("v",versionId).param("n",v.get("version")).param("b",storedBundle).param("h",checksum).update();projections.publish(publicationId,bundle);
+    if(configuration.containsKey("rowModel")){
+      if(rowPublication()==null || !hashes.of(configuration).equals(v.get("configuration_hash")))throw invalid("ROW_CONTRACT");
+      rowPublication().publish(publicationEnvelopes.tenant(),publicationId,v,bundle);
+    }
     db.sql("update ouf_onboarding.onboarding_version set state='ACTIVE',lock_version=lock_version+1,updated_at=transaction_timestamp() where onboarding_version_id=:v and state='APPROVED'").param("v",versionId).update();
     audit(sourceId,versionId,correlation,actor,"VERSION_ACTIVATED",Map.of("checksum",checksum));return activeBundle(sourceId);
   }
+  void checkMapping(ManagedOnboardingReviewService.ActivationClaim claim) {
+    if (!claim.configuration().containsKey("rowModel")) return;
+    var version=version(claim.source(),claim.version());
+    if (rowPublication()==null || !"APPROVED".equals(version.get("state"))
+        || !claim.hash().equals(version.get("configuration_hash"))
+        || !claim.hash().equals(hashes.of(version.get("configuration")))
+        || claim.lockVersion()!=((Number)version.get("lock_version")).longValue()) throw precondition();
+    var cadence=admittedApiCadence(claim.source(),claim.version());
+    var seed=rowPublication().seed(version,cadence,true);
+    rowPublication().check(publicationEnvelopes.tenant(),claim,seed.id(),version,rowBundle(version,cadence,seed));
+  }
+
+  @SuppressWarnings("unchecked")
+  private Map<String,Object> rowBundle(Map<String,Object> v,Optional<Map<String,Object>> cadence,RowPublication.Seed seed) {
+    if (cadence.isPresent()) return cadencedPublication(v,((Number)cadence.get().get("poll_seconds")).longValue(),seed.time());
+    return bundles.compile((String)v.get("source_id"),(UUID)v.get("onboarding_version_id"),v.get("version"),
+        (String)v.get("configuration_hash"),(Map<String,Object>)v.get("configuration"),seed.time());
+  }
+
   boolean provenancePublicationBlocked(Map<String,Object> version){
     return !provenanceRowEnabled && ManagedReviewSnapshot.child(version,"configuration").get(ProvenanceMappings.KEY) instanceof List<?>;
   }
@@ -384,16 +461,27 @@ public class OnboardingService {
     return db.sql("select cast(:bundle as jsonb)::text").param("bundle",write(bundle)).query(String.class).single();
   }
   @Transactional public Map<String,Object> attestIngestionCompatibility(String sourceId,UUID versionId,boolean compatible,String detail,Actor actor,String correlation){
-    if(!"SERVICE".equals(actor.type())||!actor.capabilities().contains("ouf.ingestion.configuration.attest"))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_INGESTION_ATTESTATION_AUTHORITY_REQUIRED","Compatibility attestation requires the Authorization-owned Ingestion Runtime capability");Map<String,Object> v=version(sourceId,versionId);if(!Set.of("IN_REVIEW","APPROVED").contains(String.valueOf(v.get("state"))))throw invalid("Compatibility may be attested only for a frozen version");UUID id=UUID.randomUUID();db.sql("insert into ouf_onboarding.consumer_compatibility_attestation(attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject) values(:i,:v,'INGESTION_RUNTIME',:h,:c,:d,:a)").param("i",id).param("v",versionId).param("h",v.get("configuration_hash")).param("c",compatible).param("d",detail).param("a",actor.subject()).update();audit(sourceId,versionId,correlation,actor,"INGESTION_COMPAT_ATTESTED",Map.of("compatible",compatible));return db.sql("select attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject,created_at from ouf_onboarding.consumer_compatibility_attestation where attestation_id=:i").param("i",id).query().singleRow();
+    if(!"SERVICE".equals(actor.type())||!actor.capabilities().contains("ouf.ingestion.configuration.attest"))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_INGESTION_ATTESTATION_AUTHORITY_REQUIRED","Compatibility attestation requires the Authorization-owned Ingestion Runtime capability");
+    return attestIngestionCompatibilityBound(sourceId,versionId,null,compatible,detail,actor,correlation);
   }
   @Transactional public Map<String,Object> attestIngestionCompatibilityBound(String sourceId,UUID versionId,String hash,boolean compatible,String detail,Actor actor,String correlation){
-    if(hash==null)return attestIngestionCompatibility(sourceId,versionId,compatible,detail,actor,correlation);
     requireCompatibilityActor(actor,"ouf.ingestion.configuration.attest");
-    db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:v for update").param("v",versionId).query(UUID.class).single();
-    var current=version(sourceId,versionId);requireCompatibilityHash(current,hash);
+    db.sql("select onboarding_version_id from ouf_onboarding.onboarding_version where onboarding_version_id=:v for update").param("v",versionId).query(UUID.class).optional();
+    var current=version(sourceId,versionId);
+    if(hash!=null) requireCompatibilityHash(current,hash);
+    else hash=(String)current.get("configuration_hash");
+    boolean frozen=Set.of("IN_REVIEW","APPROVED").contains(current.get("state"));
+    if(!frozen && !Set.of("ACTIVE","SUPERSEDED").contains(current.get("state")))
+      throw invalid("Compatibility may be attested only for a frozen version");
     var rows=compatibilityRows(versionId,hash);
-    if(!rows.isEmpty()&&Objects.equals(rows.getFirst().get("compatible"),compatible))return rows.getFirst();
-    return attestIngestionCompatibility(sourceId,versionId,compatible,detail,actor,correlation);
+    // The sender probes again after a lost answer: a new count is not a new verdict.
+    if(!rows.isEmpty() && Objects.equals(rows.getFirst().get("compatible"),compatible)) return rows.getFirst();
+    if(!frozen) throw invalid("Compatibility may be attested only for a frozen version");
+    UUID id=UUID.randomUUID();
+    db.sql("insert into ouf_onboarding.consumer_compatibility_attestation(attestation_id,onboarding_version_id,consumer,configuration_hash,compatible,detail,actor_subject) values(:i,:v,'INGESTION_RUNTIME',:h,:c,:d,:a)")
+        .param("i",id).param("v",versionId).param("h",hash).param("c",compatible).param("d",detail).param("a",actor.subject()).update();
+    audit(sourceId,versionId,correlation,actor,"INGESTION_COMPAT_ATTESTED",Map.of("compatible",compatible));
+    return compatibilityRows(versionId,hash).getFirst();
   }
   public Map<String,Object> ingestionCompatibility(String sourceId,UUID versionId,String hash,Actor actor){
     requireCompatibilityActor(actor,"ouf.onboarding.configuration.read");requireCompatibilityHash(version(sourceId,versionId),hash);

@@ -10,9 +10,24 @@ final class PublishedReviewTerms {
   private final Map<String,String> required=new LinkedHashMap<>();
   private final Map<String,JsonNode> pins=new LinkedHashMap<>();
   private final Set<String> ambiguous=new HashSet<>();
+  private final Map<String,Issue> issues=new LinkedHashMap<>();
   private final ObjectNode verified;
   private boolean valid=true;
   private boolean registryRead;
+
+  private enum Issue {
+    INVALID_BINDINGS, MISSING_BINDING, AMBIGUOUS_BINDING, REGISTRY_UNAVAILABLE,
+    INCOMPLETE_RESPONSE, NOT_PUBLISHED, REVISION_MISMATCH, VERSION_MISMATCH,
+    TYPE_MISMATCH, ITALIAN_LABEL_MISSING
+  }
+
+  static boolean definitive(String reason) {
+    return switch (Issue.valueOf(reason)) {
+      case REGISTRY_UNAVAILABLE, INCOMPLETE_RESPONSE -> false;
+      case INVALID_BINDINGS, MISSING_BINDING, AMBIGUOUS_BINDING, NOT_PUBLISHED, REVISION_MISMATCH,
+           VERSION_MISMATCH, TYPE_MISMATCH, ITALIAN_LABEL_MISSING -> true;
+    };
+  }
 
   PublishedReviewTerms(ObjectNode card){
     verified=card.objectNode();
@@ -20,6 +35,13 @@ final class PublishedReviewTerms {
     var mapping=config.path("semanticMapping");
     requireMapping(mapping.path("targetClasses"),"classIri","CLASS");
     requireMapping(mapping.path("propertyMappings"),"targetPropertyIri","PROPERTY");
+    if (card.path("csvPractice").asBoolean()) {
+      for (var row:mapping.path("propertyMappings")) if (row.has("intermediateType")) {
+        var type=text(row,"intermediateType");
+        if (!Set.of("PROPERTY","RELATIONSHIP").contains(type)) valid=false;
+        required.put(text(row,"targetPropertyIri"),type);
+      }
+    }
     if(mapping.has("compositions"))requireMapping(mapping.path("compositions"),"targetPropertyIri","PROPERTY");
     var bindings=config.path("semanticReferenceBindings");
     if(!bindings.isArray()){valid=false;return;}
@@ -48,6 +70,10 @@ final class PublishedReviewTerms {
     if(!valid||required.isEmpty())return List.of();
     var ids=pins.entrySet().stream().filter(entry->required.containsKey(text(entry.getValue(),"semanticId")))
         .map(Map.Entry::getKey).toList();
+    return batches(ids);
+  }
+
+  static List<List<String>> batches(List<String> ids){
     var batches=new ArrayList<List<String>>();
     for(int offset=0;offset<ids.size();offset+=TERMS_PER_REQUEST)
       batches.add(ids.subList(offset,Math.min(offset+TERMS_PER_REQUEST,ids.size())));
@@ -60,20 +86,29 @@ final class PublishedReviewTerms {
     Set<String> missing=new HashSet<>(),seen=new HashSet<>();
     Set<String> requested=Set.copyOf(batch);
     for(var id:response.get("missing"))missing.add(id.textValue());
+    for (var revision:batch) {
+      var iri=text(pins.get(revision),"semanticId");
+      issues.put(iri,missing.contains(revision)?Issue.NOT_PUBLISHED:Issue.INCOMPLETE_RESPONSE);
+    }
     for(var term:response.get("terms")){
-      String revision=text(term,"revisionId"),iri=text(term,"semanticId");
+      String revision=text(term,"revisionId");
+      if (!requested.contains(revision)) continue;
       var pin=pins.get(revision);
+      var iri=text(pin,"semanticId");
       // Revisions are immutable and publication sets are cumulative: a later publication moves an
       // unchanged revision into a newer set, so the pinned set is not compared with the current one.
-      if(!requested.contains(revision)||pin==null||missing.contains(revision)||ambiguous.contains(iri)||!iri.equals(text(pin,"semanticId"))
-          ||!text(pin,"semanticVersion").equals(text(term,"semanticVersion"))
-          ||!"ACTIVE".equals(text(term,"status"))||!text(term,"artifactType").equals(required.get(iri)))continue;
-      // Even for a unique binding, the response must identify just one term.
-      if(!seen.add(iri)){verified.remove(iri);continue;}
-      if(text(term.path("label"),"it").isBlank())continue;
+      if (ambiguous.contains(iri) || missing.contains(revision)) continue;
+      var problem=seen.add(revision)?check(term,pin,iri):Issue.INCOMPLETE_RESPONSE;
+      if (problem!=null) {
+        verified.remove(iri);
+        issues.put(iri,problem);
+        continue;
+      }
+      issues.remove(iri);
       var entry=verified.putObject(iri);
-      for(String key:List.of("artifactType","revisionId","semanticVersion","publicationSetId","license","licenseWarning"))
+      for(String key:List.of("artifactType","revisionId","semanticVersion","license","licenseWarning"))
         entry.put(key,text(term,key));
+      entry.put("publicationSetId",text(pin,"publicationSetId"));
       entry.put("labelIt",text(term.path("label"),"it"));
       entry.put("descriptionIt",text(term.path("description"),"it"));
       var publisher=text(term,"publisher");
@@ -81,9 +116,29 @@ final class PublishedReviewTerms {
     }
   }
 
+  private Issue check(JsonNode term,JsonNode pin,String iri) {
+    if (!iri.equals(text(term,"semanticId"))) return Issue.REVISION_MISMATCH;
+    if (!text(pin,"semanticVersion").equals(text(term,"semanticVersion"))) return Issue.VERSION_MISMATCH;
+    if (!"ACTIVE".equals(text(term,"status"))) return Issue.NOT_PUBLISHED;
+    var type=text(term,"artifactType");
+    if (!type.equals(required.get(iri)) || pin.has("artifactType") && !type.equals(text(pin,"artifactType")))
+      return Issue.TYPE_MISMATCH;
+    if (text(term.path("label"),"it").isBlank()) return Issue.ITALIAN_LABEL_MISSING;
+    return null;
+  }
+
   boolean attachTo(ObjectNode card){
     boolean complete=valid&&verified.size()==required.size();
     card.set("verifiedTerms",verified);
+    var diagnostics=card.putObject("termVerificationIssues");
+    var pinned=new HashSet<String>();
+    for (var pin:pins.values()) pinned.add(text(pin,"semanticId"));
+    for (var iri:required.keySet()) {
+      if (iri.isBlank() || verified.has(iri)) continue;
+      var issue=!valid?Issue.INVALID_BINDINGS:ambiguous.contains(iri)?Issue.AMBIGUOUS_BINDING:
+          !pinned.contains(iri)?Issue.MISSING_BINDING:issues.getOrDefault(iri,Issue.REGISTRY_UNAVAILABLE);
+      diagnostics.put(iri,issue.name());
+    }
     card.put("termVerification",complete?"COMPLETE":!batches().isEmpty()&&!registryRead?"UNAVAILABLE":"INCOMPLETE");
     return complete;
   }

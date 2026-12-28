@@ -6,3 +6,10 @@
 #constraint-warnings th,#constraint-warnings td{padding:.5rem;text-align:left;vertical-align:top;border-bottom:1px solid #dbe3e8;overflow-wrap:anywhere}
 
 #decision-status:empty{display:none}#decision-status:focus{outline:2px solid #194f70;outline-offset:3px}
+
+#single[hidden]{display:none}
+#policy article{padding:1rem;margin:1rem 0;background:#f3f6f8;border-left:4px solid #426579;overflow-wrap:anywhere}
+#policy h2{margin-top:2rem}
+#policy h3{margin-top:.25rem}
+#feedback{margin:1rem 0;min-width:0}
+#feedback label,#feedback select,#feedback textarea{display:block;width:100%;box-sizing:border-box;font:inherit;margin-bottom:.75rem}

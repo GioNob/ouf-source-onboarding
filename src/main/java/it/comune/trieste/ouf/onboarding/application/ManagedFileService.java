@@ -31,7 +31,7 @@ public class ManagedFileService {
     throw conflict("ONB_REVIEW_CONFIGURATION_DRIFT","Invalid retained managed file reference");
   }
 
-  private static Map<String,Object> managedMetadata(UUID asset,UUID profile,Object hash,String tenant){
+  static Map<String,Object> managedMetadata(UUID asset,UUID profile,Object hash,String tenant){
     var result=new LinkedHashMap<String,Object>();result.put("managedFileAssetId",asset.toString());
     result.put("fileProfileId",profile.toString());result.put("contentHash",hash);
     if(tenant!=null){if(tenant.isBlank()||tenant.length()>256)throw invalid("ONB_FILE_TENANT_INVALID","Explicit authenticated tenant required");result.put("managedTenantId",tenant);}
@@ -71,12 +71,27 @@ public class ManagedFileService {
     if(!proven)throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_THS_LINK_SOURCE_SCOPE_UNPROVEN",
         "Managed source owner scope is not proven");
   }
+  /** The name given by the person to the latest file of each source, within the tenant. Sources without a name are absent. */
+  public Map<String,String> fileNames(String tenant,Set<String> sources){
+    var names=new HashMap<String,String>();
+    if(!sources.isEmpty())db.sql("""
+        select distinct on(b.source_id) b.source_id,a.display_name from ouf_onboarding.managed_file_effective_binding b
+          join ouf_onboarding.managed_file_asset a using(asset_id)
+          where a.tenant_id=:tenant and b.source_id in (:sources) and a.display_name is not null
+          order by b.source_id,a.created_at desc,a.asset_id
+        """).param("tenant",tenant).param("sources",sources).query((r,i)->names.put(r.getString(1),r.getString(2))).list();
+    return names;
+  }
+  private static final java.time.format.DateTimeFormatter UPLOADED=java.time.format.DateTimeFormatter
+      .ofPattern("dd/MM/yyyy 'alle' HH:mm '(ora italiana)'").withZone(java.time.ZoneId.of("Europe/Rome"));
+  @org.springframework.beans.factory.annotation.Autowired(required=false) private UploadedFileExpiry expiry;
+  Map<UUID,Map<String,Object>> expiry(Collection<UUID> assets){return expiry==null?Map.of():expiry.of(assets);}
   /** Only durable tenant+subject proofs; legacy unbound assets are not inferred. */
   public Map<String,Object> ownedAssets(String tenant,String subject,int limit,UUID after){
     if(tenant==null||tenant.isBlank()||subject==null||subject.isBlank()||limit<1||limit>50)throw invalid("ONB_FILE_ASSET_QUERY_INVALID","Bounded authenticated owner query required");
     if(after!=null)requireTenantOwner(after,tenant,subject);
     var rows=db.sql("""
-        select a.asset_id,a.created_at,a.status,a.media_type,a.size_bytes,f.profile_id,
+        select a.asset_id,a.display_name,a.created_at,a.status,a.media_type,a.size_bytes,f.profile_id,
           j.job_id,j.state profile_job_state,j.error_code profile_job_error_code,
           visible.source_id
         from ouf_onboarding.managed_file_asset a
@@ -93,11 +108,14 @@ public class ManagedFileService {
         """+TENANT_OWNER_PREDICATE+" and (cast(:after as uuid) is null or a.asset_id>cast(:after as uuid)) order by a.asset_id limit :limit")
       .param("tenant",tenant).param("subject",subject).param("after",new SqlParameterValue(Types.OTHER,after)).param("limit",limit+1).query().listOfRows();
     boolean more=rows.size()>limit;var items=new ArrayList<Map<String,Object>>();
+    var expiries=expiry(rows.stream().map(row->(UUID)row.get("asset_id")).toList());
     for(var row:rows.subList(0,Math.min(rows.size(),limit))){
       var item=new LinkedHashMap<String,Object>();item.put("assetId",row.get("asset_id"));item.put("status",row.get("status"));
-      item.put("uploadedAt",row.get("created_at").toString());item.put("mediaType",row.get("media_type"));item.put("sizeBytes",row.get("size_bytes"));
-      // Derived only from metadata already authorized for this asset. No filename is inferred.
-      item.put("workLabel","CSV · "+item.get("uploadedAt")+" · "+item.get("sizeBytes")+" B");
+      // An instant with its zone for programs, the local clock for the person who chooses the file.
+      var uploaded=((java.sql.Timestamp)row.get("created_at")).toInstant();
+      item.put("uploadedAt",uploaded.toString());item.put("mediaType",row.get("media_type"));item.put("sizeBytes",row.get("size_bytes"));
+      // Derived only from metadata already authorized for this asset. A missing filename is never inferred.
+      item.put("workLabel",Objects.toString(row.get("display_name"),"CSV")+" · "+UPLOADED.format(uploaded)+" · "+item.get("sizeBytes")+" B");
       if(row.get("job_id")!=null){
         var job=new LinkedHashMap<String,Object>();job.put("jobId",row.get("job_id"));job.put("status","READY".equals(row.get("profile_job_state"))?"QUEUED":row.get("profile_job_state"));
         // Details remain in exact-job preview; do not expose last_error or arbitrary error strings here.
@@ -105,7 +123,9 @@ public class ManagedFileService {
         item.put("profileJob",job);
       }
       if(row.get("profile_id")!=null)item.put("profileId",row.get("profile_id"));
-      if(row.get("source_id")!=null)item.put("sourceId",row.get("source_id"));items.add(item);
+      if(row.get("source_id")!=null)item.put("sourceId",row.get("source_id"));
+      if(expiries.containsKey(row.get("asset_id")))item.put("fileExpiry",expiries.get(row.get("asset_id")));
+      items.add(item);
     }
     var result=new LinkedHashMap<String,Object>();result.put("items",items);result.put("hasMore",more);
     if(more)result.put("nextAfterAssetId",items.getLast().get("assetId"));
@@ -124,7 +144,6 @@ public class ManagedFileService {
       this(fieldName,extractionDecision,dataAccessLabel,targetPropertyIri,transform,vocabularyId,vocabularyVersion,valueMapRef,null);
     }
   }
-  private static final long MAX_PROFILE_BYTES=10L*1024*1024;
   private final JdbcClient db; private final ObjectMapper json; private final CanonicalHash hashes; private final ManagedFileProfiler profiler; private final TransactionTemplate tx; private final OnboardingService onboarding; private final ManagedProfileJobs profileJobs;
   private final ManagedPreviewPaging previewPaging;
   private final ManagedOnboardingReviewService reviews;
@@ -151,7 +170,7 @@ public class ManagedFileService {
       throw invalid("ONB_FILE_NAME_INVALID","Invalid file display name");
   }
   private Map<String,Object> registerBound(String sourceId,String stagingRef,String contentHash,String mediaType,long size,String uploadedBy,String retentionRef,String tenant,String displayName){
-    if(!stagingRef.startsWith("object://"))throw invalid("ONB_STAGING_REF_INVALID","stagingRef must use object://");if(size<1||size>MAX_PROFILE_BYTES)throw invalid("ONB_FILE_SIZE_INVALID","File exceeds the 10 MiB deterministic profiling limit");UUID id=UUID.randomUUID();
+    if(!stagingRef.startsWith("object://"))throw invalid("ONB_STAGING_REF_INVALID","stagingRef must use object://");if(size<1||size>ManagedFileContentInspector.ceiling(mediaType))throw invalid("ONB_FILE_SIZE_INVALID","File exceeds the deterministic profiling limit");UUID id=UUID.randomUUID();
     return tx.execute(status->{
       db.sql("insert into ouf_onboarding.managed_file_asset(asset_id,source_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id,display_name) values(:i,:s,:r,:h,:m,:z,:u,:x,:t,:name) on conflict(staging_ref,content_hash) do nothing")
         .param("i",id).param("s",new SqlParameterValue(Types.VARCHAR,sourceId)).param("r",stagingRef).param("h",contentHash).param("m",mediaType).param("z",size).param("u",uploadedBy).param("x",retentionRef).param("t",new SqlParameterValue(Types.VARCHAR,tenant)).param("name",displayName,Types.VARCHAR).update();
@@ -169,7 +188,7 @@ public class ManagedFileService {
   public Map<String,Object> registerDelegatedUpload(String tenant,String subject,String fileId,String key,String hash,long size,String mediaType,java.util.function.Supplier<String> put){
     if(tenant==null||tenant.isBlank()||subject==null||subject.isBlank()||fileId==null||!fileId.matches("file_[A-Za-z0-9_-]{1,128}")
         ||key==null||!key.matches("[A-Za-z0-9_.:-]{1,128}")||hash==null||!hash.matches("sha256:[0-9a-f]{64}")
-        ||size<1||size>MAX_PROFILE_BYTES)throw invalid("ONB_FILE_UPLOAD_INVALID","Invalid delegated upload metadata");
+        ||size<1||size>ManagedFileContentInspector.ceiling(mediaType))throw invalid("ONB_FILE_UPLOAD_INVALID","Invalid delegated upload metadata");
     return tx.execute(status->{
       db.sql("select 1 as acquired from pg_advisory_xact_lock(hashtextextended(:i,0))")
           .param("i",tenant.length()+":"+tenant+subject.length()+":"+subject+key).query(Integer.class).single();
@@ -196,7 +215,7 @@ public class ManagedFileService {
     if(subject==null||subject.isBlank()||!subject.equals(asset(assetId).get("uploaded_by")))
       throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_FILE_OWNER_DENIED","Managed file is not owned by this subject");
   }
-  public Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef){return profile(assetId,bytes,sampleRef,null);}
+  public Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef){return profile(assetId,bytes,sampleRef,null,false);}
   /** Options frozen by the job (null for a historical operation, profiled with the installation defaults). */
   private ManagedFileProfiler.ReadOptions readOptions(Object stored){
     if(stored==null)return null;
@@ -208,16 +227,22 @@ public class ManagedFileService {
       return new ManagedFileProfiler.ReadOptions(zone,rows);
     }catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalStateException("ONB_PROFILE_OPERATION_INVALID",e);}
   }
-  private Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef,ManagedFileProfiler.ReadOptions options){
+  private Map<String,Object> profile(UUID assetId,byte[] bytes,String sampleRef,ManagedFileProfiler.ReadOptions options,boolean csvV2){
     var asset=asset(assetId);
     if(((Number)asset.get("size_bytes")).longValue()!=bytes.length)
       throw invalid("ONB_FILE_SIZE_MISMATCH","Staged size does not match downloaded content");
     if(!hashes.ofBytes(bytes).equals(asset.get("content_hash")))
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
+    if(csvV2 && !"text/csv".equals(media))throw invalid("ONB_PROFILE_OPERATION_INVALID","CSV profile expected");
+    // The practice opened on this file needs exact counts of the same rows. One scan gives both.
+    var tally=csvV2 && readerProofs
+        ?new RowCsvTally(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3),bytes.length):null;
     var result=ManagedFileContentInspector.GPKG.equals(media)
         ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget)))
-        :encodeProfile(profiler.profile(bytes,media,options),this::write);
+        :encodeProfile(csvV2 ? profiler.csvV2(bytes,tally) : profiler.profile(bytes,media,options),this::write);
+    if(tally!=null)tally.result(String.valueOf(asset.get("content_hash"))).ifPresent(counted->readings.keep(
+        new RowCsvTally.Key(assetId,String.valueOf(asset.get("staging_ref")),counted.fileHash(),counted.delimiter(),counted.contract().id()),counted));
     return tx.execute(status->{
       db.sql("select 1 as acquired from pg_advisory_xact_lock(hashtextextended(:i,0))")
           .param("i",assetId.toString()).query(Integer.class).single();
@@ -226,11 +251,18 @@ public class ManagedFileService {
       UUID profileId=UUID.randomUUID();
       db.sql("""
           insert into ouf_onboarding.file_profile
-            (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample,distinct_cell_values)
-          values(:i,:a,:v,:f,cast(:m as jsonb),cast(:s as jsonb),cast(:k as jsonb),:r,cast(:q as jsonb),:d)
+            (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample,distinct_cell_values,codelist_protected)
+          values(:i,:a,:v,:f,cast(:m as jsonb),cast(:s as jsonb),cast(:k as jsonb),:r,cast(:q as jsonb),:d,
+            :enabled or exists (
+              select 1 from ouf_onboarding.csv_practice p where p.asset_id=:a and (
+                exists (select 1 from ouf_onboarding.codelist_practice c
+                        where c.tenant_id=p.tenant_id and c.practice_id=p.practice_id)
+                or exists (select 1 from ouf_onboarding.codelist_preliminary c
+                           where c.tenant_id=p.tenant_id and c.practice_id=p.practice_id and c.basis='CSV_FILE'))))
           """).param("i",profileId).param("a",assetId).param("v",version).param("f",result.format())
           .param("m",result.metadata()).param("s",result.columns()).param("k",result.candidateKeys())
-          .param("r",sampleRef).param("q",result.sample()).param("d",result.distinct()).update();
+          .param("r",sampleRef).param("q",result.sample()).param("d",result.distinct())
+          .param("enabled",codelistEnabled).update();
       db.sql("update ouf_onboarding.managed_file_asset set status='PROFILED' where asset_id=:a and status in ('STAGED','PROFILED')")
           .param("a",assetId).update();
       return fileProfile(assetId,profileId);
@@ -308,6 +340,7 @@ public class ManagedFileService {
     String stored=write(options);
     return tx.execute(status->{
       db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update").param("a",assetId).query(UUID.class).single();
+      UploadedFileExpiry.requireAvailable(db,assetId);
       var exact=db.sql("select * from ouf_onboarding.file_profile_job where asset_id=:a and idempotency_key=:k").param("a",assetId).param("k",idempotencyKey).query().listOfRows();
       if(!exact.isEmpty()){
         var row=exact.getFirst();
@@ -335,18 +368,37 @@ public class ManagedFileService {
       return declared.equals(rows);
     }catch(com.fasterxml.jackson.core.JsonProcessingException e){return false;}
   }
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}")
+  private boolean rowModel;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
+  private boolean rowV2;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-reader-proofs-v1:false}")
+  private boolean readerProofs;
+  @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
+
+  public Map<String,Object> requestMcpProfile(UUID assetId,String key,Map<String,Integer> headerRows) {
+    if(rowModel && rowV2 && headerRows==null && "text/csv".equals(asset(assetId).get("media_type")))
+      return requestFlatProfile(assetId,key,true);
+    return requestProfile(assetId,key,headerRows);
+  }
+
   public Map<String,Object> requestProfile(UUID assetId,String idempotencyKey){
+    return requestFlatProfile(assetId,idempotencyKey,false);
+  }
+
+  private Map<String,Object> requestFlatProfile(UUID assetId,String idempotencyKey,boolean csvV2){
     asset(assetId);if(idempotencyKey==null||idempotencyKey.isBlank())throw invalid("ONB_IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key must not be blank");
     return tx.execute(status->{
       // The immutable asset is the logical profiling operation. A new chat/key is not a new budget.
       db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update").param("a",assetId).query(UUID.class).single();
+      UploadedFileExpiry.requireAvailable(db,assetId);
       var exact=db.sql("select * from ouf_onboarding.file_profile_job where asset_id=:a and idempotency_key=:k").param("a",assetId).param("k",idempotencyKey).query().listOfRows();
       if(!exact.isEmpty())return jobView(exact.getFirst());
       var retained=db.sql("select * from ouf_onboarding.file_profile_job where asset_id=:a order by created_at,job_id limit 2").param("a",assetId).query().listOfRows();
       if(retained.size()>1)throw conflict("ONB_PROFILE_HISTORY_RECONCILIATION_REQUIRED","Multiple retained profile jobs require explicit owner reconciliation");
       if(retained.size()==1)return jobView(retained.getFirst());
       UUID jobId=UUID.randomUUID();
-      db.sql("insert into ouf_onboarding.file_profile_job(job_id,asset_id,idempotency_key,budget_profile) values(:i,:a,:k,'managed-profile-initial.v1')").param("i",jobId).param("a",assetId).param("k",idempotencyKey).update();
+      db.sql("insert into ouf_onboarding.file_profile_job(job_id,asset_id,idempotency_key,budget_profile,csv_v2) values(:i,:a,:k,'managed-profile-initial.v1',:v2)").param("v2",csvV2).param("i",jobId).param("a",assetId).param("k",idempotencyKey).update();
       return profileJob(assetId,jobId);
     });
   }
@@ -357,9 +409,9 @@ public class ManagedFileService {
     return profileJobs.claim(worker,lease,this::profileQuarantine).map(row->{var out=new LinkedHashMap<>(row);out.putAll(asset((UUID)row.get("asset_id")));return out;});
   }
   public Map<String,Object> completeProfile(UUID jobId,String worker,long generation,byte[] bytes,String sampleRef){
-    var row=db.sql("select asset_id,read_options from ouf_onboarding.file_profile_job where job_id=:j").param("j",jobId).query().singleRow();UUID asset=(UUID)row.get("asset_id");
+    var row=db.sql("select asset_id,read_options,csv_v2 from ouf_onboarding.file_profile_job where job_id=:j").param("j",jobId).query().singleRow();UUID asset=(UUID)row.get("asset_id");
     var options=readOptions(row.get("read_options"));
-    profileJobs.complete(jobId,worker,generation,()->profile(asset,bytes,sampleRef,options));return profileJob(asset,jobId);
+    profileJobs.complete(jobId,worker,generation,()->profile(asset,bytes,sampleRef,options,Boolean.TRUE.equals(row.get("csv_v2"))));return profileJob(asset,jobId);
   }
   public Map<String,Object> failProfile(UUID jobId,String worker,long generation,String errorCode,String detail,Duration retryAfter,boolean retryable){
     // The only runtime caller supplies the typed failure policy; arbitrary raw exception text is not persisted.
@@ -372,6 +424,7 @@ public class ManagedFileService {
         ||!actor.capabilities().contains("ouf.managed-source.file.profile")||write&&!actor.capabilities().contains("ouf.onboarding.quarantine.release"))
       throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_PROFILE_HUMAN_CAPABILITY_REQUIRED","Explicit HUMAN profiling and quarantine recovery authority required");
     requireTenantOwner(asset,p.tenantId(),p.subjectId());
+    if(write)UploadedFileExpiry.requireAvailable(db,asset);
   }
   /** Control metadata for one retained job, resolved before policy evaluation.
    * No CSV label is invented here: this context describes the operational job only. */
@@ -392,6 +445,7 @@ public class ManagedFileService {
   }
   public Map<String,Object> resumeProfile(UUID asset,UUID job,it.comune.trieste.ouf.authorization.PrincipalContext p,OnboardingService.Actor actor,ManagedProfileJobs.Resume d){
     recoveryActor(p,actor,asset,true);return profileJobs.resume(asset,job,p.subjectId(),p.tenantId(),d,()->{
+      UploadedFileExpiry.lockAvailable(db,asset);
       var q=db.sql("select quarantine_id,state from ouf_onboarding.managed_file_quarantine where asset_id=:a and profile_job_id=:j order by created_at desc,quarantine_id desc limit 1 for update")
           .param("a",asset).param("j",job).query().singleRow();
       if("OPEN".equals(q.get("state")))resolveQuarantine((UUID)q.get("quarantine_id"),"RELEASED",actor,"profile-budget:"+d.sessionId(),"profile-job:"+job);
@@ -404,7 +458,7 @@ public class ManagedFileService {
   public List<Map<String,Object>> quarantines(String state){String selected=state==null?"OPEN":state;if(!Set.of("OPEN","RELEASED","REJECTED").contains(selected))throw invalid("ONB_QUARANTINE_STATE_INVALID","Unsupported quarantine state");return db.sql("select quarantine_id,asset_id,profile_job_id,reason_code,evidence_ref,safe_detail,state,created_at,resolved_at,resolved_by_subject,correlation_id from ouf_onboarding.managed_file_quarantine where state=:s order by created_at desc").param("s",selected).query().listOfRows();}
   public Map<String,Object> quarantine(UUID id){return db.sql("select quarantine_id,asset_id,profile_job_id,reason_code,evidence_ref,safe_detail,state,created_at,resolved_at,resolved_by_subject,correlation_id from ouf_onboarding.managed_file_quarantine where quarantine_id=:i").param("i",id).query().listOfRows().stream().findFirst().orElseThrow(()->new DomainFailure(HttpStatus.NOT_FOUND,"ONB_QUARANTINE_NOT_FOUND","Managed-file quarantine item not found"));}
   public Map<String,Object> resolveQuarantine(UUID id,String decision,OnboardingService.Actor actor,String authorizationContext,String correlation){if(!"HUMAN_USER".equals(actor.type()))throw new DomainFailure(HttpStatus.FORBIDDEN,"THS_HUMAN_USER_REQUIRED","Quarantine remediation requires HUMAN_USER");String capability="RELEASED".equals(decision)?"ouf.onboarding.quarantine.release":"ouf.onboarding.quarantine.reject";if(!actor.capabilities().contains(capability))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_QUARANTINE_CAPABILITY_REQUIRED","Authorization did not grant "+capability);return tx.execute(s->{Map<String,Object> q=quarantine(id);int n=db.sql("update ouf_onboarding.managed_file_quarantine set state=:d,resolved_at=transaction_timestamp(),resolved_by_subject=:a,authorization_context_ref=:x where quarantine_id=:i and state='OPEN'").param("d",decision).param("a",actor.subject()).param("x",authorizationContext).param("i",id).update();if(n!=1)throw conflict("ONB_QUARANTINE_NOT_OPEN","Quarantine item is not open");if("RELEASED".equals(decision))db.sql("update ouf_onboarding.managed_file_asset set status='STAGED' where asset_id=:a and status='QUARANTINED'").param("a",q.get("asset_id")).update();db.sql("insert into ouf_onboarding.audit_event(audit_event_id,source_id,onboarding_version_id,correlation_id,actor_subject,actor_type,event_type,payload_summary) values(gen_random_uuid(),(select source_id from ouf_onboarding.managed_file_asset where asset_id=:a),null,:c,:s,'HUMAN_USER',:e,jsonb_build_object('quarantineId',:q,'authorizationContextRef',:x))").param("a",q.get("asset_id")).param("c",correlation).param("s",actor.subject()).param("e","MANAGED_FILE_QUARANTINE_"+decision).param("q",id.toString()).param("x",authorizationContext).update();return quarantine(id);});}
-  private void quarantine(UUID asset,UUID job,String code,String detail,String correlation){UUID id=UUID.randomUUID();db.sql("insert into ouf_onboarding.managed_file_quarantine(quarantine_id,asset_id,profile_job_id,reason_code,evidence_ref,safe_detail,correlation_id) values(:i,:a,:j,:c,:e,:d,:r) on conflict do nothing").param("i",id).param("a",asset).param("j",job).param("c",code).param("e","quarantine://managed-files/"+asset+"/"+id).param("d",detail).param("r",correlation).update();db.sql("update ouf_onboarding.managed_file_asset set status='QUARANTINED' where asset_id=:a").param("a",asset).update();}
+  private void quarantine(UUID asset,UUID job,String code,String detail,String correlation){UUID id=UUID.randomUUID();db.sql("insert into ouf_onboarding.managed_file_quarantine(quarantine_id,asset_id,profile_job_id,reason_code,evidence_ref,safe_detail,correlation_id) values(:i,:a,:j,:c,:e,:d,:r) on conflict do nothing").param("i",id).param("a",asset).param("j",job).param("c",code).param("e","quarantine://managed-files/"+asset+"/"+id).param("d",detail).param("r",correlation).update();db.sql("update ouf_onboarding.managed_file_asset set status='QUARANTINED' where asset_id=:a and status<>'EXPIRED'").param("a",asset).update();}
   private static String safe(String value){if(value==null)return null;String redacted=value.replaceAll("(?i)(password|token|secret|authorization)\\s*[=:]\\s*[^\\s,;]+","$1=[REDACTED]");return redacted.length()>512?redacted.substring(0,512):redacted;}
   public Map<String,Object> asset(UUID id){return db.sql("select asset_id,display_name,source_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,status,created_at from ouf_onboarding.managed_file_asset where asset_id=:i").param("i",id).query().listOfRows().stream().findFirst().orElseThrow(()->new DomainFailure(HttpStatus.NOT_FOUND,"ONB_FILE_ASSET_NOT_FOUND","Managed file asset not found"));}
   public Map<String,Object> fileProfile(UUID asset,UUID profile){return jsonRow(db.sql("select profile_id,asset_id,version,format,metadata::text metadata,inferred_schema::text inferred_schema,candidate_keys::text candidate_keys,sample_ref,redacted_sample::text redacted_sample,created_at from ouf_onboarding.file_profile where asset_id=:a and profile_id=:p").param("a",asset).param("p",profile).query().listOfRows().stream().findFirst().orElseThrow(()->new DomainFailure(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND","File profile not found")),"metadata","inferred_schema","candidate_keys","redacted_sample");}
@@ -420,21 +474,36 @@ public class ManagedFileService {
     return previewProfile(assetId,profileId,tenant,subject,null);
   }
 
+  @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false} || ${ouf.onboarding.row-model.codelist-v3-enabled:false}}")
+  private boolean codelistEnabled;
+
+  public boolean codelistEnabled() { return codelistEnabled; }
+
+  private boolean mcpValuesAllowed(UUID asset,UUID profile) {
+    return !codelistEnabled && db.sql("""
+        select not codelist_protected from ouf_onboarding.file_profile
+        where asset_id=:a and profile_id=:p
+        """).param("a",asset).param("p",profile).query(Boolean.class).optional().orElse(false);
+  }
+
   /** Fit the profile against the actual response envelope, including a job summary when supplied. */
   public Map<String,Object> previewProfile(UUID assetId,UUID profileId,String tenant,String subject,Map<String,Object> job){
+    UploadedFileExpiry.requireAvailable(db,assetId);
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
-    // Legacy subject-owned previews may have no tenant proof. Their counts and samples remain available.
-    Map<String,Map<String,List<String>>> distinct=tenantOwnerProven(assetId,tenant,subject)?distinctCellValues(assetId,profileId):Map.of();
     var envelope=job==null?retained:new LinkedHashMap<>(job);
     envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
-    return previewPaging.profile(retained,job==null?null:envelope,distinct,tenant,subject);
+    boolean allowed=mcpValuesAllowed(assetId,profileId) && tenantOwnerProven(assetId,tenant,subject);
+    var page=previewPaging.profile(retained,job==null?null:envelope,
+        allowed?distinctCellValues(assetId,profileId):Map.of(),tenant,subject);
+    return ManagedMcpObservation.project(page,allowed);
   }
 
   /** Immutable pages share the retained schema hash and exclude preview sample rows. */
   public Map<String,Object> previewColumns(UUID assetId,UUID profileId,String tenant,String subject,
       String layer,int offset,int limit,String cursor){
     requireTenantOwner(assetId,tenant,subject);
+    UploadedFileExpiry.requireAvailable(db,assetId);
     if(offset<0||limit<1||limit>ManagedFileLimits.COLUMN_PAGE_SIZE)throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid column page bounds");
     Map<String,Object> retained;
     try{
@@ -443,12 +512,31 @@ public class ManagedFileService {
       if(cursor!=null&&"ONB_FILE_PROFILE_NOT_FOUND".equals(failure.code()))throw DistinctValuesCursors.invalid();
       throw failure;
     }
-    return previewPaging.columns(retained,distinctCellValues(assetId,profileId),tenant,subject,layer,offset,limit,cursor);
+    boolean allowed=mcpValuesAllowed(assetId,profileId);
+    if (!allowed && cursor!=null) throw DistinctValuesCursors.invalid();
+    var page=previewPaging.columns(retained,allowed?distinctCellValues(assetId,profileId):Map.of(),
+        tenant,subject,layer,offset,limit,cursor);
+    return ManagedMcpObservation.project(page,allowed);
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
   private boolean multipleSourcesPerAsset;
 
   public record Selection(UUID assetId, UUID profileId, String layer, SourceUnitProfiles.Reference pin) {}
+
+  /** Historical COLUMNS binding. Keep the asset ready and owned until the mandate transaction commits. */
+  public void verifyMandateProfile(UUID asset, UUID profile, String schemaHash, String tenant, String subject) {
+    boolean ready = db.sql("""
+        select 1 from ouf_onboarding.managed_file_asset a
+        where a.asset_id=:asset and a.status='PROFILED' and
+        """ + TENANT_OWNER_PREDICATE + " for share of a")
+        .param("asset",asset).param("tenant",tenant).param("subject",subject)
+        .query(Integer.class).optional().isPresent();
+    if (!ready) throw SourceUnitProfiles.error(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND");
+    var file = fileProfile(asset,profile);
+    if (!Set.of("CSV","XLSX").contains(file.get("format"))
+        || !previewPaging.matchesSchema(preview(asset,profile,file),schemaHash))
+      throw conflict("ONB_FILE_SCHEMA_CHANGED","Retained file schema differs from the mandate");
+  }
 
   private UUID visibleProfile(UUID profile,String tenant,String subject) {
     return db.sql("select p.asset_id from ouf_onboarding.file_profile p join ouf_onboarding.managed_file_asset a using(asset_id) where p.profile_id=:profile and "+TENANT_OWNER_PREDICATE)
@@ -473,24 +561,36 @@ public class ManagedFileService {
 
   public Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,String view,String ref,
       Integer offset,Integer limit,String cursor) {
-    return unitView(asset,profile,tenant,subject,null,view,ref,offset,limit,cursor);
+    return unitView(asset,profile,tenant,subject,null,view,ref,offset,limit,cursor,false);
   }
 
   public Map<String,Object> unitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
       Integer offset,Integer limit,String cursor) {
-    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor);
+    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor,false);
+  }
+
+  public Map<String,Object> mcpUnitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
+      Integer offset,Integer limit,String cursor) {
+    if (!Set.of("UNIT","UNITS","GEOMETRY").contains(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
+    return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor,true);
   }
 
   private Map<String,Object> unitView(UUID asset,UUID profile,String tenant,String subject,PrincipalContext principal,
-      String view,String ref,Integer offset,Integer limit,String cursor) {
+      String view,String ref,Integer offset,Integer limit,String cursor,boolean mcp) {
     UUID actual=visibleProfile(profile,tenant,subject);
     if (asset!=null && !asset.equals(actual)) throw conflict("ONB_UNIT_SELECTION_CHANGED","Asset differs from profile");
+    UploadedFileExpiry.requireAvailable(db,actual);
+    boolean structureOnly=mcp && !mcpValuesAllowed(actual,profile);
+    if (structureOnly && cursor!=null) throw DistinctValuesCursors.invalid();
+    if (structureOnly && "GEOMETRY".equals(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var file=fileProfile(actual,profile);
     var units=new SourceUnitProfiles(file,hashes);
     var origin=asset(actual);
     String media=(String)origin.get("media_type");
-    if ("UNITS".equals(view) && ref==null && cursor==null)
-      return previewPaging.inventory(units.inventory(media,offset==null?0:offset,limit==null?64:limit),offset==null?0:offset);
+    if ("UNITS".equals(view) && ref==null && cursor==null) {
+      var page=previewPaging.inventory(units.inventory(media,offset==null?0:offset,limit==null?64:limit),offset==null?0:offset);
+      return mcp?ManagedMcpObservation.project(page,!structureOnly):page;
+    }
     if("GEOMETRY".equals(view)) {
       if(ref==null || !ref.matches("layer:(0|[1-9]|[1-5][0-9]|6[0-3])") || offset!=null || cursor!=null
           || limit!=null && (limit<1 || limit>3) || !ManagedFileContentInspector.GPKG.equals(media))
@@ -505,12 +605,13 @@ public class ManagedFileService {
     if (!"UNIT".equals(view) || ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})") || cursor!=null && (offset!=null || limit!=null))
       throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var unit=units.find(ref);
-    var values=distinctCellValues(actual,profile);
+    Map<String,Map<String,List<String>>> values=structureOnly?Map.of():distinctCellValues(actual,profile);
     var header=units.header(unit,media);
-    if(unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
+    if(!structureOnly && unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
         values.getOrDefault(GeoPackageFormatAdapter.EXTENTS,Map.of()).get(unit.ref())));
-    return previewPaging.unit(header,unit,values,tenant,subject,
+    var page=previewPaging.unit(header,unit,values,tenant,subject,
         offset==null?0:offset,limit==null?ManagedFileLimits.COLUMN_PAGE_SIZE:limit,cursor);
+    return mcp?ManagedMcpObservation.project(page,!structureOnly):page;
   }
 
   public Map<String,Object> profileWithUnitSummary(UUID asset,UUID profile) {
@@ -1036,6 +1137,7 @@ public class ManagedFileService {
         .param("s",sourceId).query(Integer.class).single();
     db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update")
         .param("a",assetId).query(UUID.class).single();
+    UploadedFileExpiry.requireAvailable(db,assetId);
   }
   private UUID redraftParent(Map<String,Object> asset,UUID profile,String source,String name,String owner,String tenant,OnboardingService.Actor actor){
     if(tenant==null||!source.equals(asset.get("source_id")))return null;
@@ -1154,6 +1256,22 @@ public class ManagedFileService {
   private Map<String,Object> jsonRow(Map<String,Object> row,String...fields){try{Map<String,Object> out=new LinkedHashMap<>(row);for(String f:fields)if(out.get(f) instanceof String s)out.put(f,json.readValue(s,Object.class));return out;}catch(Exception e){throw new IllegalStateException(e);}}
   private static DomainFailure invalid(String code,String message){return new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,code,message);}
   private static DomainFailure conflict(String code,String message){return new DomainFailure(HttpStatus.CONFLICT,code,message);}
+  /** The refusal of whoever asks for a unit that is already in use. */
+  DomainFailure fileInUse(UUID asset,String ref,PrincipalContext principal) {
+    try { scopedAsset(asset(asset),ref,"",principal); }
+    catch(DomainFailure used) { return used; }
+    return conflict("ONB_UNIT_ALREADY_BOUND","Unit already bound");
+  }
+
+  /** Only for a draft that nobody has seen, with the lock of the file. */
+  void moveUnit(UUID asset,String ref,String from,String to) {
+    int moved=db.sql("update ouf_onboarding.managed_file_unit_binding set source_id=:to where asset_id=:a and unit_ref=:u and source_id=:from")
+        .param("a",asset).param("u",ref).param("from",from).param("to",to).update();
+    if(moved!=1) throw conflict("ONB_UNIT_ALREADY_BOUND","Unit already bound");
+    db.sql("update ouf_onboarding.managed_file_asset set source_id=:to where asset_id=:a and source_id=:from")
+        .param("a",asset).param("from",from).param("to",to).update();
+  }
+
   private DomainFailure boundAssetConflict(PrincipalContext principal,String bound){
     return new DomainFailure(HttpStatus.CONFLICT,"ONB_REVISION_ASSET_SOURCE_CONFLICT","Managed file is bound to another source",
         reviews.assetConflictProperties(principal,bound));
@@ -1175,6 +1293,6 @@ public class ManagedFileService {
     return Map.of("ontologyId",first.substring(0,at),"ontologyVersion",first.substring(at+1),"classIri",classIri);
   }
   private static String required(String value,String code){if(value==null||value.isBlank())throw invalid(code,"Required field configuration is missing");return value;}
-  private Map<String,Object> jobView(Map<String,Object> row){Map<String,Object> out=new LinkedHashMap<>(row);out.remove("operation_key");out.remove("read_options");if("SUCCEEDED".equals(row.get("state")) && row.get("profile_id") instanceof UUID id)out.put("unitSummary",new SourceUnitProfiles(fileProfile((UUID)row.get("asset_id"),id),hashes).summary());out.put("jobId",row.get("job_id"));out.put("status","READY".equals(row.get("state"))?"QUEUED":row.get("state"));out.put("createdAt",row.get("created_at"));out.put("updatedAt",row.get("updated_at"));out.put("nextRetryAt",row.get("next_attempt_at"));out.put("resultRef",row.get("profile_id"));out.put("errorCode",row.get("error_code"));return out;}
+  private Map<String,Object> jobView(Map<String,Object> row){Map<String,Object> out=new LinkedHashMap<>(row);out.remove("csv_v2");out.remove("operation_key");out.remove("read_options");if("SUCCEEDED".equals(row.get("state")) && row.get("profile_id") instanceof UUID id)out.put("unitSummary",new SourceUnitProfiles(fileProfile((UUID)row.get("asset_id"),id),hashes).summary());out.put("jobId",row.get("job_id"));out.put("status","READY".equals(row.get("state"))?"QUEUED":row.get("state"));out.put("createdAt",row.get("created_at"));out.put("updatedAt",row.get("updated_at"));out.put("nextRetryAt",row.get("next_attempt_at"));out.put("resultRef",row.get("profile_id"));out.put("errorCode",row.get("error_code"));return out;}
 }
 

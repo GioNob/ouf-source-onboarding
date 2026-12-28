@@ -52,6 +52,31 @@ class TableReviewThsApiTest {
 
   private record Call(String method, String path, String query, String authorization, String body) {}
 
+  @Test void d129RemainsTheOnlyReviewWithRowModelAbsentOrDisabled() {
+    String origin = "https://" + java.util.UUID.randomUUID() + ".invalid";
+    var runner = new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withUserConfiguration(TableReviewThsApi.class,RowModelApi.class,RowModelThs.class,
+            it.comune.trieste.ouf.onboarding.application.RowModelService.class,
+            it.comune.trieste.ouf.onboarding.application.RowModelArchive.class)
+        .withBean(ObjectMapper.class, () -> json)
+        .withBean(org.springframework.security.oauth2.client.OAuth2AuthorizedClientService.class,
+            () -> org.mockito.Mockito.mock(org.springframework.security.oauth2.client.OAuth2AuthorizedClientService.class))
+        .withPropertyValues("ouf.authorization.ths.enabled=true",
+            "ouf.workflow.table-review.mcp-url="+origin+MCP_COLLECTION,
+            "ouf.workflow.table-review.semantic-context-url="+origin+CONTEXT,
+            "ouf.workflow.table-review.semantic-challenge-url="+origin+SEMANTIC);
+    for (var context : List.of(runner,runner.withPropertyValues("ouf.onboarding.row-model.enabled=false"))) {
+      context.run(ctx -> {
+        assertThat(ctx).hasSingleBean(TableReviewThsApi.class).doesNotHaveBean(RowModelApi.class)
+            .doesNotHaveBean(RowModelThs.class).doesNotHaveBean(it.comune.trieste.ouf.onboarding.application.RowModelService.class)
+            .doesNotHaveBean(it.comune.trieste.ouf.onboarding.application.RowModelArchive.class);
+        var limits = ctx.getBean(TableReviewOwner.Settings.class);
+        assertThat(limits.pageColumns()).isEqualTo(8);
+        assertThat(limits.pageBytes()).isEqualTo(8192);
+      });
+    }
+  }
+
   @AfterEach void cleanup() {
     login.clear();
     if (server != null) server.stop(0);

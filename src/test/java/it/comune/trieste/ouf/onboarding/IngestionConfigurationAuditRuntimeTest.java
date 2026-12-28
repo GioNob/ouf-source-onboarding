@@ -44,17 +44,22 @@ class IngestionConfigurationAuditRuntimeTest {
   @Test void approvedWorkloadReadCommitsAuthorizationAuditWithoutChangingApprovalOrConfiguration(){
     Instant now=Instant.now();
     String prepare=ManagedOnboardingReviewService.PREPARE,read="ouf.onboarding.configuration.read";
+    String confirm="ouf.onboarding.configuration.write";
     policy.publishAndActivate(new AuthorizationPolicy.PolicyBundle("read-audit-regression",1,now,
       List.of(new AuthorizationPolicy.CapabilityDescriptor(prepare,"COMMAND",prepare,Set.of(PrincipalContext.ActorType.HUMAN)),
+              new AuthorizationPolicy.CapabilityDescriptor(confirm,"COMMAND",confirm,Set.of(PrincipalContext.ActorType.HUMAN)),
               new AuthorizationPolicy.CapabilityDescriptor(read,"READ",read,Set.of(PrincipalContext.ActorType.SERVICE))),
       List.of(new AuthorizationPolicy.Grant("prepare",prepare,"test-tenant","test-human",null,null,now.minusSeconds(60),now.plusSeconds(3600)),
+              new AuthorizationPolicy.Grant("confirm",confirm,"test-tenant","test-human",null,null,now.minusSeconds(60),now.plusSeconds(3600)),
               new AuthorizationPolicy.Grant("read",read,"test-tenant","service-user","test-ingestion",null,now.minusSeconds(60),now.plusSeconds(3600),
                 new AuthorizationPolicy.GrantConstraints("ALLOW",null,"published-configuration","review-test",Map.of("module","ONBOARDING"),Set.of(),Set.of(),null,Set.of(),null)))),"fixture-policy-admin");
     UUID version=draft();
     var actor=principal("test-human",PrincipalContext.ActorType.HUMAN,"test-mcp",Set.of(prepare));
     var prepared=reviews.prepare(actor,new ManagedOnboardingReviewService.Prepare("review-test",version,1,"prepare:one",null),"fixture");
     UUID challenge=(UUID)prepared.get("challengeId");String hash=prepared.get("configurationHash").toString();
-    onboarding.confirm("review-test",version,challenge,human,"fixture","test-auth");
+    var reviewer=principal("test-human",PrincipalContext.ActorType.HUMAN,"test-ths",Set.of(confirm));
+    var decision=new ManagedOnboardingReviewService.Decision(hash,((Number)prepared.get("lockVersion")).longValue());
+    assertThat(reviews.humanAction(reviewer,challenge,"confirm",decision,"test-auth")).containsEntry("state","APPROVED");
     var service=principal("service-user",PrincipalContext.ActorType.SERVICE,"test-ingestion",Set.of(read));
     var active=policy.load("read-audit-regression",1);
     assertThat(AuthorizationPolicy.evaluate(active,service,

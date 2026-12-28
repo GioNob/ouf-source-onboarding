@@ -20,6 +20,7 @@ class GatewaySourceApiClientTest {
   HttpServer server;
   final AtomicReference<String> lastBody = new AtomicReference<>(), lastAuthorization = new AtomicReference<>();
   volatile int status = 200;
+  volatile java.util.List<String> hints = java.util.List.of();
   volatile byte[] response = "{}".getBytes(StandardCharsets.UTF_8);
   volatile Map<String,String> headers = Map.of();
   @TempDir Path dir;
@@ -30,6 +31,7 @@ class GatewaySourceApiClientTest {
       lastBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
       lastAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
       headers.forEach((k, v) -> exchange.getResponseHeaders().add(k, v));
+      hints.forEach(value -> exchange.getResponseHeaders().add("Retry-After",value));
       exchange.sendResponseHeaders(status, 0); // chunked: the client counts actual bytes
       exchange.getResponseBody().write(response);
       exchange.close();
@@ -77,7 +79,7 @@ class GatewaySourceApiClientTest {
     headers = Map.of("Retry-After", "12");
     assertThatThrownBy(() -> client(1000).fetch("gateway://sources/lab-mock", Map.of("resource", "COLLECTIONS"), "c"))
         .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class, f -> {
-          assertThat(f.code()).isEqualTo("SOURCE_RESPONSE_INVALID");
+          assertThat(f.code()).isEqualTo("SOURCE_UNAVAILABLE");
           assertThat(f.retryAfter()).isEqualTo(Duration.ofSeconds(12));
         });
     status = 403;
@@ -89,7 +91,7 @@ class GatewaySourceApiClientTest {
 
   @Test void untypedGatewayOutageUsesOnlyTheContractHttpFallback() throws Exception {
     response = "{}".getBytes(StandardCharsets.UTF_8);
-    for (int fallbackStatus : java.util.List.of(429, 502, 503, 504)) {
+    for (int fallbackStatus : java.util.List.of(429, 500, 501, 502, 503, 504, 599)) {
       status = fallbackStatus;
       assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
           .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class, failure -> {
@@ -99,8 +101,74 @@ class GatewaySourceApiClientTest {
     }
   }
 
+  @Test void everyServerFailureWaitsEvenWithAnAmbiguousDelayThenRepeatsTheSameHttpRequest() throws Exception {
+    var gateway=client(1000);
+    for (int code : java.util.List.of(500,501,503)) {
+      for (var values : java.util.List.of(java.util.List.<String>of(),java.util.List.of("later"),java.util.List.of("12","60"))) {
+        status=code;
+        hints=values;
+        response="{\"code\":\"SOURCE_ADMISSION_DENIED\"}".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(()->gateway.fetch("gateway://sources/test",Map.of("resource","COLLECTIONS"),"same"))
+            .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,f->{
+              assertThat(f.transientFailure()).isTrue();
+              assertThat(f.retryAfter()).isEqualTo(Duration.ZERO);
+            });
+        var request=lastBody.get();
+        status=200;
+        response="{}".getBytes(StandardCharsets.UTF_8);
+        assertThat(gateway.fetch("gateway://sources/test",Map.of("resource","COLLECTIONS"),"same").body()).isEqualTo(response);
+        assertThat(lastBody.get()).isEqualTo(request);
+      }
+    }
+  }
+
+  @Test void aTemporaryStatusWaitsWhateverItsBodySays() throws Exception {
+    var bodies = new java.util.ArrayList<byte[]>();
+    bodies.add(new byte[0]);
+    bodies.add("{".getBytes(StandardCharsets.UTF_8));
+    bodies.add(new byte[65_537]);
+    for (String code : SourceApiFetchPort.Failure.CODES) bodies.add(("{\"code\":\"" + code + "\"}").getBytes(StandardCharsets.UTF_8));
+    headers = Map.of("Retry-After", "12");
+    for (int temporary : java.util.List.of(408, 425, 429, 500, 501, 502, 503, 504, 599)) for (var body : bodies) {
+      status = temporary;
+      response = body;
+      String told = new String(body, 0, Math.min(body.length, 60), StandardCharsets.UTF_8);
+      assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
+          .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class, f -> {
+            assertThat(f.transientFailure()).as(temporary + " " + told).isTrue();
+            assertThat(f.code()).isEqualTo(temporary == 429 ? "SOURCE_RATE_LIMITED" : "SOURCE_UNAVAILABLE");
+            assertThat(f.httpStatus()).isEqualTo(temporary);
+            assertThat(f.retryAfter()).isEqualTo(Duration.ofSeconds(12));
+            // The only answer that a person can act on.
+            assertThat(f.reason()).isEqualTo(told.contains("SOURCE_CREDENTIAL_REJECTED") ? "SOURCE_CREDENTIAL_REJECTED" : null);
+          });
+    }
+  }
+
+  @Test void aDelayInTheBodyFollowsTheRuleOfTheHeader() throws Exception {
+    status = 503;
+    int day = 86400;
+    var expected = Map.of("172800", 172800, "2678400", 2678400, "2678401", day, "9000000000", day, "99999999999999999999", day,
+        "9".repeat(5000), day, "1e400", day, "-5", 0, "-99999999999999999999", 0, "\"later\"", 0);
+    expected.forEach((asked, seconds) -> {
+      response = ("{\"code\":\"SOURCE_UNAVAILABLE\",\"retryAfter\":" + asked + "}").getBytes(StandardCharsets.UTF_8);
+      assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
+          .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class,
+              f -> assertThat(f.retryAfter()).as(asked.substring(0, Math.min(30, asked.length()))).isEqualTo(Duration.ofSeconds(seconds)));
+    });
+  }
+
+  @Test void aTokenFileThatIsMissingIsAWait() throws Exception {
+    var gateway = client(1000);
+    Files.delete(dir.resolve("token"));
+    assertThatThrownBy(() -> gateway.fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))
+        .isInstanceOfSatisfying(SourceApiFetchPort.Failure.class, f -> assertThat(f.transientFailure()).isTrue());
+    Files.writeString(dir.resolve("token"), SENTINEL);
+    assertThat(gateway.fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c").body()).isEqualTo(response);
+  }
+
   @Test void gatewayPermanentFailuresRemainTyped() throws Exception {
-    for (var entry : Map.of("SOURCE_RESPONSE_INVALID",502, "SOURCE_REQUEST_REJECTED",422,
+    for (var entry : Map.of("SOURCE_REQUEST_REJECTED",422,
         "SOURCE_ADMISSION_DENIED",403, "SOURCE_REQUEST_INVALID",400).entrySet()) {
       status = entry.getValue();
       response = ("{\"code\":\"" + entry.getKey() + "\"}").getBytes(StandardCharsets.UTF_8);

@@ -10,15 +10,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.type.LogicalType;
+import it.comune.trieste.ouf.onboarding.application.DatabaseFailure;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateSettings;
-import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
+import it.comune.trieste.ouf.onboarding.application.TlsIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
-import java.security.cert.CertificateException;
+import java.security.GeneralSecurityException;
 import java.security.cert.X509Certificate;
-import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -28,14 +28,12 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
-import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -51,13 +49,10 @@ public class AnalysisMandateApi {
   private final AnalysisMandateSettings settings;
   private final AnalysisMandateRegistry registry;
   private final ObjectMapper json;
-  private final CanonicalHash hashes;
 
-  AnalysisMandateApi(AnalysisMandateSettings settings, AnalysisMandateRegistry registry, ObjectMapper json,
-                     CanonicalHash hashes) {
+  AnalysisMandateApi(AnalysisMandateSettings settings, AnalysisMandateRegistry registry, ObjectMapper json) {
     this.settings = settings;
     this.registry = registry;
-    this.hashes = hashes;
     this.json = json.copy().disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
         .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -93,11 +88,15 @@ public class AnalysisMandateApi {
       return error(e.error.status, e.error.name(), e.retryAfter);
     } catch (IOException e) {
       return error(INVALID_REQUEST.status, INVALID_REQUEST.name(), null);
-    } catch (DataAccessException | TransactionException e) {
-      boolean transientFailure = transientDatabaseFailure(e);
+    } catch (SecurityException deniedOperation) {
+      return error(OPERATION_DENIED.status, OPERATION_DENIED.name(), null);
+    } catch (RuntimeException e) {
+      var database = DatabaseFailure.classify(e);
+      if (database == DatabaseFailure.NONE) throw e;
+      boolean transientFailure = database == DatabaseFailure.TEMPORARY;
       String code = transientFailure ? REGISTRY_UNAVAILABLE.name() : "REGISTRY_FAILURE";
       LOG.warn("Analysis mandate {} failed with {}", action, code);
-      return error(transientFailure ? 503 : 500, code, null);
+      return error(transientFailure ? 503 : 500, code, transientFailure ? "5" : null);
     }
   }
 
@@ -107,10 +106,9 @@ public class AnalysisMandateApi {
       return GATEWAY_AUTHENTICATION_REQUIRED;
     }
     try {
-      chain[0].checkValidity();
-      String pin = hashes.ofBytes(chain[0].getEncoded()).substring(7);
+      String pin = TlsIdentity.of(chain[0]);
       return settings.gatewayCertSha256().equals(pin) ? null : GATEWAY_WORKLOAD_DENIED;
-    } catch (CertificateException e) {
+    } catch (GeneralSecurityException e) {
       return GATEWAY_WORKLOAD_DENIED;
     }
   }
@@ -120,7 +118,20 @@ public class AnalysisMandateApi {
     if (bytes.length > MAX_REQUEST) throw new IOException("Mandate request too large");
     try (var parser = json.getFactory().createParser(bytes)) {
       parser.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
-      T value = json.readerFor(type).readValue(parser);
+      com.fasterxml.jackson.databind.JsonNode tree = json.readTree(parser);
+      if (tree == null || !tree.isObject()
+          || tree.has("tableDiscoveryVersion") && !tree.path("tableDiscoveryVersion").isInt()
+          || tree.has("discoveryKind") && !tree.path("discoveryKind").isTextual()
+          || tree.has("discoveryVersion") && !tree.path("discoveryVersion").isInt())
+        throw new IOException("Invalid mandate fields");
+      var proof = tree.path("proof");
+      if (proof.has("acr") || proof.has("amr")) {
+        if (!settings.isLocal() || !proof.path("acr").isTextual()
+            || proof.has("amr") && !proof.path("amr").isArray()) {
+          throw new IOException("Invalid mandate consent fields");
+        }
+      }
+      T value = json.treeToValue(tree, type);
       if (value == null) throw new IOException("Missing mandate request");
       return value;
     }
@@ -134,18 +145,6 @@ public class AnalysisMandateApi {
     var response = ResponseEntity.status(status).cacheControl(CacheControl.noStore());
     if (retryAfter != null) response.header(HttpHeaders.RETRY_AFTER, retryAfter);
     return response.body(Map.of("code", code));
-  }
-
-  private static boolean transientDatabaseFailure(Throwable failure) {
-    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
-        String state = sql.getSQLState();
-        return state.startsWith("08") || state.startsWith("40") || state.equals("25006")
-            || state.equals("55P03") || state.equals("57014") || state.equals("57P01")
-            || state.equals("57P02") || state.equals("57P03") || state.equals("53300");
-      }
-    }
-    return false;
   }
 }
 

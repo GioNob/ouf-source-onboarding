@@ -1,9 +1,14 @@
 // Loopback-only CI peers. Both application images use their own IAM, policy, THS and profiler.
 import assert from 'node:assert/strict';
 import {createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign} from 'node:crypto';
-import {createServer} from 'node:http';
+import {createServer, request} from 'node:http';
 
 export const app = 'http://127.0.0.1:8080';
+export const publication = randomUUID();
+export const publishedTerms = [
+  {semanticId: 'https://example.org/onto/Place', artifactType: 'CLASS', label: {it: 'Luogo'}},
+  {semanticId: 'urn:fixture:name', artifactType: 'PROPERTY', label: {it: 'Nome'}},
+].map(term => ({...term, semanticVersion: '1', revisionId: randomUUID(), publicationSetId: publication, status: 'ACTIVE'}));
 export const tenant = 'ci-tenant', subject = 'ci-reviewer';
 export const csv = Buffer.from('name,unused\nKiosk,1\n');
 export const rowCsv = Buffer.from('name,origin\nKiosk,https://example.invalid/catalogue\n');
@@ -91,7 +96,25 @@ export async function startFixture() {
       res.end(JSON.stringify(data));
     };
     try {
+      // Forward both WorkflowThsApi owner trees, leaving action validation to the owner.
+      if (/^\/api\/trusted-human\/v1\/approval-challenges\/[^/]+\/review(?:\/|$)/.test(url.pathname)
+          || /^\/api\/trusted-human\/v1\/semantic-approval-challenges\/[^/]+/.test(url.pathname)) {
+        const upstream = request(app + url.pathname + url.search, {method: req.method, headers: {...req.headers, host: new URL(app).host}},
+          response => {
+            res.writeHead(response.statusCode, response.headers);
+            response.pipe(res);
+          });
+        upstream.on('error', () => res.destroy());
+        return req.pipe(upstream);
+      }
       switch (url.pathname) {
+        case '/api/trusted-human/v1/semantic-published-terms': {
+          assert.equal(req.method, 'GET');
+          assert.ok(req.headers.authorization?.startsWith('Bearer '));
+          const ids = url.searchParams.get('revisionIds').split(',');
+          const terms = publishedTerms.filter(term => ids.includes(term.revisionId));
+          return send({terms, missing: ids.filter(id => !terms.some(term => term.revisionId === id))});
+        }
         case '/.well-known/openid-configuration':
           return send({issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/token',
             jwks_uri: issuer + '/jwks', response_types_supported: ['code'], subject_types_supported: ['public'],

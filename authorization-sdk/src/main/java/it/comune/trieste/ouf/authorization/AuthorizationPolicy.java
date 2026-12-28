@@ -60,9 +60,8 @@ public final class AuthorizationPolicy {
             }
         }
 
-        boolean appliesTo(PrincipalContext principal, ResourceContext resource, Instant now) {
+        boolean appliesTo(PrincipalContext principal, ResourceContext resource) {
             if (!tenantId.equals(principal.tenantId()) || !tenantId.equals(resource.tenantId())) return false;
-            if (now.isBefore(validFrom) || !now.isBefore(validUntil)) return false;
             if (organizationId != null && !organizationId.isBlank() && !organizationId.equals(resource.organizationId())) return false;
             if (subjectId != null && !subjectId.isBlank() && !subjectId.equals(principal.subjectId())) return false;
             return servicePrincipalId == null || servicePrincipalId.isBlank() || servicePrincipalId.equals(principal.servicePrincipalId());
@@ -83,7 +82,7 @@ public final class AuthorizationPolicy {
             if(resourceAttributes.size()>64||allowedDataLabels.size()>64||allowedDetailLevels.size()>16||requiredAmr.size()>32)throw new IllegalArgumentException("policy constraints limit");
             if(maxAuthenticationAgeSeconds!=null&&(maxAuthenticationAgeSeconds<1||maxAuthenticationAgeSeconds>86400))throw new IllegalArgumentException("authentication freshness limit");
         }
-        boolean matches(PrincipalContext p,ResourceContext r,Instant now){
+        boolean matches(PrincipalContext p,ResourceContext r){
             var claims=p.claims();
             if(externalRoleRef!=null&&(claims==null||!claims.externalRoleRefs().contains(externalRoleRef)))return false;
             if(resourceType!=null&&!resourceType.equals(r.resourceType()))return false;
@@ -93,7 +92,7 @@ public final class AuthorizationPolicy {
             if(!allowedDetailLevels.isEmpty()&&(r.attributes().get("detailLevel")==null||!allowedDetailLevels.contains(r.attributes().get("detailLevel"))))return false;
             if(requiredAcr!=null&&(claims==null||!requiredAcr.equals(claims.acr())))return false;
             if(!requiredAmr.isEmpty()&&(claims==null||!claims.amr().containsAll(requiredAmr)))return false;
-            if(maxAuthenticationAgeSeconds!=null&&(claims==null||claims.authenticatedAt()==null||now.isBefore(claims.authenticatedAt())||!now.isBefore(claims.authenticatedAt().plusSeconds(maxAuthenticationAgeSeconds))))return false;
+            if(maxAuthenticationAgeSeconds!=null&&(claims==null||claims.authenticatedAt()==null))return false;
             return true;
         }
     }
@@ -135,6 +134,31 @@ public final class AuthorizationPolicy {
             String capabilityId,
             String operation,
             Instant now) {
+        return evaluate(bundle, principal, resource, capabilityId, operation, now, null);
+    }
+
+    public record Evaluation(AuthorizationDecision decision, List<Grant> applicableGrants, Instant nextChange) {}
+
+    private static final class Matches {
+        final List<Grant> grants = new java.util.ArrayList<>();
+        Instant nextChange = Instant.MAX;
+
+        void boundary(Instant instant) {
+            if (instant.isBefore(nextChange)) nextChange = instant;
+        }
+    }
+
+    /** Same decision path as evaluate. A later DENY discards any earlier matches. */
+    public static Evaluation evaluateWithGrants(PolicyBundle bundle, PrincipalContext principal,
+            ResourceContext resource, String capabilityId, String operation, Instant now) {
+        var matches = new Matches();
+        var decision = evaluate(bundle, principal, resource, capabilityId, operation, now, matches);
+        return decision.allowed() ? new Evaluation(decision, List.copyOf(matches.grants), matches.nextChange)
+                : new Evaluation(decision, List.of(), now);
+    }
+
+    private static AuthorizationDecision evaluate(PolicyBundle bundle, PrincipalContext principal,
+            ResourceContext resource, String capabilityId, String operation, Instant now, Matches matches) {
         Objects.requireNonNull(bundle, "bundle");
         Objects.requireNonNull(principal, "principal");
         Objects.requireNonNull(resource, "resource");
@@ -155,12 +179,32 @@ public final class AuthorizationPolicy {
         if("SECURITY_SENSITIVE".equals(detail)&&principal.actorType()!=PrincipalContext.ActorType.HUMAN)return deny("HUMAN_REQUIRED",ref,bundle);
         boolean allow=false;
         for(var grant:bundle.grants()){
-            if(!grant.capabilityId().equals(capabilityId)||!grant.appliesTo(principal,resource,now))continue;
+            if(!grant.capabilityId().equals(capabilityId)||!grant.appliesTo(principal,resource))continue;
             var constraints=grant.constraints();
-            if(constraints!=null&&!constraints.matches(principal,resource,now))continue;
-            if(constraints!=null&&"DENY".equals(constraints.effect()))return deny("EXPLICIT_DENY",ref,bundle);
-            if(label!=null&&(explicitLabel||!Set.of("OPEN","ANONYMOUS").contains(label))&&(constraints==null||!constraints.allowedDataLabels().contains(label)))continue;
-            if(detail!=null&&!"PUBLIC_OPERATIONAL".equals(detail)&&(constraints==null||!constraints.allowedDetailLevels().contains(detail)))continue;
+            if(constraints!=null&&!constraints.matches(principal,resource))continue;
+            boolean denied = constraints != null && "DENY".equals(constraints.effect());
+            if (!denied) {
+                if(label!=null&&(explicitLabel||!Set.of("OPEN","ANONYMOUS").contains(label))&&(constraints==null||!constraints.allowedDataLabels().contains(label)))continue;
+                if(detail!=null&&!"PUBLIC_OPERATIONAL".equals(detail)&&(constraints==null||!constraints.allowedDetailLevels().contains(detail)))continue;
+            }
+            // Intersect both half-open windows only for otherwise applicable grants.
+            Instant from = grant.validFrom(), until = grant.validUntil();
+            if (constraints != null && constraints.maxAuthenticationAgeSeconds() != null) {
+                var authenticated = principal.claims().authenticatedAt();
+                var expires = authenticated.plusSeconds(constraints.maxAuthenticationAgeSeconds());
+                if (authenticated.isAfter(from)) from = authenticated;
+                if (expires.isBefore(until)) until = expires;
+            }
+            if (!from.isBefore(until) || !now.isBefore(until)) continue;
+            if (now.isBefore(from)) {
+                if (matches != null) matches.boundary(from);
+                continue;
+            }
+            if (denied) return deny("EXPLICIT_DENY",ref,bundle);
+            if (matches != null) {
+                matches.boundary(until);
+                matches.grants.add(grant);
+            }
             allow=true;
         }
         if(!allow)return deny("NO_APPLICABLE_GRANT",ref,bundle);

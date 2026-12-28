@@ -31,6 +31,21 @@ class ManagedFileRecoveryRuntimeTest {
     assertThatThrownBy(()->files.ownedAssets("tenant-a","alice",2,foreign)).hasMessageContaining("not proven");
     assertThatThrownBy(()->files.ownedAssets("tenant-a","alice",51,null)).hasMessageContaining("Bounded");
   }
+  @SuppressWarnings("unchecked") @Test void theFileNameIsShownOnlyInsideItsOwnTenant(){
+    UUID a=(UUID)files.registerOwned(null,"object://fixture/recovery/"+UUID.randomUUID(),hashes.ofBytes(csv),"text/csv",csv.length,"alice","retention://fixture","tenant-a","Mercati 2026.csv").get("asset_id");
+    UUID unnamed=(UUID)files.registerOwned(null,"object://fixture/recovery/"+UUID.randomUUID(),hashes.ofBytes(csv),"text/csv",csv.length,"alice","retention://fixture","tenant-a").get("asset_id");
+    for(var entry:Map.of("csv-named",a,"csv-unnamed",unnamed).entrySet()){
+      db.sql("insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,status,owner_ref,metadata) values(:s,:s,'INTERNAL_MANAGED','MANAGED','REGISTERED','alice','{}')").param("s",entry.getKey()).update();
+      db.sql("update ouf_onboarding.managed_file_asset set source_id=:s where asset_id=:a").param("s",entry.getKey()).param("a",entry.getValue()).update();
+    }
+    var asked=Set.of("csv-named","csv-unnamed","csv-unknown");
+    assertThat(files.fileNames("tenant-a",asked)).isEqualTo(Map.of("csv-named","Mercati 2026.csv"));
+    assertThat(files.fileNames("tenant-b",asked)).isEmpty();
+    assertThat(files.fileNames("tenant-a",Set.of())).isEmpty();
+    var labels=((List<Map<String,Object>>)files.ownedAssets("tenant-a","alice",10,null).get("items")).stream().map(i->(String)i.get("workLabel")).toList();
+    assertThat(labels).hasSize(2).anyMatch(l->l.startsWith("Mercati 2026.csv · ")).anyMatch(l->l.startsWith("CSV · "))
+        .allMatch(l->l.matches(".+ · \\d\\d/\\d\\d/\\d{4} alle \\d\\d:\\d\\d \\(ora italiana\\) · \\d+ B"));
+  }
   @SuppressWarnings("unchecked") @Test void nativeDraftRecordsAuthenticatedTenantAndCrossTenantRetryCannotReuseIt(){
     UUID asset=asset("alice");proof(asset,"tenant-a","alice");proof(asset,"tenant-b","alice");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/recovery/sample").get("profile_id");String source="recovery-source";

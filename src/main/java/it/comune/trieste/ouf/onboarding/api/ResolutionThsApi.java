@@ -94,7 +94,7 @@ public class ResolutionThsApi {
     return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON)
         .cacheControl(CacheControl.noStore()).body(response.body());
   }
-  private static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
+  static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())
         .header("X-Content-Type-Options","nosniff").header("Referrer-Policy","no-referrer")
         .header("X-Frame-Options","DENY")

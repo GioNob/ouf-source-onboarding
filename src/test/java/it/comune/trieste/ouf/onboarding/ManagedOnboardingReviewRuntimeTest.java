@@ -194,6 +194,7 @@ class ManagedOnboardingReviewRuntimeTest {
   }
   @MockitoBean DatatypeResolver registryReader;
   @Autowired ObjectMapper runtimeJson;
+  @Autowired it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess csvAccess;
 
   @Test @SuppressWarnings("unchecked") void task52cRetainedInvalidCompositionReturnsItsDomainCode()throws Exception{
     var version=draft();
@@ -544,6 +545,7 @@ class ManagedOnboardingReviewRuntimeTest {
           ((Number)approved.get("lockVersion")).longValue()));
       assertThat(reviews.finishActivation(mapper,claim,"test-auth")).containsEntry("state","ACTIVE");
       var api=new it.comune.trieste.ouf.onboarding.api.RuntimePublicationApi(db,new RuntimePublicationEnvelope(runtimeJson,"tenant-a",2097152));
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"access",csvAccess);
       var request=new org.springframework.mock.web.MockHttpServletRequest();
       TestAuthorization.bind(request,"test-runtime","SERVICE",Set.of("ouf.onboarding.configuration.read"));
       byte[] bytes=api.active(source,request);
@@ -553,6 +555,7 @@ class ManagedOnboardingReviewRuntimeTest {
       assertThat(bundle.path("semanticMapping").path("propertyMappings").size()).isEqualTo(1024);
       assertThat(bundle.path("semanticReferenceBindings").size()).isEqualTo(1025);
       String bundleRef=bundle.path("bundleId").asText()+":"+bundle.path("bundleVersion").asText()+":"+envelope.path("checksum").asText();
+      request.setParameter("bundleRef",bundleRef);
       assertThat(runtimeJson.readTree(api.resolve(bundleRef,request))).isEqualTo(envelope);
     }
   }
@@ -1128,6 +1131,9 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThatThrownBy(()->reviews.prepare(p,new ManagedOnboardingReviewService.Prepare("review-test",version,1,"changed-key",null),"c")).hasMessage("ONB_REVIEW_COMMAND_CONFLICT");
     UUID challenge=(UUID)prepared.get("challengeId");String hash=prepared.get("configurationHash").toString();
     assertThat(reviews.humanCard(p,challenge)).containsKey("configuration");
+    var legacyActor=new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of("ouf.onboarding.configuration.write"));
+    assertThatThrownBy(()->onboarding.confirm("review-test",version,challenge,legacyActor,"test-correlation","test-auth"))
+        .hasMessage("THS_REVIEW_STALE_CARD");
     assertThatThrownBy(()->reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision(hash,1),"test-auth")).hasMessage("ONB_REVIEW_STALE_CARD");
     var approved=reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision(hash,2),"test-auth");
     assertThat(approved).containsEntry("state","APPROVED").containsEntry("humanApprovalRequired",false);
@@ -1216,6 +1222,8 @@ class ManagedOnboardingReviewRuntimeTest {
     var workload=new OnboardingService.Actor("test-ingestion","SERVICE",Set.of("ouf.ingestion.configuration.attest","ouf.onboarding.configuration.read"));
     assertThat(onboarding.ingestionCompatibility("review-test",version,hash,workload)).containsEntry("status","ABSENT").containsEntry("compatible",false);
     var first=onboarding.attestIngestionCompatibilityBound("review-test",version,hash,true,"Real probe fixture",workload,"c");
+    assertThat(onboarding.attestIngestionCompatibilityBound("review-test",version,hash,true,"Real probe fixture",workload,"retry")).isEqualTo(first);
+    assertThat(onboarding.attestIngestionCompatibility("review-test",version,true,"Real probe fixture",workload,"legacy")).isEqualTo(first);
     assertThat(onboarding.attestIngestionCompatibilityBound("review-test",version,hash,true,"Ambiguous acknowledgment retry",workload,"c")).isEqualTo(first);
     assertThat(onboarding.ingestionCompatibility("review-test",version,hash,workload)).containsEntry("status","PRESENT").containsEntry("compatible",true);
     assertThatThrownBy(()->onboarding.attestIngestionCompatibilityBound("review-test",version,"sha256:"+"0".repeat(64),true,"drift",workload,"c")).hasMessageContaining("Frozen configuration identity changed");

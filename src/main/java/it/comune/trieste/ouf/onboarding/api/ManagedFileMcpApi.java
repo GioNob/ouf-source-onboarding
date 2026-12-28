@@ -31,13 +31,23 @@ public class ManagedFileMcpApi {
   public record CreateDraft(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,
       List<String> semanticRefs,List<String> sourceObjectKeyFields,List<ManagedFileApi.FieldDecision> fields,String layer,JsonNode category,List<Map<String,Object>> compositions,
       List<SemanticBinding> semanticBindings,SourceUnitProfiles.Reference unitProfileRef){}
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private it.comune.trieste.ouf.onboarding.application.RowCsvPractice csv;
+  // Letto qui, non dal servizio: la validazione della richiesta non deve toccare ManagedFileService.
+  private final boolean codelist;
   private final PermissionDelegationVerifier receipts;
   private final ManagedFileService files;
   private final ManagedFileChatHandoff handoffs;
   private final ObjectMapper json;
   public ManagedFileMcpApi(PermissionDelegationVerifier receipts,ManagedFileService files,ObjectMapper json,
       ManagedFileChatHandoff handoffs){
-    this.receipts=receipts;this.files=files;this.json=json;this.handoffs=handoffs;
+    this(receipts,files,json,handoffs,false);
+  }
+  @org.springframework.beans.factory.annotation.Autowired
+  public ManagedFileMcpApi(PermissionDelegationVerifier receipts,ManagedFileService files,ObjectMapper json,
+      ManagedFileChatHandoff handoffs,
+      @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false} || ${ouf.onboarding.row-model.codelist-v3-enabled:false}}") boolean codelist){
+    this.receipts=receipts;this.files=files;this.json=json;this.handoffs=handoffs;this.codelist=codelist;
   }
   /** readOptions = {xlsx:{headerRows:{"sheet:n":row}}}; anything else is rejected before the owner. */
   static Map<String,Integer> headerRows(JsonNode options){
@@ -86,7 +96,7 @@ public class ManagedFileMcpApi {
         ||args.size()!=(args.has("readOptions")?2:1))throw new IllegalArgumentException("invalid managed-file arguments");
     UUID asset=UUID.fromString(args.get("assetId").asText());
     files.requireOwner(asset,delegated.principal().subjectId());
-    var job=files.requestProfile(asset,delegated.idempotencyKey(),headerRows(args.get("readOptions")));
+    var job=files.requestMcpProfile(asset,delegated.idempotencyKey(),headerRows(args.get("readOptions")));
     return ResponseEntity.accepted().body(ManagedMcpObservation.profile(Map.of("jobId",job.get("jobId"),"status",job.get("status"))));
   }
   @PostMapping("/preview") public Map<String,Object> preview(@RequestBody byte[] raw,HttpServletRequest request){
@@ -96,6 +106,10 @@ public class ManagedFileMcpApi {
     try{
       JsonNode selection=json.readTree(raw).required("Arguments");
       String view=selection.path("view").textValue();
+      if (codelist && selection.has("distinctValuesCursor"))
+        throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_DISTINCT_VALUES_CURSOR_INVALID","Invalid distinct values cursor query");
+      if (codelist && "GEOMETRY".equals(view))
+        throw new IllegalArgumentException("Invalid preview view");
       if ("UNITS".equals(view) || "UNIT".equals(view) || "GEOMETRY".equals(view)) {
         var allowed=switch(view) {
           case "UNITS" -> Set.of("view","assetId","profileId","offset","limit");
@@ -109,10 +123,10 @@ public class ManagedFileMcpApi {
         if ("UNIT".equals(view) && (ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})"))
             || selection.has("distinctValuesCursor") && (continuation==null || continuation.isEmpty()))
           throw new IllegalArgumentException("Invalid unit selection");
-        var page=files.unitView(asset,profile,caller.principal(),view,ref,selection.has("offset")?pageInteger(selection,"offset",0):null,
+        var page=files.mcpUnitView(asset,profile,caller.principal(),view,ref,selection.has("offset")?pageInteger(selection,"offset",0):null,
             selection.has("limit")?pageInteger(selection,"limit",0):null,continuation);
         if("GEOMETRY".equals(view)) return page;
-        return ManagedMcpObservation.preview(page,State.PROFILE_COLUMNS,Reason.COLUMN_PAGE);
+        return ManagedMcpObservation.preview(page,State.PROFILE_COLUMNS,Reason.COLUMN_PAGE,codelist);
       }
       boolean columnsView="COLUMNS".equals(selection.path("view").textValue());
       boolean exactProfile=selection.path("assetId").isTextual()&&selection.path("profileId").isTextual();
@@ -128,7 +142,7 @@ public class ManagedFileMcpApi {
         int offset=pageInteger(selection,"offset",0),limit=pageInteger(selection,"limit",ManagedFileLimits.COLUMN_PAGE_SIZE);
         UUID asset=UUID.fromString(selection.get("assetId").asText()),profile=UUID.fromString(selection.get("profileId").asText());
         return ManagedMcpObservation.preview(files.previewColumns(asset,profile,tenant,owner,layer,offset,limit,cursor),
-            State.PROFILE_COLUMNS,Reason.COLUMN_PAGE);
+            State.PROFILE_COLUMNS,Reason.COLUMN_PAGE,codelist);
       }
       if(selection.has("view")){
         if(!selection.path("view").isTextual()||!"ASSETS".equals(selection.path("view").asText())||selection.size()>3)throw new IllegalArgumentException("invalid owner asset query");
@@ -157,17 +171,19 @@ public class ManagedFileMcpApi {
       for(String key:new String[]{"jobId","status","resultRef","errorCode"})safe.put(key,job.get(key));
       if(job.get("errorCode")!=null) {
         String detail=String.valueOf(job.get("last_error"));
+        if(it.comune.trieste.ouf.onboarding.application.ManagedProfileFailurePolicy.csvDiagnostic(detail)) // The chat view keeps the limits only.
+          safe.put("message",detail);
         if("ONB_FILE_LIMIT_EXCEEDED".equals(job.get("errorCode")) && detail.matches("ONB_FILE_LIMIT_EXCEEDED:gpkg\\.[a-z-]+")) {
           safe.put("diagnosticCategory","PROFILE_LIMIT_EXCEEDED");
           safe.put("limit",detail.substring("ONB_FILE_LIMIT_EXCEEDED:".length()));
         } else safe.put("diagnosticCategory",profileFailureCategory(detail));
       }
       if("SUCCEEDED".equals(job.get("status")) && job.get("resultRef") instanceof UUID profileId)
-        return ManagedMcpObservation.profile(files.previewProfile(asset,profileId,tenant,owner,safe));
-      return ManagedMcpObservation.profile(safe);
+        return ManagedMcpObservation.profile(files.previewProfile(asset,profileId,tenant,owner,safe),codelist);
+      return ManagedMcpObservation.profile(safe,codelist);
     }
     return ManagedMcpObservation.preview(files.previewProfile(asset,UUID.fromString(args.get("profileId").asText()),tenant,owner),
-        State.PROFILE_AVAILABLE,Reason.PROFILE_READY);
+        State.PROFILE_AVAILABLE,Reason.PROFILE_READY,codelist);
   }
   private static UUID canonicalId(JsonNode value) {
     if (!value.isTextual()) throw new IllegalArgumentException("Expected UUID");
@@ -187,6 +203,19 @@ public class ManagedFileMcpApi {
     var delegated=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),cap,raw);
     try {
       JsonNode envelope=json.readTree(raw),args=envelope.required("Arguments");
+      if (csv!=null && args.has("contract")) {
+        var strict=it.comune.trieste.ouf.onboarding.application.RowModelService.request(raw);
+        var arguments=strict.required("Arguments");
+        try {
+          return csv.open(delegated.principal(),arguments,strict.required("CorrelationID").asText());
+        } catch (IllegalArgumentException invalid) {
+          if (arguments.has("readerProofsContract") &&
+              it.comune.trieste.ouf.onboarding.application.RowCsvPractice.readerError(invalid.getMessage()))
+            throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+                org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,invalid.getMessage(),invalid.getMessage());
+          throw invalid;
+        }
+      }
       Set<String> allowed=Set.of("assetId","profileId","sourceId","name","owner","targetClassIri","semanticRefs","sourceObjectKeyFields","fields","layer","category","compositions","semanticBindings","unitProfileRef");
       if(!args.isObject()||args.size()>allowed.size())throw new IllegalArgumentException("invalid draft arguments");
       for(var names=args.fieldNames();names.hasNext();)if(!allowed.contains(names.next()))throw new IllegalArgumentException("invalid draft arguments");
@@ -213,6 +242,7 @@ public class ManagedFileMcpApi {
   /** Fixed categories over retained owner evidence; never release exception text or guess unknowns. */
   static String profileFailureCategory(Object retained) {
     if(!(retained instanceof String detail)||detail.length()>512)return "UNCLASSIFIED";
+    if(it.comune.trieste.ouf.onboarding.application.CsvLimits.refused(detail)) return "PROFILE_LIMIT_EXCEEDED";
     return switch(detail) {
       case "CSV must be valid UTF-8 text","CSV must be UTF-8 text" -> "CSV_ENCODING_INVALID";
       case "headers must be non-empty and unique" -> "CSV_HEADERS_INVALID";

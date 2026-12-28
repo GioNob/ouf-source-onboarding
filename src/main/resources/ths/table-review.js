@@ -37,7 +37,7 @@
     const result = add(parent, 'button', label);
     result.type = 'button';
     result.onclick = action;
-    return result;
+    return ThsSession.command(result);
   }
 
   function control(parent, tag, label) {
@@ -117,7 +117,7 @@
     option(select, '', 'Scegli una classe');
     for (const [ref, label] of choices) option(select, ref, label);
     const save = button(root, 'Cambia classe', () => apply('patch', [{action: 'SELECT_ROW_CLASS', classRef: select.value}]));
-    select.onchange = () => { save.disabled = !select.value; };
+    select.onchange = () => { ThsSession.limit(save,!select.value); };
     select.onchange();
     ThsSession.bind(id + ':' + card.revision + ':class', [select]);
   }
@@ -191,7 +191,7 @@
       for (const candidate of alternativesFit) option(select, candidate.assessRef,
         summary(candidate) + (candidate.group ? ' · gruppo ' + candidate.group.groupRef : ''));
       const save = button(edit, 'Applica l’alternativa', () => patch('SELECT_ALTERNATIVE', {assessRef: select.value}));
-      select.onchange = () => { save.disabled = !select.value; };
+      select.onchange = () => { ThsSession.limit(save,!select.value); };
       select.onchange();
       fields.push(select);
     }
@@ -203,8 +203,8 @@
     const changes = button(edit, grouped ? 'Chiedi modifiche al gruppo' : 'Chiedi modifiche all’agente',
       () => patch('REOPEN', {reason: reasonField.value.trim()}));
     reasonField.oninput = () => {
-      changes.disabled = !reasonField.value.trim();
-      if (exclude) exclude.disabled = changes.disabled;
+      ThsSession.limit(changes,!reasonField.value.trim());
+      if (exclude) ThsSession.limit(exclude,ThsSession.limited(changes));
     };
     reasonField.oninput();
     ThsSession.bind(id + ':' + card.revision + ':column:' + item.ordinal, [...fields, reasonField]);
@@ -297,7 +297,7 @@
       if (commentBytes > 32 * 1024 || new Blob([JSON.stringify(request)]).size > decisionLimit)
         problem ||= 'Riduci i commenti. La decisione supera il limite del lotto.';
       guidance.textContent = problem;
-      save.disabled = !!problem || !current() || items.some(item => !item.decision);
+      ThsSession.limit(save,!!problem || !current() || items.some(item => !item.decision));
       return save.disabled ? null : request;
     }
     for (const {select, comment} of forms) select.onchange = comment.oninput = selection;
@@ -316,8 +316,9 @@
       item.decision === 'APPROVED' && (item.publicationSetId || item.publication?.publicationSetId));
     const canConfirm = allows('confirm') && !!card.mappingHash && (card.semanticReviewRequired === false || published);
     $('submit').hidden = !allows('submit');
+    ThsSession.limit($('submit'),$('submit').hidden);
     $('confirm').hidden = !allows('confirm');
-    $('confirm').disabled = !canConfirm;
+    ThsSession.limit($('confirm'),!canConfirm);
     const phase = {
       DRAFT: 'Bozza da rivedere. La sottomissione fissa la selezione.',
       SUBMITTED: 'Selezione fissata. La conferma è disponibile quando le eventuali revisioni Semantic sono pubblicate.',
@@ -329,14 +330,14 @@
     else if (batch?.status === 'DECIDED' && !published)
       message = 'Il lotto contiene modifiche richieste o rifiuti. Controlla gli esiti e torna dall’agente per una nuova proposta.';
     else if (card.next?.action === 'POLL')
-      message += ' Il servizio sta preparando la scheda. Aggiornala quando il lavoro è terminato.';
+      message += ' Il servizio sta preparando la scheda. La pagina si aggiornerà da sola.';
     else if (card.next?.action === 'BLOCKED' && card.next.reasonCode)
       message += ' Avanzamento sospeso · ' + card.next.reasonCode + '.';
     $('mapping-state').textContent = message;
   }
 
   async function request(url, options) {
-    const response = await ThsSession.fetch(url, {credentials: 'same-origin', cache: 'no-store', ...options});
+    const response = await (options?.method ? ThsSession.fetch : ThsSession.read)(url, {credentials: 'same-origin', cache: 'no-store', ...options});
     const data = await response.json().catch(() => null);
     if (response.ok && data) return data;
     const code = data?.code || data?.detail;
@@ -391,17 +392,34 @@
     }
     renderMapping();
     $('view').hidden = false;
+    const action=[$('confirm'),$('submit')].find(field=>!field.hidden && !ThsSession.limited(field));
+    const waiting=card.next?.action==='POLL';
+    follow(waiting,'Il servizio sta preparando la mappatura.');
+    if (waiting) { reloadRequired=false; return; }
+    if (card.phase==='CONFIRMED') ThsSession.turn('approved');
+    else if (semantic?.card?.status==='OPEN' && $('semantic-content').querySelector('select'))
+      ThsSession.turn('terms','Decidi per ogni voce, poi premi «Invia le decisioni Semantic».',
+        ()=>[...$('semantic-content').querySelectorAll('select')].find(field=>!field.value) || $('semantic-content').querySelector('button'));
+    else if (action) ThsSession.turn('mapping','Controlla la mappatura, poi premi «'+action.textContent+'».',action);
+    else {
+      const field=$('view').querySelector('select:not([disabled]),input:not([disabled])');
+      const save=field?.closest('section,tr,fieldset')?.querySelector('button');
+      if (field && save) ThsSession.turn('mapping','Completa le scelte, poi premi «'+save.textContent+'».',field);
+      else ThsSession.turn('unknown');
+    }
     reloadRequired = false;
     status('Revisione della mappatura · ' + card.revision + '.');
   }
 
-  async function run(task) {
+  const follow=ThsSession.observe(id);
+  async function run(task,writing=false) {
     if (busy) return;
-    busy = $('view').disabled = $('refresh').disabled = true;
+    ThsSession.turn(writing?'saving':'reading');
+    busy = true;
     status('Aggiornamento della scheda in corso…');
     try { await task(); }
-    catch (error) { reloadRequired = true; status(error.message, true); }
-    finally { busy = $('refresh').disabled = false; $('view').disabled = reloadRequired; }
+    catch (error) { reloadRequired = true; ThsSession.turn('unknown'); status(error.message, true); }
+    finally { busy = false; $('view').disabled = reloadRequired; }
   }
 
   function read(index) {
@@ -455,9 +473,10 @@
       } else {
         status(action === 'semantic/decision' ? 'Decisioni Semantic registrate.' : 'Mappatura aggiornata.');
       }
-    });
+    },true);
   }
 
+  ThsSession.monitor(()=>read(page || 0));
   $('refresh').onclick = () => read(0);
   $('previous').onclick = () => read(page - 1);
   $('next').onclick = () => read(page + 1);
@@ -466,6 +485,7 @@
   if (id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) read(0);
   else {
     $('refresh').disabled = true;
+    ThsSession.turn('unknown');
     status('Riapri il collegamento alla revisione dalla conversazione OUF.', true);
   }
 })();

@@ -91,6 +91,13 @@ public class SourceRevisionService {
       return receipt(current,row);
     }
     var out=new LinkedHashMap<String,Object>();
+    // A CSV practice has no property rules to revise. Its details belong to the review reading.
+    var csv=reviews.csvState(p,source,version);
+    if(csv.isPresent()){
+      out.put("sourceId",source);out.put("onboardingVersionId",version);out.put("state",csv.get().name());
+      out.put("lockVersion",current.get("lock_version"));
+      return ManagedMcpObservation.with(out,csv.get(),ManagedMcpObservation.Reason.CURRENT_REVIEW_REQUIRED,ManagedMcpObservation.Action.READ_AGAIN);
+    }
     out.put("sourceId",source);out.put("onboardingVersionId",version);out.put("state",current.get("state"));
     out.put("lockVersion",current.get("lock_version"));out.put("configurationHash",current.get("configuration_hash"));
     out.put("propertyRules",properties(configuration(current)));
@@ -203,6 +210,7 @@ public class SourceRevisionService {
     // Serialize custody with initial onboarding and other sources competing for an unattached upload.
     db.sql("select asset_id from ouf_onboarding.managed_file_asset where asset_id=:a for update")
         .param("a",ref.assetId()).query(UUID.class).single();
+    UploadedFileExpiry.requireAvailable(db,ref.assetId());
     var pin=request.unitProfileRef();
     String unit=pin==null?"table:0":pin.unitRef();
     var asset=files.checkBinding(files.asset(ref.assetId()),unit,source,bound->reviews.assetConflict(p,bound));

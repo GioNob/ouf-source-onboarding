@@ -85,8 +85,7 @@ test('50b-B02 offers abort alone when required and reconciles a lost response wi
   assert.match(await page.locator('#effects').innerText(), /non ha fornito un riepilogo completo/);
   await page.getByRole('radio', {name: /Interrompi/}).check();
   await page.locator('#confirm').click();
-  await page.getByRole('status').filter({hasText: 'Esito della decisione da verificare'}).waitFor();
-  await page.getByRole('button', {name: 'Rileggi lo stato'}).click();
+  // A lost decision triggers a GET automatically.
   await page.getByRole('status').filter({hasText: 'Lo stato è cambiato'}).waitFor();
   assert.equal(await page.locator('#run-state').innerText(), 'Interrotto');
   assert.equal(await page.locator('#decision').isHidden(), true);

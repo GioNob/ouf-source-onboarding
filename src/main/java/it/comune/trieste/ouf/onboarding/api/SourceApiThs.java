@@ -182,6 +182,9 @@ public class SourceApiThs {
     var prefix = ROOT + "/api/time-zero/" + id;
     String summary = "<p>Collezione <strong>" + esc(card.get("collection")) + "</strong></p><p>Cadenza "
         + esc(card.get("pollInterval")) + "</p>";
+    if (card.get("installMessage") instanceof String message)
+      return page(Boolean.TRUE.equals(card.get("installStopped")) ? "Modello non attivato" : "Modello in attesa",
+          summary + "<p>" + esc(message) + "</p>");
     if (Boolean.TRUE.equals(card.get("published"))) return page("Prima acquisizione confermata", summary);
     if ("DEFERRED".equals(card.get("decision"))) return page("Prima acquisizione rinviata", summary);
     if (!Boolean.TRUE.equals(card.get("publicationEnabled")))
@@ -219,7 +222,7 @@ public class SourceApiThs {
     return redirect(ROOT + "/time-zero/" + id);
   }
 
-  private static PrincipalContext principal(HttpServletRequest request) {
+  static PrincipalContext principal(HttpServletRequest request) {
     if (!Boolean.TRUE.equals(request.getAttribute("ouf.permissionThsSession"))
         || !(SecurityContextHolder.getContext().getAuthentication() instanceof OAuth2AuthenticationToken))
       throw new SecurityException("THS_SESSION_REQUIRED");
@@ -228,17 +231,17 @@ public class SourceApiThs {
     return p;
   }
 
-  private static CsrfToken csrf(HttpServletRequest request) {
+  static CsrfToken csrf(HttpServletRequest request) {
     if (request.getAttribute(CsrfToken.class.getName()) instanceof CsrfToken token) return token;
     throw new SecurityException("THS_CSRF_REQUIRED");
   }
 
-  private static String esc(Object value) { return HtmlUtils.htmlEscape(String.valueOf(value)); }
-  private static String hidden(String name, Object value) {
+  static String esc(Object value) { return HtmlUtils.htmlEscape(String.valueOf(value)); }
+  static String hidden(String name, Object value) {
     return "<input type=\"hidden\" name=\"" + esc(name) + "\" value=\"" + esc(value) + "\">";
   }
 
-  private static ResponseEntity<String> page(String title, String body) {
+  static ResponseEntity<String> page(String title, String body) {
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
         .header("Referrer-Policy", "no-referrer").header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")

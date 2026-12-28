@@ -26,6 +26,38 @@ The [owner observation contract](../contracts/onboarding-managed-mcp-observation
 
 The validator covers the selected version, proposal requirements, challenge, time-dependent eligibility, readiness and budget, decision feedback, publication and the observed actions. Every read checks ownership and records authorization before comparing the validator. Draft reads inspect the retained configuration. A match skips feedback decoding and assembly of the full receipt.
 
+The stored version of a CSV practice stays `DRAFT` until its publication. Every reading therefore derives `workflowState`, `reasonCode` and `allowedActions` from the recorded phase, the run and its closure (`CsvPracticeState`), and `state` keeps the detailed phase:
+
+| Practice | `workflowState` | `reasonCode` | `allowedActions` |
+|---|---|---|---|
+| Opened, under check or checked | `DRAFT` | `CSV_REQUIREMENTS_COMPILED` | `READ_AGAIN` |
+| To correct or check again | `DRAFT` | `CSV_REQUIREMENTS_REMAIN` | `READ_AGAIN` |
+| Changes requested on the card | `CHANGES_REQUESTED` | `CSV_REQUIREMENTS_REMAIN` | `READ_AGAIN` |
+| Card open, with `reviewUrl` | `IN_REVIEW` | `HUMAN_DECISION_PENDING` | `WAIT_HUMAN_REVIEW`, `READ_AGAIN` |
+| Approved, loading | `APPROVED` | `READINESS_IN_PROGRESS` | `READ_AGAIN` |
+| Approved, a service does not answer | `APPROVED` | `READINESS_BACKOFF` | `READ_AGAIN` |
+| Approved, stopped: `message` tells why | `APPROVED` | `READINESS_BLOCKED` | `NONE` |
+| Published, with `publishedDataUrl` when the data page is enabled | `ACTIVE` | `PUBLICATION_ACTIVE` | `NONE` |
+| Same content published by another practice of the same person | `SUPERSEDED` | `PUBLICATION_SUPERSEDED` | `NONE` |
+| Refused | `REJECTED` | `REVIEW_REJECTED` | `NONE` |
+| Withdrawal of a publication in progress, `next` `POLL` | `APPROVED` | `READINESS_BACKOFF` | `READ_AGAIN` |
+| Publication withdrawn, with the receipts of UDP and Ingestion: `CSV_WITHDRAWN` | `WITHDRAWN` | `PUBLICATION_WITHDRAWN` | `NONE` |
+| Authorization revoked, or source disabled before the publication | `REVOKED` | `PUBLICATION_REVOKED` | `NONE` |
+
+A CSV practice also returns `heldRows` and `rowCount`, from its card to the publication: how many rows of the file wait in quarantine, and how many it has. `rowOutcome` has all the counts, the reasons and the questions about a key, also when a proposal is refused: see the [contract](../contracts/ouf.csv-row-outcome.v1/CONTRATTO.md). The rows themselves, with their reasons and cells, are only on the trusted page:
+
+| Address under `/trusted-human/onboarding/api` | What it gives |
+|---|---|
+| `GET /{challenge}/rows` | The counts, the first and last rows that enter, the first 20 rows for each reason, the open questions. With `?line=N`, one row by its number in the file |
+| `GET /{challenge}/rows/list` | Every row that does not enter, as a CSV file. The same before and after the approval |
+| `POST /{challenge}/rows` | The complete choices: `configurationHash`, `commandKey`, `expectedVersion`, `notRecords` (positions from zero), `guaranteed` (keys assigned by the source). 202 while the vocabularies count again, then a new card |
+| `GET /practices/{practice}/rows`, `…/rows/list` | The same for a file without any row that can enter: `CSV_ALL_ROWS_QUARANTINED` returns `reviewUrl` with `?practice=`, and there is no card. 412 with `replacementChallengeId` when the practice has gone on. `answerable` is true when the only thing missing may be an answer about a key |
+| `POST /practices/{practice}/rows` | That answer, with the same body: `configurationHash` is `basisHash`, `expectedVersion` is `version`, `notRecords` is empty. It starts nothing: the agent presents the proposal again |
+
+They need the browser session of the owner of the file: there is no Gateway route, and a token of the chatbot gets no answer.
+
+These readings always return the full view, also with a validator. `LATEST` without a valid analysis mandate returns the state alone. `source.onboarding.revision.read` returns the same `workflowState` with `CURRENT_REVIEW_REQUIRED` and `READ_AGAIN`, without `propertyRules`: a CSV practice has none to revise and its details belong to `review-read`.
+
 A HUMAN may mark fields, identity rules, semantic references or acquisition limits on the card and choose **Chiedi modifiche all’agente**. The owner consumes the challenge and returns `CHANGES_REQUESTED`. The structured `reviewFeedback` contains up to 128 distinct targets, 500 characters per comment and 48 KiB in total. A plain rejection carries an empty list. The decision records its actor, challenge, authentication context and frozen hash. Older readers see the closed version as rejected.
 
 For a refused managed-file review, read the latest `source.onboarding.read`. Its `nextAction` identifies the source, asset and profile to reuse with `source.onboarding.create`. Supply the same source name and owner, revised field decisions and a fresh create key. An exact retry returns the original draft. Preparing that draft yields a new HUMAN challenge with a comparison against its parent and the previous feedback.

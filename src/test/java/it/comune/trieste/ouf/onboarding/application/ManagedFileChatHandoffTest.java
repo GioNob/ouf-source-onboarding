@@ -50,6 +50,17 @@ class ManagedFileChatHandoffTest {
         "text/csv", 42, USER, "retention://fixture", TENANT).get("asset_id");
   }
 
+  @Test void directUploadReceiptIsSingleUseAndScopedToTheUploader() {
+    var key=UUID.randomUUID();
+    var upload=owner.reserveUpload(key,TENANT,USER);
+    assertThatThrownBy(()->owner.reserveUpload(key,TENANT,USER)).isInstanceOf(DomainFailure.class);
+    var asset=asset();
+    owner.complete(upload,asset,TENANT,USER);
+    assertThat(owner.uploadResult(key,TENANT,USER)).containsEntry("status","STAGED").containsEntry("assetId",asset);
+    assertThat(owner.uploadResult(key,TENANT,"someone-else")).doesNotContainKey("assetId");
+    assertThat(owner.uploadResult(key,"another-tenant",USER)).doesNotContainKey("assetId");
+  }
+
   @Test void d089_01_concurrentIssueReturnsOriginalReceiptAndBindsCommandToPrincipal() throws Exception {
     UUID key = UUID.randomUUID();
     var start = new CyclicBarrier(2);

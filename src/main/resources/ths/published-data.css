@@ -1,0 +1,46 @@
+body { margin: 0; color: #17324d; background: #f3f6fa; font: 1.1rem/1.5 system-ui, sans-serif; }
+main { margin: auto; max-width: 90rem; padding: clamp(1rem, 4vw, 3rem); }
+h1 { font-size: clamp(1.5rem, 4vw, 2.4rem); overflow-wrap: anywhere; }
+#grid { overflow: auto; max-height: 65vh; border: 1px solid #8195a8; background: white; }
+table { border-spacing: 0; width: 100%; }
+caption, th, td { padding: .65rem 1rem; text-align: left; }
+th { position: sticky; top: 0; color: white; background: #18476e; }
+th, td { min-width: 8rem; max-width: 30rem; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+td h3 { margin: .25rem 0; font-size: 1em; }
+td ol { padding-inline-start: 1.6rem; margin-block: .25rem; }
+td dl { margin: 0 0 .65rem; }
+/* A single linked element needs no number. */
+td h3:has(+ ol > li:only-child):not(:has(+ ol + button)) + ol { list-style: none; padding: 0; }
+td dt { font-weight: 600; }
+td dd { margin: 0 0 .25rem; }
+td small { display: block; font-size: .8em; color: #44586b; }
+tbody tr:nth-child(even) { background: #eaf2fa; }
+button { margin-top: 1rem; padding: .75rem 1.25rem; font: inherit; background: #0056a6; color: white; border: 0; border-radius: .25rem; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid #923900; outline-offset: 3px; }
+#visibility { background: white; border-inline-start: .35rem solid #0056a6; padding: 1rem clamp(1rem,3vw,2rem); overflow-wrap: anywhere; }
+#visibility h2 { margin-top: 0; }
+#visibility section, #visibility details { margin-block: 1rem; padding: 1rem; background: #eaf2fa; }
+#visibility summary { font-weight: 650; cursor: pointer; }
+#visibility fieldset { min-width: 0; border: 1px solid #8195a8; padding: 1rem; }
+#visibility legend { font-weight: 650; }
+#visibility label { display: block; padding-block: .6rem; border-bottom: 1px solid #d5e0eb; }
+#visibility input { width: 1.25rem; height: 1.25rem; vertical-align: middle; margin-right: .75rem; }
+#visibility small { display: block; padding-left: 2rem; }
+#visibility button { margin-right: .75rem; }
+#visibility button + button { color: #004880; background: white; box-shadow: inset 0 0 0 1px currentColor; }
+#visibility-status { font-weight: 600; }
+#withdrawal { margin-top: 1.5rem; background: white; border-inline-start: .35rem solid #a3231f; padding: 1rem clamp(1rem,3vw,2rem); overflow-wrap: anywhere; }
+#withdrawal h2 { margin-top: 0; }
+#withdrawal section { margin-top: 1rem; padding: 1rem; background: #fbeeed; }
+#withdrawal dl { display: grid; grid-template-columns: minmax(8rem,auto) 1fr; gap: .4rem 1.25rem; margin: 0 0 1rem; }
+#withdrawal dt { font-weight: 650; }
+#withdrawal dd { margin: 0; }
+#withdrawal li { margin-block: .35rem; }
+#withdrawal label { display: block; margin-top: 1rem; font-weight: 650; }
+#withdrawal textarea { box-sizing: border-box; width: 100%; min-height: 6rem; padding: .6rem; font: inherit; color: inherit; border: 1px solid #5b7083; }
+#withdrawal textarea[aria-invalid=true] { border: 2px solid #a3231f; }
+#withdrawal button { margin-right: .75rem; background: #a3231f; }
+#withdrawal button.quiet { color: #004880; background: white; box-shadow: inset 0 0 0 1px currentColor; }
+#withdrawal-status { font-weight: 600; }
+@media (max-width: 36rem) { #withdrawal dl { grid-template-columns: 1fr; gap: 0; } #withdrawal dd { margin-bottom: .6rem; } }

@@ -1,0 +1,28 @@
+{
+  "contract": "ouf.codelist-doubts.v1",
+  "listId": "00000000-0000-4000-8000-000000000001",
+  "page": 1,
+  "values": 2,
+  "arrivedLater": 3,
+  "items": [
+    {
+      "doubtId": "00000000-0000-4000-8000-000000000011",
+      "state": "OPEN",
+      "source": "Fonte di esempio",
+      "column": "categoria",
+      "value": "voce <A>",
+      "context": [{"column": "gruppo", "value": "uno"}, {"column": "livello", "value": null}],
+      "rows": 1240,
+      "reason": "HOMONYM",
+      "options": [
+        {"iri": "https://example.invalid/voce/1", "label": "Voce A", "detail": "Ramo uno"},
+        {"iri": "https://example.invalid/voce/2", "label": "Voce A", "detail": "Ramo due"}
+      ],
+      "complete": true
+    },
+    {
+      "doubtId": "00000000-0000-4000-8000-000000000012",
+      "state": "WITHDRAWN"
+    }
+  ]
+}

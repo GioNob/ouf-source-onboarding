@@ -17,6 +17,7 @@ public class SchemaSurveillanceApi {
   private final SchemaSurveillanceService service;private final TrustedActorResolver actors;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiSchemaNotices sourceApi;
   @org.springframework.beans.factory.annotation.Autowired private ObjectMapper json;
+  @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.domain.CanonicalHash hashes;
   public SchemaSurveillanceApi(SchemaSurveillanceService service,TrustedActorResolver actors){this.service=service;this.actors=actors;}
   public record ReportRequest(String observedSchemaRef,String previousFingerprint,String observedFingerprint,String classification,Map<String,Object> detail){}
   @PostMapping ResponseEntity<Map<String,Object>> report(@PathVariable String sourceId,@RequestBody byte[] raw,HttpServletRequest request) {
@@ -28,23 +29,35 @@ public class SchemaSurveillanceApi {
       throw malformed();
     }
     if (payload==null || !payload.isObject()) throw malformed();
+    var keys=Collections.list(request.getHeaders("Idempotency-Key"));
+    if(keys.size()>1 || !keys.isEmpty() && keys.getFirst().isBlank()) throw malformed();
     if (payload.has("incidentKey") || payload.has("state")) {
       var producer=ingestion(request,sourceId);
       if (raw.length>65536 || !payload.path("observedAt").isTextual()
           || payload.has("observationPolls") && (!payload.path("observationPolls").isIntegralNumber()
           || !payload.path("observationPolls").canConvertToLong())) throw malformed();
       SourceApiSchemaNotices.Signal signal=decode(payload,SourceApiSchemaNotices.Signal.class);
-      return ResponseEntity.ok(sourceApi.signal(producer.tenantId(),sourceId,signal));
+      return ResponseEntity.ok(deliver(request,sourceId,keys,raw,()->sourceApi.signal(producer.tenantId(),sourceId,signal)));
     }
     var body=decode(payload,ReportRequest.class);
     if (body==null || blank(body.observedSchemaRef()) || blank(body.observedFingerprint()) || blank(body.classification()))
       throw malformed();
     if (body.detail()!=null && body.detail().containsKey("incidentKey")) {
       var producer=ingestion(request,sourceId);
-      return ResponseEntity.status(HttpStatus.CREATED).body(sourceApi.report(producer.tenantId(),sourceId,body.observedSchemaRef(),body.observedFingerprint(),body.detail()));
+      return ResponseEntity.status(HttpStatus.CREATED).body(deliver(request,sourceId,keys,raw,
+          ()->sourceApi.report(producer.tenantId(),sourceId,body.observedSchemaRef(),body.observedFingerprint(),body.detail())));
     }
     actors.actor(request);
-    return ResponseEntity.status(HttpStatus.CREATED).body(service.report(sourceId,body.observedSchemaRef(),body.previousFingerprint(),body.observedFingerprint(),body.classification(),body.detail()));
+    return ResponseEntity.status(HttpStatus.CREATED).body(deliver(request,sourceId,keys,raw,
+        ()->service.report(sourceId,body.observedSchemaRef(),body.previousFingerprint(),body.observedFingerprint(),body.classification(),body.detail())));
+  }
+  private Map<String,Object> deliver(HttpServletRequest request,String source,List<String> keys,byte[] raw,
+                                      java.util.function.Supplier<Map<String,Object>> effect) {
+    if(keys.isEmpty()) return effect.get();
+    var p=it.comune.trieste.ouf.authorization.ServletAuthorization.principal(request).context();
+    var owner=p.actorType()==PrincipalContext.ActorType.SERVICE?p.servicePrincipalId():p.subjectId();
+    String delivery=hashes.of(List.of(p.tenantId(),p.actorType().name(),owner,source,keys.getFirst()));
+    return service.deliver(delivery,hashes.ofBytes(raw),effect);
   }
   private <T> T decode(JsonNode payload,Class<T> type) {
     try {

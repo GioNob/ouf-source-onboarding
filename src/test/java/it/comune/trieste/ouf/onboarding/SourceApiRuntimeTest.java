@@ -85,15 +85,19 @@ class SourceApiRuntimeTest {
   @Autowired ManagedOnboardingReviewService reviews;
   @Autowired OnboardingService onboarding;
   @MockitoBean AuthorizationPolicyRegistry grants;
+  // Its background refresh would call the registry while a test is stubbing it.
+  @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
   @Autowired SourceRevisionService revisions;
   @Autowired SourceApiRecovery recovery;
   @Autowired SourceApiService service;
   @Autowired SourceApiConversation conversation;
   @Autowired SourceApiCadence cadence;
   @Autowired SourceApiSchemaNotices notices;
+  @Autowired SchemaSurveillanceService surveillance;
   @MockitoBean UdpIdentityActivationVerifier identityVerifier;
   @Autowired FakeGateway gateway;
   @Autowired JdbcClient db;
+  @Autowired org.springframework.context.ApplicationContext context;
   final ObjectMapper json = new ObjectMapper();
   static final String TENANT = "tenant-a", ALICE = "human:alice", BOB = "human:bob", BINDING = "gateway://sources/lab-mock";
   // fieldsSha256 of FIELDS below, computed by the owner rule (CanonicalHash of fields ordered by name).
@@ -170,13 +174,20 @@ class SourceApiRuntimeTest {
     assertThat(saved).containsEntry("state","BINDING_AVAILABLE");
     assertThat(json.writeValueAsString(saved)).doesNotContain(synthetic,"credentialRef");
     var workingSource=gateway.answer;
-    gateway.answer=ignored->new SourceApiFetchPort.Failure("SOURCE_CREDENTIAL_REJECTED",null);
+    // The answer of the source arrives inside a 502: the read waits, and the person can already correct the credential.
+    gateway.answer=ignored->new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ZERO,"SOURCE_CREDENTIAL_REJECTED",null,null);
     var rejected=conversation.catalogue(p,practice,BINDING,1,null,"rejected");
     assertThat(rejected).containsEntry("state","CREDENTIAL_REJECTED");
     String newLink=(String)rejected.get("reviewUrl");
     var replacement=UUID.fromString(newLink.substring(newLink.lastIndexOf('/')+1));
     assertThat(replacement).isNotEqualTo(credentialChallenge);
     gateway.answer=workingSource;
+    // Neither the wait nor an old refusal concerns the new credential.
+    assertThat(db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,generation=2,last_code='SOURCE_RESPONSE_INVALID' "
+        +"where binding_ref=:b").param("b",BINDING).update()).isOne();
+    db.sql("insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key) "
+        +"select incident_id,tenant_id,binding_ref,resource_key from ouf_onboarding.api_fetch_recovery where binding_ref=:b")
+        .param("b",BINDING).update();
     conversation.storeCredential(p,replacement,UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8));
     var page=conversation.catalogue(p,practice,BINDING,1,null,"discover");
     assertThat(page).containsEntry("state","COLLECTION_SELECTION_REQUIRED").containsEntry("hasMore",true);
@@ -267,10 +278,12 @@ class SourceApiRuntimeTest {
       var receipt=db.sql("select receipt_id from ouf_onboarding.api_conversation_cadence where publication_id=:p")
           .param("p",publication).query(UUID.class).single();
       var run=UUID.randomUUID();
-      cadence.observeRun(TENANT,source,new SourceApiCadence.RunReceipt(publication,ref,receipt,run,null,false,false));
+      var started=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,null,false,false);
+      var startAck=cadence.observeRun(TENANT,source,started);
       assertThat(conversation.open(p,practice,null)).containsEntry("state","TIME_ZERO_RUNNING").containsEntry("runId",run.toString());
       var proof=new SourceApiCadence.RunReceipt(publication,ref,receipt,run,"api-position:fixture/1",true,true);
       assertThat(cadence.observeRun(TENANT,source,proof)).isEqualTo(cadence.observeRun(TENANT,source,proof));
+      assertThat(cadence.observeRun(TENANT,source,started)).isEqualTo(startAck);
       publications.put(collection,Map.of("source",source,"version",version,"ref",ref,"unit",unitProfileRef));
       gateway.quotaMaximum = 4;
     }
@@ -340,6 +353,29 @@ class SourceApiRuntimeTest {
     notice.put("confirmedCheckpointRef","api-position:fixture/2");
     assertThat(notices.report(TENANT,source,observedRef,fields,notice)).containsEntry("state","RESOLVED");
     assertThat(notices.visible(p,20)).isEmpty();
+  }
+
+  @Test void deliveryCommitsWithIssueAndReplaysOriginalResponseAfterResolution() throws Exception {
+    v4Parent();
+    String key=UUID.randomUUID().toString();
+    java.util.function.Supplier<Map<String,Object>> create=()->
+        surveillance.report("s","schema","before","after","BREAKING",Map.of());
+    assertThatThrownBy(()->surveillance.deliver(key,"aborted",()->{
+      create.get();
+      throw new IllegalStateException("before commit");
+    })).hasMessage("before commit");
+    Map<String,Object> first;
+    try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var a=pool.submit(()->surveillance.deliver(key,"rebuilt",create));
+      var b=pool.submit(()->surveillance.deliver(key,"rebuilt",create));
+      first=a.get();
+      assertThat(b.get()).isEqualTo(first);
+    }
+    assertThat(surveillance.issues("s")).hasSize(1);
+    surveillance.resolve("s",UUID.fromString(first.get("issue_id").toString()));
+    assertThat(surveillance.deliver(key,"rebuilt",create)).isEqualTo(first);
+    expect(()->surveillance.deliver(key,"changed",create),"ONB_SCHEMA_DELIVERY_CONFLICT");
+    assertThat(surveillance.issues("s")).hasSize(1);
   }
 
   @Test void v4OpenReplayAndOutOfOrderUpdatesKeepOneReceiptAndIndependentMaxima() throws Exception {
@@ -662,6 +698,9 @@ class SourceApiRuntimeTest {
   }
 
   @Test void prepareReadyRegistersThePairAndTheSourceAtomically() throws Exception {
+    assertThat(context.getBeansOfType(RowModelService.class)).isEmpty();
+    assertThat(context.getBeansOfType(it.comune.trieste.ouf.onboarding.api.RowModelApi.class)).isEmpty();
+    assertThat(context.getBeansOfType(it.comune.trieste.ouf.onboarding.api.RowModelThs.class)).isEmpty();
     var key = UUID.randomUUID();
     var result = service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, key), "c1");
     assertThat(result).containsEntry("schema", "ouf.source-api-registration.v1").containsEntry("sourceId", "api-lab-mock-edicole")
@@ -718,6 +757,13 @@ class SourceApiRuntimeTest {
     var a = map(first.get("unitProfileRef")); var b = map(second.get("unitProfileRef"));
     assertThat(b.get("profileId")).isNotEqualTo(a.get("profileId"));
     assertThat(b).containsEntry("profileVersion", 2);
+    var registered=db.sql("""
+        select field from ouf_onboarding.source_column_version
+        where tenant_id=:t and kind='API' and version_ref in (:a,:b)
+        group by field having count(*)=2 and count(distinct source_column_ref)=1
+        """).param("t",TENANT).param("a",UUID.fromString((String)a.get("profileId")))
+        .param("b",UUID.fromString((String)b.get("profileId"))).query(String.class).list();
+    assertThat(registered).isNotEmpty();
     // pageSize enters readParameters.api, hence the structural hash.
     assertThat(b.get("schemaHash")).isNotEqualTo(a.get("schemaHash"));
     assertThat(map(second.get("extraction"))).containsEntry("pageSize", 250);
@@ -730,6 +776,10 @@ class SourceApiRuntimeTest {
   @Test void rejectedPrepareKeepsTheSnapshotButDoesNotReserveThePair() throws Exception {
     var rejected = service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", "{\"pageSize\":5000}", UUID.randomUUID()), "c1");
     assertThat(rejected).containsEntry("workflowState", "REJECTED").containsEntry("reasonCode", SourceApiService.REJECTED_EXTRACTION);
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.source_column_version c
+        join ouf_onboarding.api_unit_snapshot p on p.profile_id=c.version_ref where p.status='REJECTED'
+        """).query(Integer.class).single()).isZero();
     var readiness = map(rejected.get("readiness"));
     assertThat(readiness).containsEntry("status", "REJECTED").containsEntry("rejectionScope", "EXTRACTION");
     assertThat(map(map(readiness.get("correctedArguments")).get("extraction"))).containsEntry("pageSize", 1000);
@@ -796,9 +846,14 @@ class SourceApiRuntimeTest {
       assertThat(map(next.get("arguments"))).containsEntry("commandKey",key.toString()).containsEntry("sourceId","api-lab-mock-edicole");
     });
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()").update();
-    gateway.answer = call -> new SourceApiFetchPort.Failure("SOURCE_CREDENTIAL_REJECTED", null);
+    gateway.answer = call -> new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE", Duration.ZERO, "SOURCE_CREDENTIAL_REJECTED", null, null);
     assertThatThrownBy(() -> service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, UUID.randomUUID()), "c4"))
-        .isInstanceOfSatisfying(DomainFailure.class, f -> assertThat(f.code()).isEqualTo("ONB_API_SOURCE_CREDENTIAL_REJECTED"));
+        .isInstanceOfSatisfying(DomainFailure.class, f -> {
+          assertThat(f.code()).isEqualTo("ONB_API_SOURCE_UNAVAILABLE");
+          assertThat(f.properties()).containsEntry("retryable", true).containsEntry("reason", "SOURCE_CREDENTIAL_REJECTED")
+              .containsKey("retryAfter");
+        });
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()").update();
     gateway.answer = call -> "{\"collections\":[{\"collection\":\"Not Valid\"}]}";
     assertThatThrownBy(() -> service.prepare(TENANT, ALICE, args("edicole", "api-lab-mock-edicole", null, UUID.randomUUID()), "c5"))
         .isInstanceOfSatisfying(DomainFailure.class, f -> assertThat(f.code()).isEqualTo("ONB_API_SCHEMA_UNREADABLE"));
@@ -1026,6 +1081,86 @@ class SourceApiRuntimeTest {
     expect(()->reviews.readLatest(principal(BOB,ManagedOnboardingReviewService.READ),"s"),"ONB_REVIEW_AUTHORIZATION_DENIED");
   }
 
+  private <T> T read(String resource,java.util.function.Supplier<T> call) {
+    return org.springframework.test.util.ReflectionTestUtils.invokeMethod(recovery,"fetch",TENANT,BINDING,resource,call);
+  }
+
+  private static SourceApiFetchPort.Failure refusedCredential() {
+    return new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ZERO,"SOURCE_CREDENTIAL_REJECTED",null,null);
+  }
+
+  /** The person has already opened the form. What is returned saves a credential. */
+  private Runnable credentialForm() {
+    setGrants(true);
+    var p=principal(ALICE,SourceApiConversation.REGISTRATION,SourceApiConversation.READ);
+    var link=(String)conversation.register(p,"https://vertical.example",UUID.randomUUID()).get("reviewUrl");
+    var challenge=UUID.fromString(link.substring(link.lastIndexOf('/')+1));
+    return ()->assertThat(conversation.storeCredential(p,challenge,UUID.randomUUID().toString().getBytes(StandardCharsets.UTF_8)))
+        .containsEntry("state","BINDING_AVAILABLE");
+  }
+
+  @Test void aReadSentWithTheReplacedCredentialWritesNothingAfterTheNewOne() throws Exception {
+    // The second time the refusal of the old credential would also use up the budget.
+    for (int attempts:List.of(0,126)) {
+      db.sql("truncate ouf_onboarding.api_fetch_incident,ouf_onboarding.api_fetch_recovery,ouf_onboarding.api_conversation cascade").update();
+      var save=credentialForm();
+      if (attempts>0) {
+        db.sql("""
+            insert into ouf_onboarding.api_fetch_recovery(tenant_id,binding_ref,resource_key,deadline,retry_at,attempts,maximum_attempts)
+            values(:t,:b,'COLLECTIONS/',clock_timestamp()+interval '24 hours',clock_timestamp(),:a,127)
+            """).param("t",TENANT).param("b",BINDING).param("a",attempts).update();
+      }
+      var entered=new java.util.concurrent.CountDownLatch(1);
+      var release=new java.util.concurrent.CountDownLatch(1);
+      gateway.answer=request->{
+        entered.countDown();
+        try { assertThat(release.await(15,java.util.concurrent.TimeUnit.SECONDS)).isTrue(); }
+        catch (InterruptedException e) { throw new AssertionError(e); }
+        return refusedCredential();
+      };
+      try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+        var late=pool.submit(()->service.collections(TENANT,ALICE,BINDING,1,null,"late"));
+        try {
+          assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+          save.run();
+          release.countDown();
+          assertThatThrownBy(()->late.get(10,java.util.concurrent.TimeUnit.SECONDS)).cause()
+              .isInstanceOfSatisfying(DomainFailure.class,f->{
+                assertThat(f.status().value()).isEqualTo(503);
+                // It says nothing about the credential that is in force now.
+                assertThat(f.properties()).containsEntry("retryable",true).doesNotContainKey("reason");
+              });
+        } finally { release.countDown(); }
+      }
+      assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery where binding_ref=:b and last_code is not null")
+          .param("b",BINDING).query(Integer.class).single()).isZero();
+      assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident").query(Integer.class).single()).isZero();
+      gateway.answer=source(List.of("edicole"),"v1","v1");
+      assertThat(service.collections(TENANT,ALICE,BINDING,1,null,"new")).containsKey("collections");
+    }
+  }
+
+  @Test void aNewCredentialEndsOnlyTheWaitsOfTheOldOne() {
+    var save=credentialForm();
+    java.util.function.BiConsumer<String,SourceApiFetchPort.Failure> fails=(resource,failure)->
+        assertThatThrownBy(()->read(resource,()->{ throw failure; })).isInstanceOf(RuntimeException.class);
+    fails.accept("SCHEMA/busy",new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofHours(1)));
+    fails.accept("SCHEMA/limited",new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(1)));
+    fails.accept("SCHEMA/refused",refusedCredential());
+    fails.accept("SCHEMA/then-busy",refusedCredential());
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where resource_key='SCHEMA/then-busy'").update();
+    fails.accept("SCHEMA/then-busy",new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofHours(1)));
+    save.run();
+    assertThat(db.sql("""
+        select resource_key from ouf_onboarding.api_fetch_recovery
+        where binding_ref=:b and retry_at>clock_timestamp()+interval '50 minutes' order by 1
+        """).param("b",BINDING).query(String.class).list()).containsExactly("SCHEMA/busy","SCHEMA/limited","SCHEMA/then-busy");
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    assertThat(this.<Integer>read("SCHEMA/refused",calls::incrementAndGet)).isEqualTo(1);
+    assertThatThrownBy(()->read("SCHEMA/busy",calls::incrementAndGet)).isInstanceOf(DomainFailure.class);
+    assertThat(calls).hasValue(1);
+  }
+
   @Test void durableBudgetHonoursRetryAfterAndDoesNotResetOnANewKey() throws Exception {
     gateway.answer=call->new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofMinutes(30));
     expect(()->service.collections(TENANT,ALICE,BINDING,50,null,"down"),"ONB_API_SOURCE_UNAVAILABLE");
@@ -1173,6 +1308,39 @@ class SourceApiRuntimeTest {
     expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"near-deadline"),"ONB_API_FETCH_PAUSED");
     assertThat(gateway.calls).isEmpty();
     assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session").query(Integer.class).single()).isZero();
+  }
+
+  @Test void catalogReadResumesByItselfAfterMoreThanADay() {
+    String binding="row-model:test-owner";
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    var healthy=new java.util.concurrent.atomic.AtomicBoolean();
+    java.util.function.Supplier<String> call=()->{
+      calls.incrementAndGet();
+      if(healthy.get()) return "catalog";
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(5));
+    };
+    java.util.function.Supplier<String> read=()->org.springframework.test.util.ReflectionTestUtils
+        .invokeMethod(recovery,"fetch",TENANT,binding,"catalog",call);
+    expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
+    for(int day=1;day<=2;day++) {
+      db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '25 hours',retry_at=clock_timestamp()-interval '24 hours' where binding_ref=:b")
+          .param("b",binding).update();
+      expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
+      assertThat(calls).hasValue(day+1);
+      // One probe only, then a long wait.
+      expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
+      assertThat(calls).hasValue(day+1);
+      assertThat(db.sql("select retry_at>clock_timestamp()+interval '14 minutes' from ouf_onboarding.api_fetch_recovery where binding_ref=:b")
+          .param("b",binding).query(Boolean.class).single()).isTrue();
+    }
+    // Paused by the previous version, with the service healthy again.
+    healthy.set(true);
+    db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,attempts=128,retry_at=clock_timestamp() where binding_ref=:b")
+        .param("b",binding).update();
+    assertThat(read.get()).isEqualTo("catalog");
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where binding_ref=:b and resolved_at is null")
+        .param("b",binding).query(Integer.class).single()).isZero();
+    assertThat(read.get()).isEqualTo("catalog");
   }
 
   @Test void renewalHonoursOriginalRetryAfter() {

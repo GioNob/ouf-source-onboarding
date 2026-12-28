@@ -1,7 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
 import static org.assertj.core.api.Assertions.*;
-import it.comune.trieste.ouf.onboarding.application.ManagedFileProfiler;
+import it.comune.trieste.ouf.onboarding.application.*;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -31,7 +31,8 @@ class ManagedWideProfileTest {
   }
   @Test void rowAndByteBoundsAreNotAccidentallyExpanded() {
     var p=new ManagedFileProfiler();
-    assertThatThrownBy(()->p.profile(csv(1,10001,"x"),"text/csv")).hasMessage("row limit exceeded");
+    assertThatThrownBy(()->p.profile(csv(1,10001,"x"),"text/csv"))
+        .hasMessageStartingWith("Il file CSV ha 10.001 righe, ma questa installazione ne accetta al massimo 10.000").satisfies(e->assertThat(CsvLimits.refused(e.getMessage())).isTrue());
     assertThatThrownBy(()->p.profile(new byte[10*1024*1024+1],"text/csv")).hasMessage("file size outside profiling limits");
   }
   @Test void sparseWorstShapeFitsExistingAttemptTimeInThisRunner() {

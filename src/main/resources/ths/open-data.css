@@ -1,0 +1,19 @@
+#open-data { background: white; border-inline-start: .35rem solid #007560; padding: 1.25rem clamp(1rem,3vw,2rem); margin-block: 1rem; overflow-wrap: anywhere; }
+#open-data h2, #open-data h3 { margin-top: 0; }
+#open-data section, #open-data details, #open-data fieldset { min-width: 0; margin: 1rem 0; padding: 1rem; border: 1px solid #8195a8; }
+#open-data legend, #open-data summary, #internet-status { font-weight: 650; }
+#open-data summary { cursor: pointer; }
+#open-data label, #open-data small { display: block; padding-block: .4rem; }
+#open-data :is(input,textarea,select) { font: inherit; max-width: 100%; padding: .35rem; box-sizing: border-box; }
+#open-data input:is([type=checkbox],[type=radio]) { min-width: 1.25rem; height: 1.25rem; margin-right: .55rem; vertical-align: middle; }
+#open-data :is(input[type=text],textarea,select) { display: block; width: min(100%, 42rem); }
+#open-data button { margin-right: .6rem; }
+#open-data .primary { background: #007560; font-weight: bold; }
+#open-data .secondary { color: #004880; background: white; border: 1px solid currentColor; }
+#open-data small[hidden] { display: none; }
+#open-data .danger { background: #932516; }
+#open-data .notice { padding: .8rem 1rem; background: #fff3cd; border-left: .25rem solid #a34a00; max-width: 72ch; }
+#open-data .preview { overflow: auto; max-height: 55vh; margin-block: 1rem; }
+#open-data .column { padding: .65rem 0; border-top: 1px solid #cad7e4; }
+#open-data .column small { padding-left: 1.8rem; }
+#open-data [hidden] { display: none; }

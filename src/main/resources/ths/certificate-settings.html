@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tempi dei certificati</title>
+  <link rel="stylesheet" href="settings.css">
+  <script defer src="settings.js"></script>
+</head>
+<body>
+<main>
+  <h1>Tempi dei certificati</h1>
+  <p id="status" role="status">Lettura in corso…</p>
+  <div id="content" hidden>
+    <section>
+      <h2>Scadenze</h2>
+      <p id="checked"></p>
+      <table id="report"><thead><tr><th>Certificato</th><th>Stato</th><th>Scadenza</th></tr></thead><tbody id="items"></tbody></table>
+    </section>
+    <section id="edit">
+      <h2>Valori generali</h2>
+      <p id="zone"></p>
+      <p>Lascia vuoto per usare il valore indicato nel campo. Per gli elenchi separa i numeri con virgole, in ordine crescente, senza ripetizioni.</p>
+      <div id="general"></div>
+      <h2>Eccezioni per certificato</h2>
+      <p>Apri un certificato e compila solo i campi che cambiano. Il deposito e la sua autorità condividono orari, frequenza e tentativi. I due certificati R3 condividono anche durata e anticipo.</p>
+      <div id="specific"></div>
+      <button id="review">Mostra che cosa cambia</button>
+      <button id="reset" class="secondary">Ripristina i predefiniti</button>
+    </section>
+    <section id="confirm" hidden>
+      <h2 tabindex="-1" id="heading">Che cosa cambia</h2>
+      <ul id="summary"></ul>
+      <p>Il gestore leggerà i nuovi tempi al prossimo controllo. Le scadenze dei certificati già emessi restano le stesse.</p>
+      <button id="save">Conferma le modifiche</button>
+      <button id="cancel" class="secondary">Torna alle modifiche</button>
+    </section>
+    <section id="history">
+      <h2>Ultime modifiche</h2>
+      <div id="changes"></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

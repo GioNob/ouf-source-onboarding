@@ -44,14 +44,18 @@ public class ManagedFilePickerPage {
   private final ManagedFileChatHandoff handoffs;
 
   public ManagedFilePickerPage(@Value("${ouf.managed-file-picker.gateway-upload-url}") String url,
+      @Value("${ouf.managed-file-picker.internal-network:false}") boolean internalNetwork,
       OAuth2AuthorizedClientService clients, TrustedActorResolver actors, ObjectMapper json,
       ManagedFileChatHandoff handoffs, ManagedFileContentInspector inspector) {
     this.inspector = inspector;
     this.uploadUrl = URI.create(url);
-    if (!"/api/managed-sources/v1/files".equals(uploadUrl.getPath()) || uploadUrl.getRawQuery() != null
-        || uploadUrl.getRawFragment() != null || uploadUrl.getUserInfo() != null
-        || !("http".equals(uploadUrl.getScheme()) && "ouf-apisix".equals(uploadUrl.getHost()) && uploadUrl.getPort() == 9080))
-      throw new IllegalArgumentException("picker must call the exact governed Gateway upload binding");
+    String host=uploadUrl.getHost();
+    boolean legacy=internalNetwork && "ouf-apisix".equals(host) && uploadUrl.getPort()==9080;
+    if (host==null || uploadUrl.getRawUserInfo()!=null || uploadUrl.getRawQuery()!=null || uploadUrl.getRawFragment()!=null
+        || !"/api/managed-sources/v1/files".equals(uploadUrl.getRawPath())
+        || !("https".equals(uploadUrl.getScheme()) || "http".equals(uploadUrl.getScheme())
+            && (legacy || java.util.Set.of("localhost","127.0.0.1").contains(host))))
+      throw new IllegalArgumentException("PICKER_GATEWAY_UPLOAD_INVALID");
     this.clients = clients;
     this.actors = actors;
     this.json = json;
@@ -79,11 +83,28 @@ public class ManagedFilePickerPage {
 
   @GetMapping("/trusted-human/managed-files/session")
   public ResponseEntity<Map<String,String>> session(HttpServletRequest request) {
-    requireSession(request);
+    var principal = requireSession(request);
     var csrf = (CsrfToken) request.getAttribute(CsrfToken.class.getName());
     if (csrf == null) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "THS_CSRF_REQUIRED");
-    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-        .body(Map.of("csrfToken", csrf.getToken(), "csrfHeader", csrf.getHeaderName()));
+    var body = new java.util.HashMap<String,String>();
+    body.put("csrfToken", csrf.getToken());
+    body.put("csrfHeader", csrf.getHeaderName());
+    String handoff = request.getParameter("handoff");
+    String direct = request.getParameter("receipt");
+    if (handoff != null && direct != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    if (handoff != null || direct != null) {
+      UUID id = receiptId(handoff != null ? handoff : direct);
+      var receipt = handoff != null ? handoffs.result(id, principal.tenantId(), principal.subjectId())
+          : handoffs.uploadResult(id, principal.tenantId(), principal.subjectId());
+      if (direct != null && receipt.get("assetId") instanceof UUID asset) body.put("assetId", asset.toString());
+      body.put("uploadStatus", (String) receipt.get("status"));
+    }
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+  }
+
+  private static UUID receiptId(String value) {
+    try { return UUID.fromString(value); }
+    catch (IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
   }
 
   public record Rejection(String code) {}
@@ -120,6 +141,11 @@ public class ManagedFilePickerPage {
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
     }
+    String direct = request.getHeader("X-Upload-Receipt");
+    if (direct != null) {
+      if (handoff != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+      handoff = handoffs.reserveUpload(receiptId(direct), principal.tenantId(), principal.subjectId());
+    }
     var connection = (HttpURLConnection) uploadUrl.toURL().openConnection();
     try {
       connection.setInstanceFollowRedirects(false);
@@ -131,8 +157,8 @@ public class ManagedFilePickerPage {
       connection.setRequestProperty("Authorization", "Bearer " + client.getAccessToken().getTokenValue());
       connection.setRequestProperty("Content-Type", format.mediaType());
       connection.setRequestProperty("X-Content-SHA256", hash);
-      String fileName=request.getHeader("X-OUF-File-Name");
-      if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty("X-OUF-File-Name",fileName);
+      String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
+      if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
       try (var target = connection.getOutputStream()) {
         target.write(verified);
       }

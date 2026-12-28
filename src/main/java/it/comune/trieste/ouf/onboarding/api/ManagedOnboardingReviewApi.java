@@ -36,7 +36,7 @@ public class ManagedOnboardingReviewApi {
   public ManagedOnboardingReviewApi(PermissionDelegationVerifier receipts,ManagedOnboardingReviewService reviews,ObjectMapper json){
     this.receipts=receipts;
     this.reviews=reviews;
-    this.json=json.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+    this.json=json.copy().enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
         DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
         .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
     for(var shape:List.of(CoercionInputShape.Integer,CoercionInputShape.Float,CoercionInputShape.Boolean))
@@ -107,8 +107,20 @@ public class ManagedOnboardingReviewApi {
             throw new InvalidArguments("Arguments.executionProposal.limits."+key);
         }
       }
+      if(args.has("rowModelBinding")){
+        var binding=args.path("rowModelBinding");
+        if(body.length>65536 || !binding.isObject() || binding.size()!=3
+            || !binding.path("analysisId").isTextual() || !binding.path("contract").isTextual()
+            || !binding.path("batchId").isTextual())throw new InvalidArguments("Arguments.rowModelBinding");
+      }
       var command = decode(args,ManagedOnboardingReviewService.Prepare.class);
-      var result = reviews.prepare(caller.principal(),command,correlation);
+      Map<String,Object> result;
+      try { result=reviews.prepare(caller.principal(),command,correlation); }
+      catch (IllegalArgumentException invalid) {
+        if (command.rowModelBinding()!=null || "ROW_BINDING".equals(invalid.getMessage())
+            || "ROW_PROFILE_REQUIRED".equals(invalid.getMessage())) throw new InvalidArguments("Arguments.rowModelBinding");
+        throw invalid;
+      }
       return conversation == null ? result : conversation.projectReview(caller.principal(), command.sourceId(), result);
     });
   }

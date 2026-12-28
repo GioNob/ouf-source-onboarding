@@ -9,14 +9,14 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.web.client.RestClient;
 
 public class GatewayManagedFileObjectStore implements ManagedFileObjectStore {
-  private static final long ABSOLUTE_MAX_BYTES=10L*1024*1024;
   private final RestClient client;private final String readPath;private final Path tokenFile;
 
   public GatewayManagedFileObjectStore(RestClient.Builder builder,@Value("${ouf.onboarding.object-store.gateway-base-url}") String baseUrl,@Value("${ouf.onboarding.object-store.read-path:/internal/object-storage/v1/content}") String readPath,@Value("${ouf.onboarding.object-store.token-file}") Path tokenFile){this.client=builder.baseUrl(baseUrl).build();this.readPath=readPath;this.tokenFile=tokenFile;}
 
   @Override public byte[] read(String stagingRef,long expectedSize){
-    if(stagingRef==null||!stagingRef.startsWith("object://"))throw new IllegalArgumentException("stagingRef must use object://");if(expectedSize<1||expectedSize>ABSOLUTE_MAX_BYTES)throw new IllegalArgumentException("expected object size is outside intake limits");
-    long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(40);
+    if(stagingRef==null||!stagingRef.startsWith("object://"))throw new IllegalArgumentException("stagingRef must use object://");if(expectedSize<1||expectedSize>ManagedFileContentInspector.CEILING)throw new IllegalArgumentException("expected object size is outside intake limits");
+    // One second more for each MiB, within the lease of the profile job.
+    long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(40+Math.min(40,expectedSize>>20));
     try{return client.get().uri(builder->builder.path(readPath).queryParam("ref",stagingRef).build()).headers(headers->headers.setBearerAuth(token())).exchange((request,response)->{
       if(!response.getStatusCode().is2xxSuccessful())throw ManagedFileObjectReadFailure.http(response.getStatusCode().value(),response.getHeaders().getFirst("Retry-After"),java.time.Instant.now());
       return readBounded(response.getStatusCode(),response.getHeaders().getContentLength(),response.getBody(),expectedSize,deadline);

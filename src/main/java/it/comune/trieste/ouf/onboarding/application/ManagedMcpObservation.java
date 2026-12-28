@@ -9,7 +9,7 @@ public final class ManagedMcpObservation {
   public enum State {
     QUEUED, RUNNING, RETRY_WAIT, SUCCEEDED, FAILED, CANCELLED,
     ASSETS, PROFILE_AVAILABLE, PROFILE_COLUMNS, PENDING, STAGED, PROFILED, QUARANTINED, COMMAND_ABSENT, ERROR,
-    DRAFT, IN_REVIEW, APPROVED, ACTIVE, SUPERSEDED, REJECTED, REVOKED, CHANGES_REQUESTED, EXPIRED
+    DRAFT, IN_REVIEW, APPROVED, ACTIVE, CURRENT, SUPERSEDED, REJECTED, REVOKED, WITHDRAWN, CHANGES_REQUESTED, EXPIRED
   }
 
   public enum Reason {
@@ -18,9 +18,10 @@ public final class ManagedMcpObservation {
     DRAFT_READY, EXECUTION_PROPOSAL_REQUIRED, HUMAN_DECISION_PENDING, CHALLENGE_EXPIRED, REVIEW_UNAVAILABLE,
     HUMAN_ACTIVATION_REQUIRED, READINESS_IN_PROGRESS, READINESS_BACKOFF,
     DEPENDENCY_RECHECK_REQUIRED, READINESS_BUDGET_EXHAUSTED, READINESS_BLOCKED,
-    PUBLICATION_ACTIVE, PUBLICATION_SUPERSEDED, PUBLICATION_REVOKED,
+    PUBLICATION_ACTIVE, CSV_ALREADY_CURRENT, PUBLICATION_SUPERSEDED, PUBLICATION_REVOKED, PUBLICATION_WITHDRAWN,
     REVIEW_REJECTED, REVIEW_CHANGES_REQUESTED, CANDIDATE_WITHDRAWN,
-    REVISION_COMMAND_ABSENT, CURRENT_REVIEW_REQUIRED, OWNER_ERROR, ONB_PUBLICATION_ENVELOPE_TOO_LARGE
+    REVISION_COMMAND_ABSENT, CURRENT_REVIEW_REQUIRED, OWNER_ERROR, ONB_PUBLICATION_ENVELOPE_TOO_LARGE,
+    CSV_REQUIREMENTS_COMPILED, CSV_REQUIREMENTS_REMAIN
   }
 
   public enum Action {
@@ -36,18 +37,41 @@ public final class ManagedMcpObservation {
     return result;
   }
 
+  // Only a freshly checked service response may carry values. Deserialized
+  // or cached maps lose this evidence and default to the structural view.
+  private static final class EligiblePreview extends LinkedHashMap<String,Object> {
+    EligiblePreview(Map<String,Object> body) { super(body); }
+  }
+
+  static Map<String,Object> project(Map<String,Object> body,boolean allowed) {
+    return allowed ? new EligiblePreview(body) : ManagedPreviewPaging.chat(body);
+  }
+
+  private static Map<String,Object> observed(Map<String,Object> body,boolean enabled) {
+    return !enabled && body instanceof EligiblePreview ? body : ManagedPreviewPaging.chat(body);
+  }
+
   public static Map<String,Object> profile(Map<String,Object> body) {
+    return profile(body,true);
+  }
+
+  public static Map<String,Object> profile(Map<String,Object> body, boolean codelistEnabled) {
+    body=observed(body,codelistEnabled);
     State state = State.valueOf((String) body.get("status"));
     return switch (state) {
       case QUEUED, RUNNING, RETRY_WAIT -> with(body, state, Reason.PROFILE_PENDING, Action.READ_AGAIN);
-      case SUCCEEDED -> preview(body, state, Reason.PROFILE_READY);
+      case SUCCEEDED -> previewActions(body, state, Reason.PROFILE_READY);
       case FAILED -> with(body, state, Reason.PROFILE_FAILED);
       case CANCELLED -> with(body, state, Reason.PROFILE_CANCELLED);
       default -> throw new IllegalStateException("Invalid profile job state");
     };
   }
 
-  public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason) {
+  public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason, boolean codelistEnabled) {
+    return previewActions(observed(body,codelistEnabled),state,reason);
+  }
+
+  private static Map<String,Object> previewActions(Map<String,Object> body, State state, Reason reason) {
     boolean continuation = incompleteColumns(body.get("columns"));
     if (!continuation && body.get("metadata") instanceof Map<?,?> metadata
         && metadata.get("layers") instanceof List<?> layers) {
@@ -109,6 +133,7 @@ public final class ManagedMcpObservation {
       case IN_REVIEW -> review(body, state);
       case APPROVED -> activation(body, state);
       case ACTIVE -> with(body, state, Reason.PUBLICATION_ACTIVE, revision);
+      case CURRENT -> with(body, state, Reason.CSV_ALREADY_CURRENT, Action.NONE);
       case SUPERSEDED -> with(body, state, Reason.PUBLICATION_SUPERSEDED);
       case REVOKED -> with(body, state, Reason.PUBLICATION_REVOKED);
       case REJECTED -> refusal(body, state, "WITHDRAWN".equals(body.get("candidateDisposition"))
@@ -126,6 +151,8 @@ public final class ManagedMcpObservation {
   }
 
   private static Map<String,Object> review(Map<String,Object> body, State state) {
+    if (Boolean.TRUE.equals(body.get("termVerificationWaiting")))
+      return with(body, state, Reason.DEPENDENCY_RECHECK_REQUIRED, Action.HUMAN_RECHECK, Action.READ_AGAIN);
     if (Boolean.TRUE.equals(body.get("challengeRenewable")))
       return with(body, state, Reason.CHALLENGE_EXPIRED, Action.RENEW_REVIEW);
     if (Boolean.TRUE.equals(body.get("humanReviewPending")))
