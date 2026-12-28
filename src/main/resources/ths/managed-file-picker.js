@@ -268,7 +268,7 @@ async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
   excel.hidden=false;
   if (data.choice) proposal={file,...data.choice};
   sendFile.textContent=proposal?'Conferma e carica':'Mostra anteprima';
-  status.textContent=notes[data.rejection] || '';
+  status.textContent=data.detail || notes[data.rejection] || '';
   ThsSession.turn('preview',status.textContent || 'Controlla foglio, intestazione e nomi delle colonne, poi premi «Conferma e carica».',
     ()=>proposal?sendFile:data.rejection==='INVALID_HEADER'?header:sheet);
 }
@@ -332,7 +332,14 @@ form.addEventListener('submit', async event => {
     if (!response) return;
     if (response.status === 422) {
       const problem = await response.json().catch(() => null);
+      if (workbook && problem?.code?.startsWith('ONB_EXCEL_') && typeof problem.detail === 'string') {
+        receipt(false);
+        changed();
+        status.textContent=problem.detail;
+        return ThsSession.turn('file');
+      }
       if (problem?.limit === 'csv.counts' && typeof problem.detail === 'string') {
+        if (workbook) changed();
         status.textContent = problem.detail + (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
         await reportRejection('SIZE_INVALID');
         receipt(false);

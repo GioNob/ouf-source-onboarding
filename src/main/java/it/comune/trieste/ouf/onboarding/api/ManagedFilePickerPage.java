@@ -4,6 +4,7 @@ import java.io.IOException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables;
+import it.comune.trieste.ouf.onboarding.application.CsvLimits;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import org.springframework.http.CacheControl;
@@ -175,7 +176,8 @@ public class ManagedFilePickerPage {
       PrincipalContext principal,ManagedFileContentInspector.Format format,OAuth2AuthorizedClient client,
       String choice,long declaredSize) throws IOException {
     String names=request.getHeader(ManagedFileStagingApi.NAMES);
-    if (names!=null && (!format.excel() || !names.matches("[!-~]{1,4096}"))) throw ExcelTables.Failure.CHOICE.error();
+    if (!format.excel() && (names!=null || choice!=null)) throw ExcelTables.Failure.WRONG_FORMAT.error();
+    if (names!=null && !names.matches("[!-~]{1,4096}")) throw ExcelTables.Failure.NAMES.error();
     byte[] verified;
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
@@ -208,6 +210,10 @@ public class ManagedFilePickerPage {
         if (direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
         return busy(connection.getHeaderField("Retry-After"));
       }
+      if (format.excel() && code==422) {
+        var refusal=excelRefusal(connection.getErrorStream());
+        if (refusal!=null) return ResponseEntity.status(422).cacheControl(CacheControl.noStore()).body(refusal);
+      }
       if (code != 201)
         throw new ResponseStatusException(HttpStatus.valueOf(code >= 400 && code < 600 ? code : 502), "GATEWAY_UPLOAD_REJECTED");
       try (InputStream body = connection.getInputStream()) {
@@ -225,6 +231,25 @@ public class ManagedFilePickerPage {
       }
     } finally {
       connection.disconnect();
+    }
+  }
+
+  Map<String,String> excelRefusal(InputStream body) throws IOException {
+    if (body==null) return null;
+    try (body) {
+      byte[] bytes=body.readNBytes(4097);
+      if (bytes.length>4096) return null;
+      var problem=json.readTree(bytes);
+      if (problem==null) return null;
+      String code=problem.path("code").asText();
+      String detail=problem.path("detail").asText();
+      if ("ONB_FILE_LIMIT_EXCEEDED".equals(code) && CsvLimits.refused(detail))
+        return Map.of("code",code,"limit","csv.counts","detail",detail);
+      for (var failure:ExcelTables.Failure.values())
+        if (code.equals("ONB_EXCEL_"+failure.name())) return Map.of("code",code,"detail",failure.error().getMessage());
+      return null;
+    } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+      return null;
     }
   }
 

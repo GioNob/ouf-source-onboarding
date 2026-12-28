@@ -55,13 +55,18 @@ final class ExcelSheet {
       sheets.add(new SheetInfo(i,sheet.getSheetName(),hidden,selectable));
     }
     if (index < 0 && request.sheet() == null) return new Result(sheets,-1,null,lines,"NO_VISIBLE_SHEET",null);
-    if (index < 0 || index >= sheets.size() || !sheets.get(index).selectable()) throw Failure.CHOICE.error();
+    if (index < 0 || index >= sheets.size() || !sheets.get(index).selectable()) throw Failure.SHEET.error();
     try {
       return derive(original,sheets,index);
     } catch (it.comune.trieste.ouf.onboarding.domain.DomainFailure failure) {
-      if (!"ONB_EXCEL_LIMIT".equals(failure.code())) throw failure;
+      String rejection=switch (failure.code()) {
+        case "ONB_EXCEL_LIMIT" -> "SHEET_LIMIT";
+        case "ONB_EXCEL_TEXT" -> "TEXT";
+        case "ONB_EXCEL_TOO_MANY_ISSUES" -> "TOO_MANY_ISSUES";
+        default -> throw failure;
+      };
       output.reset();
-      return new Result(sheets,index,request.header()==null ? proposedHeader : request.header(),lines,"SHEET_LIMIT",null);
+      return new Result(sheets,index,request.header()==null ? proposedHeader : request.header(),lines,rejection,null);
     }
   }
 
@@ -71,7 +76,7 @@ final class ExcelSheet {
     if (sheet instanceof XSSFSheet xml && (xml.getCTWorksheet().isSetAutoFilter() ||
         xml.getTables().stream().anyMatch(t -> t.getCTTable().isSetAutoFilter())) ||
         book.getAllNames().stream().anyMatch(n -> n.getSheetIndex()==index && n.getNameName().endsWith("FilterDatabase"))) warnings.add("FILTERS");
-    if (sheet.getNumMergedRegions() > 4096) throw Failure.LIMIT.error();
+    if (sheet.getNumMergedRegions() > 4096) return new Result(sheets,index,null,lines,"MERGES",null);
     var ranges = sheet.getMergedRegions();
     var candidates = new ArrayList<Row>();
     int cells = 0, last = -1;
@@ -87,7 +92,7 @@ final class ExcelSheet {
     proposedHeader = proposal.row();
     Integer selected = request.header()==null ? proposedHeader : request.header();
     int number = selected==null ? 1 : selected;
-    if (number < 1 || number > book.getSpreadsheetVersion().getMaxRows()) throw Failure.CHOICE.error();
+    if (number < 1 || number > book.getSpreadsheetVersion().getMaxRows()) throw Failure.INVALID_HEADER.error();
     Row header = sheet.getRow(number-1);
     int position=0;
     while (position<candidates.size() && candidates.get(position).getRowNum()<number-1) position++;
@@ -103,8 +108,8 @@ final class ExcelSheet {
     int width = header == null ? 0 : width(header);
     if (width < 1) return new Result(sheets,index,number,lines,"INVALID_HEADER",null);
     for (int i=position+1;i<candidates.size();i++) width=Math.max(width,width(candidates.get(i)));
-    if (width > request.columns()) throw Failure.LIMIT.error();
-    for (int column:request.names().keySet()) if (column>width) throw Failure.CHOICE.error();
+    if (width > request.columns()) return new Result(sheets,index,number,lines,"COLUMNS",null);
+    for (int column:request.names().keySet()) if (column>width) throw Failure.COLUMN.error();
     for (int i=0;i<width;i++) if (sheet.isColumnHidden(i)) warnings.add("HIDDEN_COLUMNS");
     var prefixes = new StringBuilder[width];
     Arrays.setAll(prefixes,i -> new StringBuilder());
@@ -123,6 +128,11 @@ final class ExcelSheet {
     }
     var columns = columns(header,prefixes);
     write(sheet,columns,number);
+    String reason=request.csv().rejection(rows.size(),width);
+    if (reason!=null || output.size()>request.bounds().bytes()) {
+      output.reset();
+      return new Result(sheets,index,number,lines,reason!=null ? "SHEET_LIMIT" : "CSV_BYTES",null,reason);
+    }
     if (rows.isEmpty()) return new Result(sheets,index,number,lines,"NO_DATA",null);
     var origin = new Origin(ExcelTables.VERSION,ExcelTables.digest(original),request.format(),index,sheet.getSheetName(),
         number,epoch ? "1904" : "1900",request.zone(),groups,columns,rows,issues,List.copyOf(warnings),ExcelTables.digest(bytes()));
@@ -215,9 +225,9 @@ final class ExcelSheet {
       String label = normalize(raw);
       String base=prefixes[i]+label;
       if (request.names().containsKey(i+1)) {
-        if (!label.isEmpty()) throw Failure.CHOICE.error();
+        if (!label.isEmpty()) throw Failure.NAMED.error();
         base=normalize(request.names().get(i+1));
-        if (base.isEmpty()) throw Failure.CHOICE.error();
+        if (base.isEmpty()) throw Failure.NAMES.error();
       } else if (label.isEmpty() && !prefixes[i].isEmpty()) {
         base=prefixes[i].substring(0,prefixes[i].length()-3);
         warnings.add("INHERITED_NAMES");
@@ -271,10 +281,10 @@ final class ExcelSheet {
         if (issues.size() != before) values.add("!EXCEL_ERROR");
         else if (!any) continue;
         rows.add(row.getRowNum()+1);
-        if (rows.size() > limits.rows() || (long)rows.size()*width > limits.cells()) throw Failure.LIMIT.error();
+        // Keep counting actual records (including quarantine) even when the CSV buffer is full.
+        if (output.size()>limits.bytes()) continue;
         printer.printRecord(values);
         printer.flush();
-        if (output.size() > limits.bytes()) throw Failure.LIMIT.error();
       }
     }
     if (!issues.isEmpty()) warnings.add("QUARANTINE");
@@ -299,7 +309,7 @@ final class ExcelSheet {
       if (data) issue(cell,"CELL_ERROR");
       return "";
     }
-    if ((text += result.length()) > MAX_TEXT) throw Failure.LIMIT.error();
+    if ((text += result.length()) > MAX_TEXT) throw Failure.TEXT.error();
     return result;
   }
 
@@ -345,7 +355,7 @@ final class ExcelSheet {
   }
 
   private void issue(Cell cell, String code) {
-    if (issues.size() >= 10_000) throw Failure.LIMIT.error();
+    if (issues.size() >= 10_000) throw Failure.TOO_MANY_ISSUES.error();
     issues.add(new Issue(cell.getRowIndex()+1,cell.getColumnIndex()+1,code));
   }
 

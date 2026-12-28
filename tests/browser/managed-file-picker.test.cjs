@@ -65,6 +65,7 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     const nodes = Object.fromEntries(['upload','file','status','result','send','excel','sheet','header','lines','columns','warnings']
       .map(id => [id,element()]));
     nodes.file.files=[file];
+    nodes.excel.hidden=true;
     nodes.file.dataset={formats:JSON.stringify({[extension.toLowerCase()]:format})};
     nodes.upload.requestSubmit=()=>nodes.upload.onsubmit({preventDefault(){}});
     const help=[];
@@ -84,7 +85,8 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
          issues:[{row:8,column:1,code:'XLSX_TIME_GAP'}],
          limits:{columns:512,rows:10000,cells:2000000,bytes:10485760},
          warnings:['CACHED_FORMULAS','UNCERTAIN_HEADER'],choice:{sheetIndex,headerRow,fingerprint:'sha256:'+'1'.repeat(64)},
-         ...(sheetIndex===1 && !query.has('header') ? {headerRow:null,choice:null,warnings:[],columns:[],rejection:'INVALID_HEADER'} : {})}:
+         ...(sheetIndex===1 && !query.has('header') ? {headerRow:null,choice:null,warnings:[],columns:[],rejection:'INVALID_HEADER'} :
+           sheetIndex===0 ? {choice:null,rejection:'SHEET_LIMIT',detail:'31.382 righe, massimo 10.000'} : {})}:
         {assetId:'00000000-0000-4000-8000-000000000001'}};
     }};
     const delays=[];
@@ -100,6 +102,8 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     assert.equal(nodes.lines.children[0].children[1].textContent,'<b>nome</b>');
     assert.equal(nodes.lines.children[0].children[2].children[0].textContent,' 001\n02 ');
     assert.equal(nodes.header.value,'2');
+    assert.equal(nodes.status.textContent,'31.382 righe, massimo 10.000');
+    assert.equal(nodes.send.textContent,'Mostra anteprima');
     assert.match(nodes.warnings.children.map(n=>n.textContent).join(' '),/intestazione è incerta/);
     nodes.sheet.value='1';
     await nodes.sheet.onchange();

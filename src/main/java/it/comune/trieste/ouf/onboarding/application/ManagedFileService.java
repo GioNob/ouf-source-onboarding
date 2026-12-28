@@ -171,7 +171,7 @@ public class ManagedFileService {
     var origin=table.origin();
     var csv=table.csv();
     if (!RowCsv.digest(original).equals(origin.originalHash()) || !RowCsv.digest(csv).equals(origin.tableHash()))
-      throw ExcelTables.Failure.CHOICE.error();
+      throw ExcelTables.Failure.INTEGRITY.error();
     String evidence;
     try { evidence=json.writeValueAsString(origin); }
     catch (JsonProcessingException e) { throw new IllegalStateException("ONB_EXCEL_ORIGIN_INVALID"); }

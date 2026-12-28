@@ -39,6 +39,10 @@ class ManagedFilePickerPageTest {
     assertThat(picker.readerBusy(new ByteArrayInputStream("{\"code\":\"ONB_EXCEL_BUSY\"}".getBytes()))).isTrue();
     assertThat(picker.readerBusy(new ByteArrayInputStream("{\"code\":\"RATE_LIMIT\"}".getBytes()))).isFalse();
     assertThat(picker.readerBusy(null)).isFalse();
+    assertThat(picker.excelRefusal(new ByteArrayInputStream(
+        "{\"code\":\"ONB_EXCEL_EMPTY_SHEET\",\"detail\":\"ignored\"}".getBytes())))
+        .containsEntry("detail","Il foglio è vuoto. Scegline un altro.");
+    assertThat(picker.excelRefusal(new ByteArrayInputStream("{\"code\":\"UNKNOWN\"}".getBytes()))).isNull();
   }
   @Test void excelPreviewRequiresHumanAndLeavesNoReceipt() throws Exception {
     var receipts=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);

@@ -92,7 +92,7 @@ public class ManagedFileStagingApi {
         }
         return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
       }
-      if(request.getHeader(CHOICE)!=null || request.getHeader(NAMES)!=null)throw ExcelTables.Failure.CHOICE.error();
+      if(request.getHeader(CHOICE)!=null || request.getHeader(NAMES)!=null)throw ExcelTables.Failure.WRONG_FORMAT.error();
       inspector.verify(format,original);
       String ref;
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}
