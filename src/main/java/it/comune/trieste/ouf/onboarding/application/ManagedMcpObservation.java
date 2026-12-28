@@ -37,56 +37,24 @@ public final class ManagedMcpObservation {
     return result;
   }
 
-  // Only a freshly checked service response may carry values. Deserialized
-  // or cached maps lose this evidence and default to the structural view.
-  private static final class EligiblePreview extends LinkedHashMap<String,Object> {
-    EligiblePreview(Map<String,Object> body) { super(body); }
-  }
-
-  static Map<String,Object> project(Map<String,Object> body,boolean allowed) {
-    return allowed ? new EligiblePreview(body) : ManagedPreviewPaging.chat(body);
-  }
-
-  private static Map<String,Object> observed(Map<String,Object> body,boolean enabled) {
-    return !enabled && body instanceof EligiblePreview ? body : ManagedPreviewPaging.chat(body);
-  }
-
   public static Map<String,Object> profile(Map<String,Object> body) {
-    return profile(body,true);
-  }
-
-  public static Map<String,Object> profile(Map<String,Object> body, boolean codelistEnabled) {
-    body=observed(body,codelistEnabled);
+    body=ManagedPreviewPaging.chat(body);
     State state = State.valueOf((String) body.get("status"));
     return switch (state) {
       case QUEUED, RUNNING, RETRY_WAIT -> with(body, state, Reason.PROFILE_PENDING, Action.READ_AGAIN);
-      case SUCCEEDED -> previewActions(body, state, Reason.PROFILE_READY);
+      case SUCCEEDED -> with(body,state,Reason.PROFILE_READY,Action.READ_AGAIN);
       case FAILED -> with(body, state, Reason.PROFILE_FAILED);
       case CANCELLED -> with(body, state, Reason.PROFILE_CANCELLED);
       default -> throw new IllegalStateException("Invalid profile job state");
     };
   }
 
-  public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason, boolean codelistEnabled) {
-    return previewActions(observed(body,codelistEnabled),state,reason);
-  }
-
-  private static Map<String,Object> previewActions(Map<String,Object> body, State state, Reason reason) {
-    boolean continuation = incompleteColumns(body.get("columns"));
-    if (!continuation && body.get("metadata") instanceof Map<?,?> metadata
-        && metadata.get("layers") instanceof List<?> layers) {
-      continuation = layers.stream().anyMatch(layer -> layer instanceof Map<?,?> map && incompleteColumns(map.get("columns")));
-    }
-    return continuation ? with(body, state, reason, Action.READ_AGAIN, Action.READ_DISTINCT_VALUES)
-        : with(body, state, reason, Action.READ_AGAIN);
-  }
-
-  private static boolean incompleteColumns(Object columns) {
-    return columns instanceof List<?> list && list.stream().anyMatch(column -> column instanceof Map<?,?> map
-        && Boolean.FALSE.equals(map.get("distinctValuesComplete")));
+  public static Map<String,Object> preview(Map<String,Object> body, State state, Reason reason) {
+    return with(ManagedPreviewPaging.chat(body),state,reason,Action.READ_AGAIN);
   }
 
   public static Map<String,Object> handoff(Map<String,Object> body) {
+    body=CodelistChatProjection.receipt(body);
     State state = State.valueOf((String) body.get("status"));
     if (state == State.PENDING && Boolean.TRUE.equals(body.get("legacy"))) return body;
     return switch (state) {

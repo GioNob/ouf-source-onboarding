@@ -15,6 +15,29 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class ManagedFileMcpApiTest {
+  @Test void onlyThsSelectsHeadersAndChatCannotReadGeometryOrValues() throws Exception {
+    var files=mock(ManagedFileService.class);
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var json=new ObjectMapper();
+    var api=new ManagedFileMcpApi(receipts,files,json,mock(ManagedFileChatHandoff.class));
+    var principal=mock(PrincipalContext.class);
+    when(receipts.verifyManagedFile(isNull(),anyString(),anyString(),any()))
+        .thenReturn(new PermissionDelegationVerifier.Delegated(principal,"idem"));
+    var request=new MockHttpServletRequest("POST","/api/internal/v1/onboarding/managed-file-mcp/preview");
+    var id=UUID.randomUUID();
+    for(var view:java.util.List.of("COLUMNS","UNIT","GEOMETRY")) {
+      var args=new java.util.LinkedHashMap<String,Object>(Map.of("view",view,"assetId",id,"profileId",id));
+      if (!"COLUMNS".equals(view)) args.put("unitRef","layer:0");
+      if (!"GEOMETRY".equals(view)) args.put("distinctValuesCursor","old");
+      var raw=json.writeValueAsBytes(Map.of("Arguments",args));
+      assertThatThrownBy(()->api.preview(raw,request)).isInstanceOf(RuntimeException.class);
+    }
+    var raw=json.writeValueAsBytes(Map.of("Arguments",Map.of("assetId",id,
+        "readOptions",Map.of("xlsx",Map.of("headerRows",Map.of("sheet:0",2))))));
+    assertThatThrownBy(()->api.profile(raw,request)).isInstanceOf(IllegalArgumentException.class);
+    verifyNoInteractions(files);
+  }
+
   @Test void noSignedHumanReceiptCannotReachManagedAsset(){
     var files=mock(ManagedFileService.class);
     var receipts=new PermissionDelegationVerifier(new ObjectMapper(),"","https://iam.example","gateway","ouf-mcp-server");
@@ -66,9 +89,9 @@ class ManagedFileMcpApiTest {
       body.put("nextOffset",1);
       return body;
     });
-    var result=new ManagedFileMcpApi(receipts,files,new ObjectMapper(),mock(ManagedFileChatHandoff.class),true).preview(raw,request);
+    var result=new ManagedFileMcpApi(receipts,files,new ObjectMapper(),mock(ManagedFileChatHandoff.class)).preview(raw,request);
     verify(files).requireOwner(asset,"human:alice");
-    assertThat(result).containsEntry("jobId",job).containsEntry("status","SUCCEEDED").containsEntry("columns",java.util.List.of(Map.of("name","code","distinctCount",2)))
+    assertThat(result).containsEntry("jobId",job).containsEntry("status","SUCCEEDED").containsEntry("columns",java.util.List.of(Map.of("dataAccessLabel","RESTRICTED")))
         .containsEntry("resultRef",profile).containsEntry("nextOffset",1).doesNotContainKey("errorCode");
     assertThat(result.get("allowedActions")).isEqualTo(java.util.List.of(
         it.comune.trieste.ouf.onboarding.application.ManagedMcpObservation.Action.READ_AGAIN));

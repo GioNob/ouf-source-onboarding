@@ -38,6 +38,30 @@ final class RowCsvReaderBinding {
     return "";
   }
 
+  // MCP knows evidence IDs only. Resolve omitted details from the already bound owner
+  // document. Supplied details are never repaired. The normal verifier still checks all bindings.
+  static void complete(JsonNode basis,RowCsvReaderProofs proofs) {
+    for (var item:basis.path("evidence")) {
+      if (!(item instanceof com.fasterxml.jackson.databind.node.ObjectNode entry) || entry.has("detail")) continue;
+      String id=entry.path("id").asText();
+      if ("file".equals(id)) entry.set("detail",basis.at("/source/observed/fileHash"));
+      else if (proofs!=null && MARKER.equals(id)) entry.put("detail",hash(proofs.transport()));
+      else if (proofs!=null && id.matches("reader-[0-9]{1,3}")) {
+        var proof=proofs.transport().path("columns").path(Integer.parseInt(id.substring(7)));
+        require(proof.has("columnHash"),MISMATCH);
+        entry.set("detail",proof.get("columnHash"));
+      }
+    }
+  }
+
+  static void references(JsonNode basis) {
+    for (var entry:basis.path("evidence")) {
+      String id=entry.path("id").asText();
+      if ("file".equals(id) || MARKER.equals(id) || id.matches("reader-[0-9]{1,3}"))
+        ((com.fasterxml.jackson.databind.node.ObjectNode)entry).remove("detail");
+    }
+  }
+
   static void verify(JsonNode model,RowCsvReaderProofs proofs) {
     require(proofs.source().equals(model.get("source")),MISMATCH);
     var evidence=RowModel.index(model.path("evidence"),"id");

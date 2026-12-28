@@ -100,9 +100,11 @@ public final class RowCsvAccess {
     var proposal=origin.deepCopy();
     CodelistPractice.reset(proposal,saved);
     proposal.set("source",CodelistChatProjection.source(origin.required("source")));
-    // Undo previousBasis only for the correction that started this access history.
+    // First restore the proposal's own previous revision. A legacy command
+    // may already contain the details, so verify that representation first.
     if (proposal.at("/plan/change") instanceof ObjectNode change && previous!=null && !hash(proposal).equals(sent))
       change.put("previousBasisHash",previous);
+    if (!hash(proposal).equals(sent)) RowCsvReaderBinding.references(proposal);
     require(hash(proposal).equals(sent),"CODELIST_PIN");
     csvAccess(proposal,true);
     // MCP keeps the original catalog. Only the executable basis can be repinned.

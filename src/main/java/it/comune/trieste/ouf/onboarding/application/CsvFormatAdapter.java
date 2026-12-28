@@ -75,7 +75,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       List<ColumnProfile> columns=new ArrayList<>(headers.size());List<String> keys=new ArrayList<>();
       Map<String,List<String>> values=new LinkedHashMap<>();
       for(int c=0;c<headers.size();c++) {
-        columns.add(new ColumnProfile(headers.get(c),types[c]==null?"STRING":types[c],nullable[c],distinct.get(c).size()));
+        columns.add(new ColumnProfile(headers.get(c),types[c]==null?"STRING":types[c],nullable[c],distinct.get(c).size(),dateReader(distinct.get(c))));
         if(!nullable[c]&&rows>out&&distinct.get(c).size()==rows-out)keys.add(headers.get(c));
         retainDistinct(values,headers.get(c),distinct.get(c));
         distinct.set(c,null);
@@ -117,8 +117,16 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     return false;
   }
 
-  // Count only outside quoted fields of the first logical record. An escaped
-  // quote toggles twice, so it leaves the quoted state unchanged.
+  List<String> previewHeader(byte[] bytes) {
+    String text=decode(bytes);
+    try (var parser=CSVParser.parse(text,format(String.valueOf(delimiter(text,true)),'"'))) {
+      var names=parser.getHeaderNames();
+      validateHeaders(names);
+      return List.copyOf(names);
+    } catch (IOException | UncheckedIOException e) { throw new IllegalArgumentException("invalid CSV"); }
+  }
+
+  // Count only outside quoted fields of the first logical record.
   private char delimiter(String text,boolean v2) {
     int comma=0,semicolon=0;
     boolean quoted=false;

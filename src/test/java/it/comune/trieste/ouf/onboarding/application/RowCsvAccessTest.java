@@ -38,6 +38,11 @@ class RowCsvAccessTest {
     var selected=(ObjectNode)expected.at("/plan/leaves/1");
     selected.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
     assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,cmd,opened)).isEqualTo(hash(expected));
+    var references=sent.deepCopy();
+    RowCsvReaderBinding.references(references);
+    var expectedReferences=expected.deepCopy();
+    RowCsvReaderBinding.references(expectedReferences);
+    assertThat(RowCsvAccess.proposalHash(origin,hash(references),previous,cmd,opened)).isEqualTo(hash(expectedReferences));
     var correction=opened.deepCopy().put("revision",4);
     var change=correction.withObject("/plan/change").put("previousRevision",3)
         .put("previousBasisHash",hash(expected)).put("kind","ERROR");

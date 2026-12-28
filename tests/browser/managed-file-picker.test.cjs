@@ -16,17 +16,24 @@ async function submit(name, formats, size = 3, search = "") {
   const elements = {
     upload: {addEventListener: (_, fn) => { onSubmit = fn; }},
     file: {files: [file], dataset: {formats: JSON.stringify(formats)}},
-    status: {}, send: {}, result: {}
+    status: {}, send: {}, result: {}, csvHeader:{replaceChildren(...nodes){this.nodes=nodes;}}
   };
   const session = {turn:key=>{turn=key;},fetch: async (path, options) => {
     calls.push({path, options});
     return {ok: true, json: async () => path.endsWith('/session')
       ? {csrfToken: 'fixture', csrfHeader: 'X-CSRF'}
-      : {assetId: '00000000-0000-4000-8000-000000000001'}};
+      : path.includes('preview')?{columns:['IP','MAC']}: {assetId: '00000000-0000-4000-8000-000000000001'}};
   }};
-  runInNewContext(script, {document: {getElementById: id => elements[id]}, URLSearchParams,
+  runInNewContext(script, {document: {getElementById: id => elements[id],createElement:()=>({})}, URLSearchParams,
     window: {location: {search}}, crypto: webcrypto, ThsSession: session});
   await onSubmit({preventDefault() {}});
+  if (turn==='preview') {
+    assert.equal(calls.length,2);
+    assert.deepEqual(elements.csvHeader.nodes.map(n=>n.textContent),['IP','MAC']);
+    assert.equal(elements.send.textContent,'Conferma e carica');
+    await onSubmit({preventDefault() {}});
+    assert.equal(calls.at(-1).options.headers['X-Confirmed-CSV'],calls.at(-1).options.headers['X-Content-SHA256']);
+  }
   return {calls, file, turn, status: elements.status.textContent};
 }
 
@@ -216,4 +223,18 @@ test('dopo il caricamento dalla chat indica cosa scrivere', async () => {
   assert.equal(status,'File caricato.');
   assert.equal(turn,'uploaded');
   assert.doesNotMatch(status, /automaticamente/);
+});
+
+test('ogni scelta di accesso distingue il chatbot da internet e avverte delle copie',()=>{
+  const text=name=>readFileSync('src/main/resources/ths/'+name+'.js','utf8');
+  const review=text('workflow-review');
+  const render=review.slice(review.indexOf('function columnAudience('),review.indexOf('const accessNames ='));
+  const words=[];
+  runInNewContext(render+'\ncolumnAudience({})',{element:(tag,label)=>{ words.push(label); return {}; }});
+  for (const page of [words.join(' '),text('published-data'),text('open-data')])
+    assert.match(page,/Chi lavora in ouf.*Le persone autorizzate, anche attraverso il chatbot.*Tutti, su internet/i);
+  assert.match(words.join(' '),/ciò che è già uscito non torna indietro/);
+  assert.match(review,/columnAudience\(body\)/);
+  assert.match(review,/columnAudience\(row\)/);
+  assert.match(review,/columnAudience\(element\('td',row.access/);
 });

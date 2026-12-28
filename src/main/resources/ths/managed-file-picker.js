@@ -124,8 +124,10 @@ field('file').addEventListener?.('change',()=>{
   if (uncertain || completed) return;
   changed();
   excel.hidden=true;
+  const list=field('csvHeader');
+  if (list) { list.hidden=true; list.replaceChildren(); }
   header.value='';
-  if (!/\.xlsx?$/i.test(field('file').files?.[0]?.name || '')) sendFile.textContent='Carica file';
+  if (!/\.(xlsx?|csv)$/i.test(field('file').files?.[0]?.name || '')) sendFile.textContent='Carica file';
   ThsSession.turn('file','Premi «'+sendFile.textContent+'».',()=>sendFile);
 });
 if (excel) {
@@ -300,7 +302,8 @@ form.addEventListener('submit', async event => {
   sendFile.disabled=true;
   result.hidden = true;
   const workbook=extension==='xls'||extension==='xlsx';
-  const preview=workbook && (!proposal || proposal.file!==file || String(proposal.sheetIndex)!==sheet.value ||
+  const csv=extension==='csv';
+  const preview=csv?proposal?.file!==file:workbook && (!proposal || proposal.file!==file || String(proposal.sheetIndex)!==sheet.value ||
     String(proposal.headerRow)!==header.value);
   ThsSession.turn?.(preview?'reading':'uploading');
   status.textContent = preview?'Leggo il foglio…':'Caricamento in corso…';
@@ -318,8 +321,25 @@ form.addEventListener('submit', async event => {
     }
     const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
     const hash = 'sha256:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+    if (csv && (preview || hash!==proposal?.hash)) {
+      const url='/trusted-human/managed-files/upload?preview=1'+(handoff?'&handoff='+encodeURIComponent(handoff):'');
+      const response=await ThsSession.fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',
+        headers:{'Content-Type':format.mediaType,[csrfHeader]:csrfToken},body:file});
+      const data=response.ok && await response.json();
+      if (!data.columns?.length) {
+        status.textContent='Non riesco a leggere i nomi delle colonne. Controlla la prima riga del CSV.';
+        return ThsSession.turn('file',status.textContent);
+      }
+      const list=field('csvHeader');
+      list.replaceChildren(...data.columns.map(name=>element('li',name)));
+      list.hidden=false;
+      proposal={file,hash};
+      sendFile.textContent='Conferma e carica';
+      status.textContent='La prima riga contiene solo nomi di colonne? Se contiene dati, correggi il file prima di caricarlo.';
+      return ThsSession.turn('preview',status.textContent,()=>sendFile);
+    }
     if (preview) return await showPreview(file,format,csrfHeader,csrfToken,edits,hash);
-    const choice=workbook?{...edits,'X-Excel-Choice':[proposal.sheetIndex,proposal.headerRow,proposal.fingerprint].join(':')}:{};
+    const choice=csv?{'X-Confirmed-CSV':hash}:workbook?{...edits,'X-Excel-Choice':[proposal.sheetIndex,proposal.headerRow,proposal.fingerprint].join(':')}:{};
     const uploadPath = '/trusted-human/managed-files/upload' + (handoff ? '?handoff=' + encodeURIComponent(handoff) : '');
     // The Gateway removes X-OUF-* from browser requests: the name chosen by the person is not one of its headers.
     if (!handoff) direct=crypto.randomUUID();

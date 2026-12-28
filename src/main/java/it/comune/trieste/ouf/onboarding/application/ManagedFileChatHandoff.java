@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -110,6 +111,11 @@ public class ManagedFileChatHandoff {
     var ids = db.queryForList("select handoff_id from " + TABLE +
         " where command_key=? and tenant_id=? and subject_id=?", UUID.class, commandKey, tenant, subject);
     return ids.isEmpty() ? LEGACY_PENDING : result(ids.getFirst(), tenant, subject);
+  }
+
+  /** Called by the authenticated picker after Gateway has checked the exact upload digest. */
+  public void confirmHeader(UUID asset,String tenant,String subject,String digest,List<String> names) {
+    files.confirmHeader(asset,tenant,subject,digest,names);
   }
 
   public void complete(UUID id, UUID asset, String tenant, String subject) {

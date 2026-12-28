@@ -134,6 +134,12 @@ public class ManagedFilePickerPage {
     var principal = requireSession(request);
     if (handoff != null) handoffs.checkUpload(handoff,principal.tenantId(),principal.subjectId());
     var format = inspector.uploadFormat(request.getContentType());
+    if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
+      try (var source=request.getInputStream()) {
+        byte[] bytes=verifiedBody(source,request.getContentLengthLong(),format,inspector);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("columns",inspector.csvHeader(bytes)));
+      }
+    }
     if (!format.excel()) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
     try (var reader=inspector.excel().reserve();var source = request.getInputStream()) {
       byte[] bytes = verifiedBody(source,request.getContentLengthLong(),format,inspector);
@@ -182,6 +188,12 @@ public class ManagedFilePickerPage {
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
     }
+    java.util.List<String> csvHeader=null;
+    if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
+      if (!hash.equals(request.getHeader("X-Confirmed-CSV")))
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
+      csvHeader=inspector.csvHeader(verified);
+    }
     String direct = request.getHeader("X-Upload-Receipt");
     if (direct != null) {
       if (handoff != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -224,6 +236,8 @@ public class ManagedFilePickerPage {
           throw new IOException("Gateway upload result missing Excel derivation");
         var id = result.path("asset_id").asText();
         if (!id.matches("[0-9a-f-]{36}")) throw new IOException("Gateway upload result missing asset ID");
+        if (format.excel() || csvHeader!=null)
+          handoffs.confirmHeader(UUID.fromString(id),principal.tenantId(),principal.subjectId(),hash,csvHeader);
         if (handoff != null) handoffs.complete(handoff, UUID.fromString(id), principal.tenantId(), principal.subjectId());
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
             .body(Map.of("assetId", id, "status", "STAGED", "mediaType",

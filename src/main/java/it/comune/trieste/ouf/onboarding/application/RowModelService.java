@@ -657,10 +657,10 @@ public class RowModelService {
         out.put("basisHash",model.at("/result/binding/basisHash"));
         out.put("revision",model.required("revision"));
         out.put("readingHash",model.at("/result/binding/planHash"));
-        out.put("codelistSummaries",archive.summaries(scope.practiceRef(),model));
+        out.put("codelistSummaries",CodelistChatProjection.vocabularies(archive.summaries(scope.practiceRef(),model)));
       } else {
         out.put("model",CodelistChatProjection.model(model));
-        if (event.material().has("codelists")) out.put("codelists",event.material().get("codelists"));
+        if (event.material().has("codelists")) out.put("codelists",CodelistChatProjection.vocabularies(event.material().get("codelists")));
       }
       out.put("verifiedCatalog",model.get("catalog"));
       out.put("evidenceVerified",true);
@@ -739,7 +739,7 @@ public class RowModelService {
         out.put("obligations",obligations);
       }
     }
-    if (model.isObject() && e.material().has("codelists")) out.put(semantic.codesEnabled()?"codelistSummaries":"codelists",e.material().get("codelists"));
+    if (model.isObject() && e.material().has("codelists")) out.put(semantic.codesEnabled()?"codelistSummaries":"codelists",CodelistChatProjection.vocabularies(e.material().get("codelists")));
     if ("CHANGES_REQUESTED".equals(e.state()) && (semantic.codesEnabled() || e.material().has("codelists")))
       out.put("reviewFeedback",CodelistChatProjection.fieldFeedback(e.material()));
     if (RowV2.is(e.material()) && "DA_RIVEDERE".equals(e.state())) {

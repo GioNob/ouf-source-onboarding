@@ -857,7 +857,7 @@ public class ManagedOnboardingReviewService {
           "onboardingVersionId",result.get("onboardingVersionId"),"expectedVersion",result.get("lockVersion"),
           "newCommandKeyRequired",true));
     if(observation.feedback()!=null)
-      result.put("reviewFeedback",onboarding.retainedJson(observation.feedback(),List.class));
+      result.put("changesRequested",true);
     if(observation.latestRefusal()&&(observation.feedback()!=null||Boolean.TRUE.equals(result.get("sameFileRedraftAllowed")))){
       var current=loadVersion.get();
       var selection=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(ManagedReviewSnapshot.object(current.get("configuration")),"extractionProfile"),"selection");

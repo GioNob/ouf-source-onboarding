@@ -344,7 +344,7 @@
   }
   function choices() {
     const form=child(panel,'fieldset');
-    child(form,'legend','Quali colonne vuoi lasciare pubbliche?');
+    child(form,'legend','Quali colonne vuoi lasciare aperte alle persone autorizzate?');
     child(form,'p',page.owner?'Togli la spunta per chiudere. Per aprire, controlla la scheda e approvala. Anche con le stesse spunte puoi chiedere di aprire i collegamenti.':
       'Puoi chiudere le colonne di questa pubblicazione. Solo chi aveva approvato i dati può riaprirle.');
     const checks=new Map();
@@ -362,6 +362,7 @@
           && !item.after.open.columns.includes(id));
       const status=current?(selected.has(id)?'pubblica':'chiusura in corso'):selected.has(id)?'apertura in corso':since?'riservata dal '+when(since.at):'riservata';
       child(row,'span',fields.join(', ')+' · '+status);
+      child(row,'small','1. Chi lavora in ouf e ha il permesso. 2. Le persone autorizzate, anche attraverso il chatbot. 3. Tutti, su internet, dopo una pubblicazione separata.');
       if (fields.length>1) child(row,'small','Queste colonne descrivono la stessa proprietà e cambiano insieme.');
     }
     if (page.review) decision(form,'Riprendi le aperture da controllare',()=>{
@@ -382,6 +383,8 @@
       } while (removed);
       const closing=[...selected].filter(id=>!wanted.has(id));
       details.replaceChildren();
+      const opening=[...wanted].filter(id=>!selected.has(id));
+      if (opening.length) child(details,'p','Le persone autorizzate potranno consultare anche queste colonne attraverso il chatbot · '+names(opening)+'. Ciò che è già uscito non torna indietro.');
       if (closing.length) {
         child(details,'p','Diventeranno riservate queste colonne, comprese quelle calcolate a partire dalle altre · '+names(closing));
         child(details,'p','Le leggerà solo chi ha il permesso sui dati riservati. Ciò che qualcuno ha già letto o scaricato non si può ritirare.');

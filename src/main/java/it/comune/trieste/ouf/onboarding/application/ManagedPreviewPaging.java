@@ -173,6 +173,7 @@ public final class ManagedPreviewPaging {
         case "LONG" -> "integer";
         default -> type.toLowerCase(java.util.Locale.ROOT);
       });
+      if (unit.columns().get(i).containsKey("dateReader")) column.put("dateReader",unit.columns().get(i).get("dateReader"));
       column.put("distinctValues",unit.columns().get(i).get("distinctValues"));
       columns.add(column);
     }

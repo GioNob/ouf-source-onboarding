@@ -82,8 +82,6 @@ public class ManagedFileService {
         """).param("tenant",tenant).param("sources",sources).query((r,i)->names.put(r.getString(1),r.getString(2))).list();
     return names;
   }
-  private static final java.time.format.DateTimeFormatter UPLOADED=java.time.format.DateTimeFormatter
-      .ofPattern("dd/MM/yyyy 'alle' HH:mm '(ora italiana)'").withZone(java.time.ZoneId.of("Europe/Rome"));
   @org.springframework.beans.factory.annotation.Autowired(required=false) private UploadedFileExpiry expiry;
   Map<UUID,Map<String,Object>> expiry(Collection<UUID> assets){return expiry==null?Map.of():expiry.of(assets);}
   /** Only durable tenant+subject proofs; legacy unbound assets are not inferred. */
@@ -111,11 +109,8 @@ public class ManagedFileService {
     var expiries=expiry(rows.stream().map(row->(UUID)row.get("asset_id")).toList());
     for(var row:rows.subList(0,Math.min(rows.size(),limit))){
       var item=new LinkedHashMap<String,Object>();item.put("assetId",row.get("asset_id"));item.put("status",row.get("status"));
-      // An instant with its zone for programs, the local clock for the person who chooses the file.
-      var uploaded=((java.sql.Timestamp)row.get("created_at")).toInstant();
-      item.put("uploadedAt",uploaded.toString());item.put("mediaType",row.get("media_type"));item.put("sizeBytes",row.get("size_bytes"));
-      // Derived only from metadata already authorized for this asset. A missing filename is never inferred.
-      item.put("workLabel",Objects.toString(row.get("display_name"),"CSV")+" · "+UPLOADED.format(uploaded)+" · "+item.get("sizeBytes")+" B");
+      item.put("uploadedAt",((java.sql.Timestamp)row.get("created_at")).toInstant().toString());
+      item.put("mediaType",row.get("media_type"));
       if(row.get("job_id")!=null){
         var job=new LinkedHashMap<String,Object>();job.put("jobId",row.get("job_id"));job.put("status","READY".equals(row.get("profile_job_state"))?"QUEUED":row.get("profile_job_state"));
         // Details remain in exact-job preview; do not expose last_error or arbitrary error strings here.
@@ -423,9 +418,10 @@ public class ManagedFileService {
   @org.springframework.beans.factory.annotation.Autowired private RowCsvReadings readings=RowCsvReadings.none();
 
   public Map<String,Object> requestMcpProfile(UUID assetId,String key,Map<String,Integer> headerRows) {
-    if(rowModel && rowV2 && headerRows==null && "text/csv".equals(asset(assetId).get("media_type")))
+    if(headerRows!=null) throw invalid("ONB_READ_OPTIONS_UNSUPPORTED","Header selection requires THS");
+    if(rowModel && rowV2 && "text/csv".equals(asset(assetId).get("media_type")))
       return requestFlatProfile(assetId,key,true);
-    return requestProfile(assetId,key,headerRows);
+    return requestProfile(assetId,key,null);
   }
 
   public Map<String,Object> requestProfile(UUID assetId,String idempotencyKey){
@@ -523,26 +519,58 @@ public class ManagedFileService {
   @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false} || ${ouf.onboarding.row-model.codelist-v3-enabled:false}}")
   private boolean codelistEnabled;
 
-  public boolean codelistEnabled() { return codelistEnabled; }
+  // A row is never a schema declaration by itself. Only the exact ordered header
+  // shown by THS, for the same immutable bytes and owner, can be used as names.
+  void confirmHeader(UUID asset,String tenant,String subject,String digest,List<String> csv) {
+    requireTenantOwner(asset,tenant,subject);
+    List<String> header=csv;
+    if (header==null) {
+      // The workbook reader has already checked the sheet, row and edited names against this original.
+      header=db.sql("""
+          select c->>'name' from ouf_onboarding.excel_table e
+          join ouf_onboarding.managed_file_asset a using(asset_id)
+          cross join lateral jsonb_array_elements(e.origin->'columns') with ordinality as x(c,n)
+          where e.asset_id=:asset and e.origin->>'originalHash'=:digest and e.origin->>'tableHash'=a.content_hash
+          order by n
+          """).param("asset",asset).param("digest",digest).query(String.class).list();
+    }
+    if (header.isEmpty() || db.sql("""
+        update ouf_onboarding.managed_file_asset set confirmed_header_hash=:header
+        where asset_id=:asset and tenant_id=:tenant and uploaded_by=:subject and media_type='text/csv'
+          and status='STAGED' and (:excel or content_hash=:digest)
+          and (confirmed_header_hash is null or confirmed_header_hash=:header)
+        """).param("asset",asset).param("subject",subject).param("tenant",tenant).param("excel",csv==null)
+        .param("digest",digest).param("header",hashes.of(header)).update()!=1)
+      throw conflict("ONB_HEADER_NOT_CONFIRMED","Header confirmation failed");
+  }
 
-  private boolean mcpValuesAllowed(UUID asset,UUID profile) {
-    return !codelistEnabled && db.sql("""
-        select not codelist_protected from ouf_onboarding.file_profile
-        where asset_id=:a and profile_id=:p
-        """).param("a",asset).param("p",profile).query(Boolean.class).optional().orElse(false);
+  boolean confirmed(UUID asset,Object header) {
+    return db.sql("""
+        select exists(select from ouf_onboarding.managed_file_asset a
+          where a.asset_id=:asset and a.confirmed_header_hash=:header and a.media_type='text/csv')
+        """).param("asset",asset).param("header",hashes.of(header)).query(Boolean.class).single();
+  }
+
+  private boolean schemaNames(UUID asset,Map<String,Object> file) {
+    return switch(String.valueOf(file.get("format"))) {
+      case "CSV" -> confirmed(asset,ManagedReviewSnapshot.list(file.get("inferred_schema")).stream()
+          .map(c->ManagedReviewSnapshot.object(c).get("name")).toList());
+      case "GEOPACKAGE","SHAPEFILE","ACCESS" -> true;
+      default -> false; // includes old workbooks with arbitrary headerRows
+    };
   }
 
   /** Fit the profile against the actual response envelope, including a job summary when supplied. */
   public Map<String,Object> previewProfile(UUID assetId,UUID profileId,String tenant,String subject,Map<String,Object> job){
+    requireTenantOwner(assetId,tenant,subject);
     UploadedFileExpiry.requireAvailable(db,assetId);
     var file=fileProfile(assetId,profileId);
     Map<String,Object> retained=preview(assetId,profileId,file);
     var envelope=job==null?retained:new LinkedHashMap<>(job);
     envelope.put("unitSummary",new SourceUnitProfiles(file,hashes).summary());
-    boolean allowed=mcpValuesAllowed(assetId,profileId) && tenantOwnerProven(assetId,tenant,subject);
-    var page=previewPaging.profile(retained,job==null?null:envelope,
-        allowed?distinctCellValues(assetId,profileId):Map.of(),tenant,subject);
-    return ManagedMcpObservation.project(page,allowed);
+    envelope.put("format",file.get("format"));
+    var page=previewPaging.profile(retained,job==null?null:envelope,Map.of(),tenant,subject);
+    return CodelistChatProjection.page(page,schemaNames(assetId,file));
   }
 
   /** Immutable pages share the retained schema hash and exclude preview sample rows. */
@@ -551,18 +579,10 @@ public class ManagedFileService {
     requireTenantOwner(assetId,tenant,subject);
     UploadedFileExpiry.requireAvailable(db,assetId);
     if(offset<0||limit<1||limit>ManagedFileLimits.COLUMN_PAGE_SIZE)throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid column page bounds");
-    Map<String,Object> retained;
-    try{
-      retained=preview(assetId,profileId,fileProfile(assetId,profileId));
-    }catch(DomainFailure failure){
-      if(cursor!=null&&"ONB_FILE_PROFILE_NOT_FOUND".equals(failure.code()))throw DistinctValuesCursors.invalid();
-      throw failure;
-    }
-    boolean allowed=mcpValuesAllowed(assetId,profileId);
-    if (!allowed && cursor!=null) throw DistinctValuesCursors.invalid();
-    var page=previewPaging.columns(retained,allowed?distinctCellValues(assetId,profileId):Map.of(),
-        tenant,subject,layer,offset,limit,cursor);
-    return ManagedMcpObservation.project(page,allowed);
+    if(cursor!=null) throw DistinctValuesCursors.invalid();
+    var file=fileProfile(assetId,profileId);
+    var page=previewPaging.columns(preview(assetId,profileId,file),Map.of(),tenant,subject,layer,offset,limit,null);
+    return CodelistChatProjection.page(page,schemaNames(assetId,file));
   }
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.units.multiple-sources-per-asset:false}")
   private boolean multipleSourcesPerAsset;
@@ -617,7 +637,7 @@ public class ManagedFileService {
 
   public Map<String,Object> mcpUnitView(UUID asset,UUID profile,PrincipalContext principal,String view,String ref,
       Integer offset,Integer limit,String cursor) {
-    if (!Set.of("UNIT","UNITS","GEOMETRY").contains(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
+    if (!Set.of("UNIT","UNITS").contains(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     return unitView(asset,profile,principal.tenantId(),principal.subjectId(),principal,view,ref,offset,limit,cursor,true);
   }
 
@@ -626,16 +646,14 @@ public class ManagedFileService {
     UUID actual=visibleProfile(profile,tenant,subject);
     if (asset!=null && !asset.equals(actual)) throw conflict("ONB_UNIT_SELECTION_CHANGED","Asset differs from profile");
     UploadedFileExpiry.requireAvailable(db,actual);
-    boolean structureOnly=mcp && !mcpValuesAllowed(actual,profile);
-    if (structureOnly && cursor!=null) throw DistinctValuesCursors.invalid();
-    if (structureOnly && "GEOMETRY".equals(view)) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
+    if (mcp && cursor!=null) throw DistinctValuesCursors.invalid();
     var file=fileProfile(actual,profile);
     var units=new SourceUnitProfiles(file,hashes);
     var origin=asset(actual);
     String media=(String)origin.get("media_type");
     if ("UNITS".equals(view) && ref==null && cursor==null) {
       var page=previewPaging.inventory(units.inventory(media,offset==null?0:offset,limit==null?64:limit),offset==null?0:offset);
-      return mcp?ManagedMcpObservation.project(page,!structureOnly):page;
+      return mcp?CodelistChatProjection.page(page,schemaNames(actual,file)):page;
     }
     if("GEOMETRY".equals(view)) {
       if(ref==null || !ref.matches("layer:(0|[1-9]|[1-5][0-9]|6[0-3])") || offset!=null || cursor!=null
@@ -651,13 +669,13 @@ public class ManagedFileService {
     if (!"UNIT".equals(view) || ref==null || !ref.matches("(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})") || cursor!=null && (offset!=null || limit!=null))
       throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var unit=units.find(ref);
-    Map<String,Map<String,List<String>>> values=structureOnly?Map.of():distinctCellValues(actual,profile);
+    Map<String,Map<String,List<String>>> values=mcp?Map.of():distinctCellValues(actual,profile);
     var header=units.header(unit,media);
-    if(!structureOnly && unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
+    if(!mcp && unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
         values.getOrDefault(GeoPackageFormatAdapter.EXTENTS,Map.of()).get(unit.ref())));
     var page=previewPaging.unit(header,unit,values,tenant,subject,
         offset==null?0:offset,limit==null?ManagedFileLimits.COLUMN_PAGE_SIZE:limit,cursor);
-    return mcp?ManagedMcpObservation.project(page,!structureOnly):page;
+    return mcp?CodelistChatProjection.page(page,schemaNames(actual,file)):page;
   }
 
   public Map<String,Object> profileWithUnitSummary(UUID asset,UUID profile) {
@@ -808,6 +826,9 @@ public class ManagedFileService {
       return createApiDraft(input,name,owner,actor,tenant,correlation,key,principal);
     }
     var selected=resolve(assetId,profileId,layer,pin,tenant,actor.subject());
+    if (tenant!=null) requireTenantOwner(selected.assetId(),tenant,actor.subject());
+    if (tenant!=null && !schemaNames(selected.assetId(),fileProfile(selected.assetId(),selected.profileId())))
+      throw conflict("ONB_HEADER_NOT_CONFIRMED","Header confirmation required in THS");
     return createIdempotent(selected.assetId(),selected.profileId(),sourceId,name,owner,targetClassIri,semanticRefs,sourceObjectKeyFields,decisions,selected.layer(),actor,correlation,key,tenant,category,compositions,bindings,principal,selected.pin());
   }
   private Map<String,Object> createApiDraft(DraftInput input,String name,String owner,OnboardingService.Actor actor,
@@ -969,7 +990,8 @@ public class ManagedFileService {
         if(decision==null || !allNames.contains(decision.fieldName()) || decisions.put(decision.fieldName(),decision)!=null
             || decision.extractionDecision()==null || !Set.of("INCLUDE","EXCLUDE","PROVENANCE").contains(decision.extractionDecision())
             || decision.dataAccessLabel()==null
-            || !Set.of("OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED").contains(decision.dataAccessLabel()))
+            || !("COLLECTION".equals(profile.get("format")) ? Set.of("OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED").contains(decision.dataAccessLabel())
+                : "RESTRICTED".equals(decision.dataAccessLabel())))
           throw invalid("ONB_FILE_FIELD_DECISION_INVALID","Ogni colonna deve avere una decisione univoca e una classificazione di accesso valida.");
         var editorial=ProvenanceMappings.decision(decision);
         if("PROVENANCE".equals(decision.extractionDecision()))provenance.add(editorial);
@@ -1063,8 +1085,10 @@ public class ManagedFileService {
           "Review the selected field readers",Map.of("fields",List.copyOf(invalidReaders.values())));
       if(decisions.isEmpty()){
         if(!combined.used.isEmpty())throw invalid("ONB_FILE_FIELD_DECISION_INCOMPLETE","Explicit field decisions required");
-        allNames.forEach(n->access.add(Map.of("target",n,"label","OPEN","scope","PROPERTY")));
+        allNames.forEach(n->access.add(Map.of("target",n,"label",collection?"OPEN":"RESTRICTED","scope","PROPERTY")));
       }
+      if(!collection && combined.labels.values().stream().anyMatch(label->!"RESTRICTED".equals(label)))
+        throw invalid("ONB_FILE_FIELD_DECISION_INVALID","Le nuove proprietà sono riservate.");
       combined.labels.forEach((iri,label)->access.add(Map.of("target",iri,"label",label,"scope","PROPERTY")));
       Map<String,Object> semantic=new LinkedHashMap<>();semantic.put("mappingId","sm-"+sourceId);String typeCode=collection?"COLLECTION":"FILE";semantic.put("sourceType",Map.of("sourceId",sourceId,"typeCode",typeCode));
       semantic.put("targetClasses",List.of(semanticTarget));semantic.put("propertyMappings",propertyMappings);semantic.put("vocabularyMappings",vocabularies);semantic.put("semanticRefs",semanticRefs);

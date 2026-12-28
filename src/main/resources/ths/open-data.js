@@ -396,6 +396,7 @@ function internetNotice(parent,kind,count) {
     const localHeaders=local?.headers;
     f.columns.forEach(c=>{
       const row=add(columns,'div',undefined,'column');
+      add(row,'small','1. Chi lavora in ouf e ha il permesso. 2. Le persone autorizzate, anche attraverso il chatbot. 3. Tutti, su internet. Se includi la colonna e confermi la pubblicazione, chiunque potrà scaricarla. Ciò che è già uscito non torna indietro.');
       const available=c.open && !c.personal;
       const local=c.iri==='urn:ouf:csv:local-key:v1';
       const flags=new Set(signals.filter(s=>same(s,c)).map(s=>s.signal));

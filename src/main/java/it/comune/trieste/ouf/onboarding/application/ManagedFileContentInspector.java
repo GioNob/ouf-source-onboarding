@@ -84,6 +84,7 @@ public final class ManagedFileContentInspector {
 
   public Map<String,Format> formats() { return formats; }
   public ExcelTables excel() { return excel; }
+  public List<String> csvHeader(byte[] bytes) { return csv.previewHeader(bytes); }
   int csvColumns() { return csvColumns; }
   public ZoneId sourceTimeZone() { return zone; }
   public XlsxArchive.Limits xlsxLimits() { return xlsx; }

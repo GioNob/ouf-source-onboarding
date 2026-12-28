@@ -20,11 +20,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.env.MockEnvironment;
 
-class GeoPackageIntakeTest {
+public class GeoPackageIntakeTest {
   @TempDir Path temp;
   private static final String POINT="X'47500001e610000001010000000000000000002a400000000000804640'";
 
   private byte[] database(String... sql) throws Exception {
+    return database(temp,sql);
+  }
+
+  public static byte[] database(Path temp,String... sql) throws Exception {
     Path file=temp.resolve(UUID.randomUUID()+".gpkg");
     try(var database=DriverManager.getConnection("jdbc:sqlite:"+file);var statement=database.createStatement()) {
       statement.execute("PRAGMA application_id=1196444487");
