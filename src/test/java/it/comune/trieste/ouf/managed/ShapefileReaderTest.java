@@ -21,6 +21,17 @@ public class ShapefileReaderTest {
     files.put("assets.dbf",dbf.array());
     return zip(files);
   }
+  @Test void directReaderAlsoIsolatesDbfDamage() throws Exception {
+    try(var reader=new ShapefileReader(SpatialTablesTest.damagedCellAndRecord())){
+      var layer=reader.layers().getFirst();
+      assertEquals("UTF-8",layer.encoding());
+      assertEquals(List.of("DBF_RECORD","DBF_CELL_ENCODING"),layer.issues().stream().map(i->i.reason()).toList());
+      assertEquals(List.of("000","002"),layer.rows().stream().map(row->row.get("ABCDEFGHIJ")).toList());
+      assertEquals("è",layer.rows().getFirst().get("ABCDEFGHIJ_2"));
+      assertNull(layer.rows().getLast().get("ABCDEFGHIJ_2"));
+    }
+  }
+
   @Test void readsPointAndPreservesDbfIdentifier() throws Exception {
     var files=fixture();
     try(var reader=new ShapefileReader(zip(files))){

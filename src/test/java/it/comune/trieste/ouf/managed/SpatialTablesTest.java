@@ -46,6 +46,100 @@ class SpatialTablesTest {
     files.put(base+".PRJ",fixture().get("assets.prj"));
   }
 
+  static Map<String,byte[]> points() {
+    var files=new TreeMap<String,byte[]>();
+    layer(files,"t",11,point(1,1),point(2,2),point(3,3));
+    return files;
+  }
+
+  static byte[] damagedCellAndRecord() throws Exception {
+    var files=new TreeMap<String,byte[]>();
+    var records=new byte[3][];
+    for(int i=0;i<3;i++) records[i]=ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(1).putDouble(i).putDouble(8).array();
+    layer(files,"t",1,records);
+    files.put("t.cpg","UTF-8".getBytes(StandardCharsets.US_ASCII));
+    var dbf=ByteBuffer.wrap(files.get("t.DBF"));
+    dbf.position(101).put("è ".getBytes(StandardCharsets.UTF_8));
+    dbf.put(104,(byte)'?');
+    dbf.put(115,(byte)0xe9);
+    return zip(files);
+  }
+
+  @Test void declaredEncodingKeepsOtherCellsAndReportsThePhysicalColumn() throws Exception {
+    var files=points();
+    files.put("t.cpg","65001".getBytes(StandardCharsets.US_ASCII));
+    var dbf=ByteBuffer.wrap(files.get("t.DBF"));
+    dbf.position(101).put("è ".getBytes(StandardCharsets.UTF_8));
+    dbf.put(108,(byte)0xe9);
+    dbf.position(115).put("fin".getBytes(StandardCharsets.US_ASCII));
+    var table=SpatialTables.derive(zip(files),"zip");
+    var layer=table.origin().layers().getFirst();
+    assertEquals("UTF-8",layer.encoding());
+    assertEquals(List.of(new SpatialTables.Issue(2,"DBF_CELL_ENCODING",2)),layer.issues());
+    try(var reader=new GeoPackageReader(table.bytes())){
+      var rows=reader.features(reader.layers().getFirst(),3,32);
+      assertEquals(3,rows.size());
+      assertEquals("è",rows.getFirst().get("ABCDEFGHIJ_2"));
+      assertNull(rows.get(1).get("ABCDEFGHIJ_2"));
+      assertEquals("001",rows.get(1).get("ABCDEFGHIJ"));
+      assertEquals("fin",rows.getLast().get("ABCDEFGHIJ_2"));
+    }
+  }
+
+  @Test void inferenceUsesOnlyLiveValuesAndIgnoresInvalidLabels() throws Exception {
+    var files=points();
+    var dbf=ByteBuffer.wrap(files.get("t.DBF"));
+    dbf.put(32,(byte)0xe9);
+    dbf.position(101).put("è ".getBytes(StandardCharsets.UTF_8));
+    dbf.put(104,(byte)'*').put(105,(byte)0xe9).put(108,(byte)0xe9);
+    dbf.put(115,(byte)0x81);
+    var table=SpatialTables.derive(zip(files),"zip");
+    var layer=table.origin().layers().getFirst();
+    assertEquals("UTF-8",layer.encoding());
+    assertTrue(layer.warnings().stream().anyMatch(w->w.contains("DBF_COLUMN")));
+    assertEquals(List.of("DBF_DELETED","DBF_CELL_ENCODING"),layer.issues().stream().map(SpatialTables.Issue::reason).toList());
+    try(var reader=new GeoPackageReader(table.bytes())){
+      var rows=reader.features(reader.layers().getFirst(),3,32);
+      assertEquals("è",rows.getFirst().get("ABCDEFGHIJ"));
+      assertEquals("002",rows.getLast().get("FIELD_1"));
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints={104,106})
+  void damagedDbfRecordDoesNotShiftItsNeighbours(int badOffset) throws Exception {
+    var files=points();
+    files.get("t.DBF")[badOffset]=0;
+    var table=SpatialTables.derive(zip(files),"zip");
+    assertEquals(List.of(new SpatialTables.Issue(2,"DBF_RECORD")),table.origin().layers().getFirst().issues());
+    try(var reader=new GeoPackageReader(table.bytes())){
+      var rows=reader.features(reader.layers().getFirst(),3,32);
+      assertEquals(List.of(1,3),rows.stream().map(row->row.get("fid")).toList());
+      assertEquals(List.of("000","002"),rows.stream().map(row->row.get("ABCDEFGHIJ")).toList());
+      assertEquals(List.of(1d,3d),rows.stream().map(row->row.get("Z")).toList());
+    }
+  }
+
+  private static byte[] line(int count) {
+    var data=ByteBuffer.allocate(48+16*count).order(ByteOrder.LITTLE_ENDIAN).putInt(3).position(36)
+        .putInt(1).putInt(count).putInt(0);
+    for(int i=0;i<count;i++) data.putDouble(i).putDouble(i%3);
+    return data.array();
+  }
+
+  @Test void shapeGeometryLimitsKeepTheValidNeighbours() throws Exception {
+    var files=new TreeMap<String,byte[]>();
+    layer(files,"t",3,line(2),line(65536),line(3),line(100001));
+    var table=SpatialTables.derive(zip(files),"zip");
+    assertEquals(List.of(new SpatialTables.Issue(2,"GEOMETRY_SIZE"),new SpatialTables.Issue(4,"VERTEX_LIMIT")),
+        table.origin().layers().getFirst().issues());
+    try(var reader=new GeoPackageReader(table.bytes())){
+      var rows=reader.features(reader.layers().getFirst(),4,32);
+      assertEquals(List.of(1,3),rows.stream().map(row->row.get("fid")).toList());
+    }
+  }
+
   @Test void reproducibleWorkerKeepsOrdinalAndElevationAndIsolatesBadRows() throws Exception {
     var files=new TreeMap<String,byte[]>();
     layer(files,"sub/A",11,point(1,0),new byte[4],point(Double.NaN,7),point(4,12.25));

@@ -10,7 +10,12 @@ import org.springframework.http.HttpStatus;
 
 public final class SpatialTables {
   public static final String VERSION="ouf.spatial-table.v1";
-  public record Issue(long row,String reason) {}
+  // DBF cell issues use the physical, one-based field number, even for duplicate labels.
+  public record Issue(long row,String reason,
+                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                      Integer column) {
+    public Issue(long row,String reason){ this(row,reason,null); }
+  }
   public record Layer(String source,String layer,int epsg,String encoding,String heightColumn,
                       List<Issue> issues,List<String> warnings) {
     public Layer { issues=List.copyOf(issues); warnings=List.copyOf(warnings); }

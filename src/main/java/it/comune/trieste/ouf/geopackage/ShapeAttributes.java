@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.geopackage;
 import java.nio.*;
 import java.nio.charset.*;
 import java.util.*;
+import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 
 /** Read DBF by physical record position (including tombstones). Never shift a later feature's attributes. */
 final class ShapeAttributes {
@@ -11,7 +12,8 @@ final class ShapeAttributes {
   private final byte[] data;
   private final int start,stride,rows;
   final Charset encoding;
-  private boolean inferred;
+  private final boolean inferred;
+  private final CharsetDecoder decoder;
 
   ShapeAttributes(byte[] data,byte[] cpg){
     this.data=data;
@@ -40,25 +42,36 @@ final class ShapeAttributes {
         default -> code.matches("[0-9]{3,4}")?"CP"+code:code;
       });
     } catch(IllegalArgumentException ignored){ /* Recover below and record the choice. */ }
-    if(declared!=null && readable(declared)) encoding=declared;
-    else {
-      inferred=true;
-      if(readable(StandardCharsets.UTF_8)) encoding=StandardCharsets.UTF_8;
-      else if(readable(Charset.forName("windows-1252"))) encoding=Charset.forName("windows-1252");
-      else throw new IllegalArgumentException("ENCODING");
-    }
+    inferred=declared==null;
+    encoding=inferred?infer():declared;
+    decoder=encoding.newDecoder();
   }
 
-  private boolean readable(Charset charset){
-    var decoder=charset.newDecoder();
-    try {
+  // Only non-ASCII text in active records provides evidence. A valid multibyte
+  // sequence favours UTF-8, a CP1252-only cell favours CP1252. Ties favour UTF-8.
+  private Charset infer(){
+    var utf=StandardCharsets.UTF_8.newDecoder();
+    var western=Charset.forName("windows-1252").newDecoder();
+    int balance=0;
+    for(int i=0;i<rows;i++){
+      int base=start+i*stride;
+      if(data[base]!=' ') continue;
       for(var f:fields){
-        decoder.decode(ByteBuffer.wrap(data,f.header(),nameLength(f.header())));
-        if(f.type()=='C') for(int i=0;i<rows;i++)
-          decoder.decode(ByteBuffer.wrap(data,start+i*stride+f.offset(),f.width()));
+        if(f.type()!='C') continue;
+        int pos=base+f.offset();
+        for(int j=0;j<f.width();j++) if(data[pos+j]<0){
+          if(decodable(utf,pos,f.width())) balance++;
+          else if(decodable(western,pos,f.width())) balance--;
+          break;
+        }
       }
-      return true;
-    } catch(CharacterCodingException invalid){ return false; }
+    }
+    return balance<0?western.charset():utf.charset();
+  }
+
+  private boolean decodable(CharsetDecoder candidate,int pos,int length){
+    try { candidate.decode(ByteBuffer.wrap(data,pos,length)); return true; }
+    catch(CharacterCodingException invalid){ return false; }
   }
 
   private int nameLength(int pos){
@@ -72,8 +85,14 @@ final class ShapeAttributes {
     boolean shortened=false;
     for(var f:fields){
       int length=nameLength(f.header());
-      String label=new String(data,f.header(),length,encoding).strip();
-      if(label.isEmpty() || label.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException("DBF_COLUMN");
+      String label;
+      try { label=decoder.decode(ByteBuffer.wrap(data,f.header(),length)).toString().strip(); }
+      catch(CharacterCodingException bad){ label=""; }
+      if(label.isEmpty() || label.chars().anyMatch(Character::isISOControl)){
+        int column=layer.columns.size()+1;
+        label="FIELD_"+column;
+        layer.warnings.add("DBF_COLUMN. Nome non leggibile nella colonna "+column+".");
+      }
       String unique=layer.unique(label);
       shortened|=length>=10 || !unique.equals(label);
       layer.columns.add(unique);
@@ -83,14 +102,22 @@ final class ShapeAttributes {
     if(shortened) layer.warnings.add("I nomi DBF possono essere troncati. I doppioni hanno un suffisso numerico.");
   }
 
-  List<Object> values(int index){
+  List<Object> values(int index,SpatialLayer layer){
     int base=start+stride*index;
-    if(data[base]=='*') return null;
-    if(data[base]!=' ') throw new IllegalArgumentException("DBF_RECORD");
+    if(data[base]!=' '){
+      layer.issue(index+1,data[base]=='*'?"DBF_DELETED":"DBF_RECORD");
+      return null;
+    }
     var values=new ArrayList<Object>(fields.size());
     for(var f:fields){
-      String value=new String(data,base+f.offset(),f.width(),encoding).trim();
-      if(value.indexOf('\0')>=0) throw new IllegalArgumentException("DBF_RECORD");
+      String value;
+      try { value=decoder.decode(ByteBuffer.wrap(data,base+f.offset(),f.width())).toString().trim(); }
+      catch(CharacterCodingException bad){
+        layer.issues.add(new SpatialTables.Issue(index+1,"DBF_CELL_ENCODING",values.size()+1));
+        values.add(null);
+        continue;
+      }
+      if(value.indexOf('\0')>=0){ layer.issue(index+1,"DBF_RECORD"); return null; }
       if(f.type()=='D' && value.matches("[0-9]{8}") && !value.equals("00000000"))
         value=value.substring(0,4)+"-"+value.substring(4,6)+"-"+value.substring(6);
       if(f.type()=='L') value=switch(value.toUpperCase(Locale.ROOT)){

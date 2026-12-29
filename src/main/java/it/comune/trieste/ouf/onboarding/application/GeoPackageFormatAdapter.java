@@ -81,6 +81,8 @@ final class GeoPackageFormatAdapter implements ManagedFileFormatAdapter {
         item.put("candidateKeys",tabular.candidateKeys().stream().filter(k->!k.equals(layer.geometryColumn())).toList());
         item.put("sample",tabular.sample());
         item.put("featureCount",profile.featureCount());
+        var limits=reader.geometryLimits(layer);
+        if(!limits.isEmpty()) item.put("geometryLimits",limits);
         layers.add(item);
         if(profile.extent()!=null) extents.put(ref,profile.extent().stream().map(String::valueOf).toList());
       }

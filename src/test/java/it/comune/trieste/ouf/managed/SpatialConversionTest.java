@@ -118,8 +118,8 @@ class SpatialConversionTest {
         .putInt(2).putDouble(1).putDouble(3).putDouble(4).putDouble(2);
     layer(files,"points",8,multi.array());
     files.get("area.DBF")[98]=(byte)0xe8;
-    files.put("area.cpg","UTF-8".getBytes(StandardCharsets.UTF_8));
     var table=SpatialTables.derive(zip(files),"zip");
+    assertEquals("windows-1252",table.origin().layers().getFirst().encoding());
     try(var reader=new GeoPackageReader(table.bytes())){
       var area=reader.layers().getFirst();
       var row=reader.features(area,10,1024).getFirst();

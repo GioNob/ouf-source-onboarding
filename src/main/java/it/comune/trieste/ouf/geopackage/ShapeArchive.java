@@ -110,8 +110,8 @@ final class ShapeArchive {
     for(int i=0;i<(shx.length-100)/8;i++){
       int offset=2*index.getInt(100+i*8)+8,length=2*index.getInt(104+i*8);
       var data=ByteBuffer.wrap(shp,offset,length).slice().order(ByteOrder.LITTLE_ENDIAN);
-      var values=attrs.values(i);
-      if(values==null){ layer.issue(i+1,"DBF_DELETED"); continue; }
+      var values=attrs.values(i,layer);
+      if(values==null) continue;
       int record=data.getInt();
       if(record==0){ layer.issue(i+1,"GEOMETRY_MISSING"); continue; }
       if(record!=shape){ layer.issue(i+1,"GEOMETRY_INVALID"); continue; }
@@ -120,7 +120,9 @@ final class ShapeArchive {
         int points=base==1?1:data.getInt(base==8?36:40);
         int parts=base==3 || base==5?data.getInt(36):0;
         if(points==0){ layer.issue(i+1,"GEOMETRY_EMPTY"); continue; }
-        if(points<0 || points>100000 || parts<0 || parts>points) throw new IllegalArgumentException();
+        if(points>GeoPackageGeometry.MAX_ELEMENTS){ layer.issue(i+1,"VERTEX_LIMIT"); continue; }
+        if(length>GeoPackageGeometry.MAX_BYTES){ layer.issue(i+1,"GEOMETRY_SIZE"); continue; }
+        if(points<0 || parts<0 || parts>points) throw new IllegalArgumentException();
         int xy=base==1?20:(base==8?40:44)+4*parts+16*points;
         int extra=(base==1?0:16)+8*points;
         int min=xy+(layer.z?extra:0);

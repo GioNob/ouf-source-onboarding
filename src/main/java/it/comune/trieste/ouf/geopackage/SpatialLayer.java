@@ -31,8 +31,13 @@ final class SpatialLayer {
 
   String unique(String label){
     String value=label;
-    for(int i=2;!used.add(value);i++) value=label+"_"+i;
-    if(value.length()>256) throw new IllegalArgumentException("COLUMNS_INVALID");
+    if(label.length()>256) throw new IllegalArgumentException("COLUMNS_INVALID");
+    for(int i=2;!used.add(value);i++){
+      String suffix="_"+i;
+      int end=Math.min(label.length(),256-suffix.length());
+      if(end>0 && Character.isHighSurrogate(label.charAt(end-1))) end--;
+      value=label.substring(0,end)+suffix;
+    }
     return value;
   }
 
@@ -41,11 +46,13 @@ final class SpatialLayer {
   void add(long id,List<Object> attributes,Geometry geometry) {
     if(geometry==null){ issue(id,"GEOMETRY_MISSING"); return; }
     if(geometry.isEmpty()){ issue(id,"GEOMETRY_EMPTY"); return; }
-    if(geometry.getNumPoints()>100000) throw new IllegalArgumentException("VERTEX_LIMIT");
+    if(geometry.getNumPoints()>GeoPackageGeometry.MAX_ELEMENTS){ issue(id,"VERTEX_LIMIT"); return; }
     for(var c:geometry.getCoordinates()) {
       if(!Double.isFinite(c.x) || !Double.isFinite(c.y)){ issue(id,"GEOMETRY_INVALID"); return; }
     }
     if(!geometry.isValid()){ issue(id,"GEOMETRY_INVALID"); return; }
+    byte[] wkb=writer.write(geometry);
+    if(wkb.length+8>GeoPackageGeometry.MAX_BYTES){ issue(id,"GEOMETRY_SIZE"); return; }
     Double height=null;
     if(geometry instanceof Point p) {
       double value=p.getCoordinate().getZ();
@@ -54,8 +61,6 @@ final class SpatialLayer {
         elevated|=value!=0;
       }
     } else onlyPoints=false;
-    byte[] wkb=writer.write(geometry);
-    if(wkb.length+8>1<<20) throw new IllegalArgumentException("GEOMETRY_SIZE");
     bounds.expandToInclude(geometry.getEnvelopeInternal());
     rows.add(new Row(id,attributes,wkb,height));
   }
@@ -64,7 +69,7 @@ final class SpatialLayer {
     if(z && elevated && onlyPoints) heightColumn=unique("Z");
     else if(z) warnings.add("Quote Z conservate solo nell’originale. Nessuna quota puntuale non nulla o geometria non puntuale.");
     if(m) warnings.add("Le misure M sono conservate solo nell’originale.");
-    if(!issues.isEmpty()) warnings.add("Le righe isolate, compresi gli attributi, restano nell’originale.");
+    if(!issues.isEmpty()) warnings.add("Le righe e le celle isolate restano nell’originale.");
     if(columns.size()+2+(heightColumn==null?0:1)>256) throw new IllegalArgumentException("COLUMN_LIMIT");
     return new SpatialTables.Layer(source,name,epsg,encoding,heightColumn,issues,warnings);
   }

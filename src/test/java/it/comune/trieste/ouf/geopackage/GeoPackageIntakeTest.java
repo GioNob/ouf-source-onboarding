@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileProfiler;
+import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -103,11 +104,6 @@ public class GeoPackageIntakeTest {
     byte[] tooMany=database("WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<65) "
         +"INSERT INTO gpkg_contents(table_name,data_type) SELECT 'layer_'||i,'features' FROM x");
     assertLimit(()->profiler.profile(tooMany,ManagedFileContentInspector.GPKG),"gpkg.max-layers");
-    assertLimit(()->profiler.profile(database(
-        "CREATE TABLE t(fid INTEGER PRIMARY KEY, geom POINT)",
-        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326)",
-        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','POINT',4326,0,0)",
-        "INSERT INTO t VALUES(1,zeroblob(1048577))"),ManagedFileContentInspector.GPKG),"gpkg.max-geometry-bytes");
     String extraColumns=java.util.stream.IntStream.range(0,255).mapToObj(i->",c"+i+" TEXT")
         .collect(java.util.stream.Collectors.joining());
     assertLimit(()->profiler.profile(database("CREATE TABLE t(fid INTEGER PRIMARY KEY, geom POINT"+extraColumns+")",
@@ -154,6 +150,82 @@ public class GeoPackageIntakeTest {
         e->assertThat(e.code()).isEqualTo("ONB_FILE_MEDIA_TYPE_MISMATCH"));
     assertThatThrownBy(()->new ManagedFileContentInspector(new MockEnvironment()).requireFormat(ManagedFileContentInspector.GPKG))
         .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(415));
+  }
+
+  public static byte[] collidingNames(Path temp,String middle) throws Exception {
+    return database(temp,
+        "CREATE TABLE t(À TEXT,fid INTEGER PRIMARY KEY,à TEXT,geom GEOMETRY,à_2 TEXT)",
+        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326)",
+        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','GEOMETRY',4326,0,0)",
+        "INSERT INTO t VALUES('one',10,'two',"+POINT+",'three'),('bad',20,'bad',"+middle+",'bad'),"
+            +"('four',30,'five',"+POINT+",'six')");
+  }
+
+  @Test void normalizationProjectsSourceNamesBeforeDisambiguating() throws Exception {
+    var table=SpatialTables.derive(collidingNames(temp,"NULL"),"gpkg");
+    try(var reader=new GeoPackageReader(table.bytes())){
+      var rows=reader.features(reader.layers().getFirst(),3,32);
+      assertThat(rows).hasSize(2);
+      assertThat(rows.getFirst()).containsEntry("À","one").containsEntry("à_2","two").containsEntry("à_2_2","three");
+      assertThat(rows.getLast()).containsEntry("À","four").containsEntry("à_2","five").containsEntry("à_2_2","six");
+    }
+  }
+
+  @Test void destinationSuffixFitsEvenWhenSourceNamesUseTheWholeIdentifier() throws Exception {
+    String upper="À".repeat(252)+"😀ab";
+    String lower=upper.toLowerCase(java.util.Locale.ROOT);
+    byte[] source=database("CREATE TABLE t(fid INTEGER PRIMARY KEY,geom POINT,\""+upper+"\" TEXT,\""+lower+"\" TEXT)",
+        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326)",
+        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','POINT',4326,0,0)",
+        "INSERT INTO t VALUES(1,"+POINT+",'first','second'),(2,NULL,NULL,NULL)");
+    try(var reader=GeoPackageReader.inMemory(source);var writer=new GeoPackageWriter()){
+      assertThat(reader.normalize(writer,new java.util.ArrayList<>())).isTrue();
+      try(var result=GeoPackageReader.inMemory(writer.bytes())){
+        var layer=result.layers().getFirst();
+        assertThat(result.features(layer,1,32).getFirst()).containsEntry(upper,"first")
+            .containsEntry("à".repeat(252)+"😀_2","second");
+      }
+    }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"GEOMETRY_SIZE","GEOMETRY_DEPTH","GEOMETRY_ELEMENTS"})
+  void localGeometryLimitsKeepBothNeighbours(String reason) throws Exception {
+    String middle=switch(reason){
+      case "GEOMETRY_SIZE" -> "zeroblob(1048577)";
+      case "GEOMETRY_DEPTH" -> "X'47500001e6100000"+"010700000001000000".repeat(16)+POINT.substring(18);
+      default -> "X'47500001e61000000102000000a1860100'";
+    };
+    var table=SpatialTables.derive(collidingNames(temp,middle),"gpkg");
+    assertThat(table.origin().layers().getFirst().issues()).containsExactly(new SpatialTables.Issue(20,reason));
+    try(var reader=new GeoPackageReader(table.bytes())){
+      assertThat(reader.features(reader.layers().getFirst(),3,32)).extracting(r->r.get("fid")).containsExactly(10,30);
+    }
+  }
+
+  @Test void directProfileFeaturesAndSamplesSkipTheSameOversizedGeometry() throws Exception {
+    byte[] source=collidingNames(temp,"zeroblob(1048577)");
+    var profile=new ManagedFileProfiler().profile(source,ManagedFileContentInspector.GPKG);
+    var metadata=new ObjectMapper().valueToTree(profile.metadata());
+    assertThat(metadata.at("/layers/0/featureCount").asInt()).isEqualTo(2);
+    assertThat(metadata.at("/layers/0/geometryLimits/GEOMETRY_SIZE").asInt()).isOne();
+    assertThat(profile.distinctCellValues().get("t").get("à")).containsExactly("five","two");
+    try(var reader=new GeoPackageReader(source)){
+      var layer=reader.layers().getFirst();
+      assertThat(reader.features(layer,2,32)).extracting(r->r.get("fid")).containsExactly(10,30);
+      assertThat(reader.samples("t","geom","fid",4326,3,new ObjectMapper(),()->true)).hasSize(2);
+    }
+  }
+
+  @Test void localGeometryFailureDoesNotMaskFileLimit() throws Exception {
+    byte[] source=database("CREATE TABLE t(fid INTEGER PRIMARY KEY,geom POINT)",
+        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326)",
+        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','POINT',4326,0,0)",
+        "INSERT INTO t VALUES(1,zeroblob(1048577))",
+        "WITH RECURSIVE x(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM x WHERE i<10001) "
+            +"INSERT INTO t SELECT i,NULL FROM x");
+    assertThatThrownBy(()->SpatialTables.derive(source,"gpkg")).isInstanceOfSatisfying(DomainFailure.class,
+        error->assertThat(error.code()).isEqualTo("ONB_SHP_GPKG_MAX_FEATURES"));
   }
 
   @Test void compatibleTwoDimensionalPackageIsUnchangedEvenWithARejectedSibling() throws Exception {
