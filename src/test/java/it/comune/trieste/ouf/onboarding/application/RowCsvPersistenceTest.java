@@ -8611,7 +8611,8 @@ class RowCsvPersistenceTest {
     assertThat(restarted.nextAssessment(tenant)).isNull();
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i").param("i",id).update();
     var next=restarted.nextAssessment(tenant);
-    assertThat(next.lease().generation()).isEqualTo(2);
+    // A long wait is still the same work: no new budget is opened, by anyone.
+    assertThat(next.lease().generation()).isEqualTo(1);
     assertThat(next.lease().id()).isEqualTo(id);
     restarted.received(tenant,scope.practiceRef(),1);
   }
