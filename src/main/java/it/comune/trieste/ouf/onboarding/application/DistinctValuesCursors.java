@@ -97,11 +97,36 @@ final class DistinctValuesCursors implements Configured.Owner {
         "Invalid or expired distinct values cursor");
   }
 
+  // Other keysets share verification, key and lifetime but never the preview wire format.
+  // The THS contract allows 500 base64url characters: 375 bytes minus version, expiry and MAC.
+  String issueKeyset(Object scope,String position) {
+    byte[] value=position.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if(value.length>334) throw new IllegalArgumentException("Invalid page position");
+    var token=ByteBuffer.allocate(1+Long.BYTES+value.length+32);
+    token.put((byte)2).putLong(deadline()).put(value);
+    token.put(signature(token.array(),token.position(),scope));
+    return ENCODER.encodeToString(token.array());
+  }
+
+  String verifyKeyset(Object scope,String cursor) {
+    if(cursor.length()>500) throw new IllegalArgumentException();
+    byte[] token=DECODER.decode(cursor);
+    int end=token.length-32;
+    if(end<=9 || token[0]!=2 || !ENCODER.encodeToString(token).equals(cursor)
+        || !MessageDigest.isEqual(signature(token,end,scope),Arrays.copyOfRange(token,end,token.length))
+        || ByteBuffer.wrap(token).getLong(1)<=clock.instant().getEpochSecond()) throw new IllegalArgumentException();
+    return new String(token,9,end-9,java.nio.charset.StandardCharsets.UTF_8);
+  }
+
   private byte[] signature(byte[] token, Scope scope) {
+    return signature(token,PAYLOAD_BYTES,scope);
+  }
+
+  private byte[] signature(byte[] token,int length,Object scope) {
     try {
       Mac mac = Mac.getInstance("HmacSHA256");
       mac.init(key.get());
-      mac.update(token, 0, PAYLOAD_BYTES);
+      mac.update(token, 0, length);
       return mac.doFinal(json.writeValueAsBytes(scope));
     } catch (GeneralSecurityException | JsonProcessingException failure) {
       throw new IllegalStateException("Distinct values cursor verification unavailable", failure);

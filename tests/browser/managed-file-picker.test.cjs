@@ -421,3 +421,35 @@ test('le anomalie restano leggibili per pagina senza cambiare profilo',async()=>
   await nodes.previousIssues.onclick();
   assert.equal(list.length,50);
 });
+
+test('pagina anomalie filtrata, totale parziale, cambio del profilo e revoca',async()=>{
+  const nodes=Object.fromEntries(['file','upload','send','result','status','isolations','previousIssues','nextIssues',
+    'isolationList','isolationStatus'].map(id=>[id,{}]));
+  nodes.upload.addEventListener=()=>{};
+  const list=[],paths=[];
+  nodes.isolationList.replaceChildren=()=>{list.length=0;};
+  nodes.isolationList.append=node=>list.push(node.textContent);
+  const items=[{row:999,reason:'COLUMN_COUNT'}];
+  const answers=[{profileId:'pin',total:0,partial:true,hasMore:true,nextOffset:50,items:[]},
+    {profileId:'pin',total:1,partial:true,hasMore:true,nextOffset:100,items},
+    {profileId:'changed',total:1,hasMore:false,items},null];
+  const context={document:{getElementById:id=>nodes[id],createElement:()=>({})},URLSearchParams,window:{location:{search:''}},
+    ThsSession:{turn(){},read:async path=>{
+      paths.push(path);
+      const data=answers.shift();
+      return data?Response.json(data):new Response(null,{status:403});
+    }}};
+  runInNewContext(script,context);
+  context.uploaded('00000000-0000-4000-8000-000000000001');
+  await nodes.nextIssues.onclick();
+  assert.match(nodes.isolationStatus.textContent,/continu|prosegu/i);
+  assert.match(paths[1],/pinned=pin&offset=50/);
+  assert.match(nodes.isolationStatus.textContent,/almeno 1/);
+  assert.doesNotMatch(nodes.isolationStatus.textContent,/51/);
+  await nodes.nextIssues.onclick();
+  assert.equal(list.length,0);
+  assert.match(nodes.isolationStatus.textContent,/non disponibile/);
+  await nodes.nextIssues.onclick();
+  assert.equal(list.length,0);
+  assert.equal(nodes.nextIssues.hidden,true);
+});

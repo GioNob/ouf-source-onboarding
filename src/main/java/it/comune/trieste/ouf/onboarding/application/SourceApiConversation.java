@@ -107,6 +107,12 @@ public class SourceApiConversation {
       var notice = schemaNotices.getObject().nextNotice(p);
       if (notice.isPresent()) return notice.get();
     }
+    // The scan can end on a denied record. Only resolve a pagination reference in its owner's scope.
+    UUID position=after==null?null:db.sql("""
+        select practice_id from ouf_onboarding.api_conversation
+        where tenant_id=:t and subject_id=:u and page_ref=:after
+        """).param("t",p.tenantId()).param("u",p.subjectId()).param("after",after)
+        .query(UUID.class).optional().orElseThrow(SourceApiConversation::denied);
     var candidates = db.sql("""
         select p.* from ouf_onboarding.api_conversation p
         where tenant_id=:t and subject_id=:u and (cast(:after as uuid) is null or practice_id>:after)
@@ -114,12 +120,13 @@ public class SourceApiConversation {
                or exists (select 1 from ouf_onboarding.api_conversation_selection s
                           where s.practice_id=p.practice_id and s.completed_at is null))
         order by practice_id limit 65
-        """).param("t", p.tenantId()).param("u", p.subjectId()).param("after", after, java.sql.Types.OTHER)
+        """).param("t", p.tenantId()).param("u", p.subjectId()).param("after", position, java.sql.Types.OTHER)
         .query().listOfRows();
-    var visible = candidates.stream().limit(64).filter(r -> permitted(p, READ, "binding", (String)r.get("binding_ref"), "READ"))
+    var scan=PageWindow.of(candidates,64);
+    var visible = scan.items().stream().filter(r -> permitted(p, READ, "binding", (String)r.get("binding_ref"), "READ"))
           .filter(r -> current(id(r)).map(s -> permitted(p, READ, "source", (String)s.get("source_id"), "READ")).orElse(true))
           .limit(4).toList();
-    boolean scanContinues = candidates.size() == 65;
+    boolean scanContinues = scan.more();
     if (visible.isEmpty() && !scanContinues) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
         input("SOURCE_API_ENDPOINT_REQUIRED", REGISTER_TOOL, "Qual è l’endpoint pubblico? Non incollare credenziali in chat."));
     if (visible.size() == 1 && after == null && !scanContinues) {
@@ -134,8 +141,9 @@ public class SourceApiConversation {
           """).param("p",id(only)).param("t",p.tenantId()).param("contract",RowV2.CONTRACT).query(Boolean.class).single();
       if (!needsChoice) return observe(p, only);
     }
-    boolean more = visible.size() == 4 || scanContinues;
-    var rows = visible.subList(0, Math.min(visible.size(),3)).stream()
+    var window=PageWindow.of(visible,3);
+    boolean more = window.more() || scanContinues;
+    var rows = window.items().stream()
         .map(r -> Map.of("practiceRef", id(r).toString(), "state", r.get("credential_state"))).toList();
     var arguments = new LinkedHashMap<String,Object>();
     arguments.put("practices", rows);
@@ -145,12 +153,15 @@ public class SourceApiConversation {
     rows.forEach(r -> options.add(choice(READ_TOOL, Map.of("view", "OPEN", "practiceRef", r.get("practiceRef")),
         reason, "Riprendi la pratica selezionata.")));
     if (more) {
-      var cursor = visible.size() == 4 ? rows.getLast().get("practiceRef") : id(candidates.get(63)).toString();
+      var boundary=window.more()?window.items().getLast():scan.items().getLast();
+      var cursor=boundary.get("page_ref").toString();
       arguments.put("nextCursor", cursor);
       options.add(choice(READ_TOOL, Map.of("view", "OPEN", "after", cursor), reason, "Leggi altre pratiche."));
     } else options.add(choice(REGISTER_TOOL, null, reason, "Apri una nuova pratica."));
     return answer("PRACTICE_SELECTION_REQUIRED", reason, arguments,
-        SourceApiNext.blocked(reason, "AGENT", options, "Scegli una pratica o inizia una nuova registrazione."));
+        SourceApiNext.blocked(reason, "AGENT", options, rows.isEmpty()
+            ? "Nessuna pratica visibile in questa pagina. Continua con Leggi altre pratiche."
+            : "Scegli una pratica o inizia una nuova registrazione."));
   }
 
   public Map<String,Object> catalogue(PrincipalContext p, UUID practice, String binding, int limit, String after, String correlation) {

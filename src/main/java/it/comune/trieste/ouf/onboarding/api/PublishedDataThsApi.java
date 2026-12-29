@@ -137,17 +137,17 @@ public class PublishedDataThsApi {
         // UDP receives the same token and opens the links with these same scopes.
         body=new PublishedLinks(json,saved,card.path("verifiedTerms"),
             actor.scopes()).project(data,continuation,MAX_BYTES);
-        try {
-          var current=csv.published(actor,UUID.fromString(id));
-          if (!saved.publicationRef().equals(current.publicationRef())) return error(409,"");
-        } catch (SecurityException denied) {
-          return error(404,"");
-        } catch (DomainFailure unavailable) {
-          return error(unavailable.status().is5xxServerError()?503:404,"");
-        }
       } else {
         if (continuation || version!=null) return error(409,"");
         body=project(saved,data,authorization);
+      }
+      try {
+        var current=csv.published(actor,UUID.fromString(id));
+        if (!saved.publicationRef().equals(current.publicationRef())) return error(409,"");
+      } catch (SecurityException denied) {
+        return error(404,"");
+      } catch (DomainFailure unavailable) {
+        return error(unavailable.status().is5xxServerError()?503:404,"");
       }
       return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(body);
     } catch (InterruptedException stopped) {

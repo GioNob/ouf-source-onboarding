@@ -58,30 +58,49 @@ function showIsolations(selector) {
   const reasons={COLUMN_COUNT:'numero di colonne diverso dall’intestazione',
     HEADER_REPEATED:'intestazione ripetuta',DBF_RECORD:'record DBF illeggibile',
     DBF_CELL_ENCODING:'codifica della cella DBF non valida',GEOMETRY_SIZE:'geometria troppo grande'};
-  async function page(offset) {
+  async function page(offset,back=[],skipped=0) {
     previous.disabled=next.disabled=true;
     list.replaceChildren();
     try {
       const response=await ThsSession.read(sessionUrl+'?isolations=1&'+selector+'&offset='+offset,{cache:'no-store'});
+      if ([401,403,404,410].includes(response.status)) {
+        previous.hidden=next.hidden=true;
+        label.textContent='Dettaglio non più accessibile.';
+        return;
+      }
       if (!response.ok) throw Error('PAGE');
       const data=await response.json();
+      const pinned=selector.get('pinned');
+      const after=data.nextOffset ?? offset+data.items.length;
+      if ((pinned && pinned!==data.profileId) || (data.offset!=null && data.offset!==offset)
+          || !Number.isSafeInteger(data.total) || data.total<data.items.length
+          || (data.hasMore && (!Number.isSafeInteger(after) || after<=offset))) throw Error('PAGE');
       if (data.profileId) selector.set('pinned',data.profileId);
+      if (!data.items.length && data.hasMore && skipped<8) {
+        label.textContent='Pagina vuota. Continuo a cercare anomalie visibili…';
+        return await page(after,back,skipped+1);
+      }
       for (const item of data.items) {
         const where=(item.layer?'Layer '+item.layer+', ':'')+'riga '+item.row+(item.column?', colonna '+item.column:'');
         list.append(element('li',where+' — '+(reasons[item.reason] || item.reason)));
       }
-      label.textContent=data.total ? 'Anomalie da '+(offset+1)+' a '+(offset+data.items.length)+' di '+data.total+'.'
+      label.textContent=!data.items.length && data.hasMore
+        ? 'Nessuna anomalia visibile in questa pagina. Continua con Successive.'
+        : data.partial ? 'Anomalie visibili · almeno '+data.total+'.'
+        : data.items.length ? 'Anomalie da '+(offset+1)+' a '+(offset+data.items.length)+' di '+data.total+'.'
+        : offset ? 'Nessun’altra anomalia visibile.'
         : data.profileId?'Nessuna anomalia registrata.':'Il profilo non è ancora disponibile. Riprova dopo l’analisi.';
-      previous.hidden=offset===0;
-      previous.onclick=()=>page(offset-50);
+      if (skipped) label.textContent+=' Lettura continuata dopo una pagina vuota.';
+      previous.hidden=!back.length;
+      previous.onclick=()=>page(back.at(-1),back.slice(0,-1));
       next.hidden=!data.hasMore && !!data.profileId;
       next.textContent=data.hasMore?'Successive':'Verifica di nuovo';
-      next.onclick=()=>page(data.hasMore?offset+data.items.length:0);
+      next.onclick=()=>data.hasMore?page(after,[...back,offset]):page(0);
     } catch {
       label.textContent='Dettaglio non disponibile. Verifica la sessione e riprova.';
       next.hidden=false;
       next.textContent='Riprova';
-      next.onclick=()=>page(offset);
+      next.onclick=()=>page(offset,back);
     } finally { previous.disabled=next.disabled=false; }
   }
   next.onclick=()=>page(0);

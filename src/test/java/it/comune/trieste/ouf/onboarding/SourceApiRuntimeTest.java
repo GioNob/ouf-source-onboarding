@@ -150,6 +150,36 @@ class SourceApiRuntimeTest {
 
   @SuppressWarnings("unchecked") static Map<String,Object> map(Object value) { return (Map<String,Object>)value; }
 
+  @Test void emptyPracticeWindowsNeverDiscloseIdsAndRecheckAccessOnContinuation() {
+    var p=principal(ALICE,SourceApiConversation.READ);
+    db.sql("""
+        insert into ouf_onboarding.api_conversation
+          (practice_id,tenant_id,subject_id,binding_ref,custody_slot,credential_state,credential_challenge,credential_expires_at)
+        select lpad(to_hex(n),32,'0')::uuid,:t,:u,:b,'slot-'||n,'CREDENTIAL_REQUIRED',gen_random_uuid(),now()
+        from generate_series(1,10001) n
+        """).param("t",TENANT).param("u",ALICE).param("b",BINDING).update();
+    setGrants(false);
+    var first=conversation.open(p,null,null);
+    assertThat(first).containsEntry("practices",List.of()).containsEntry("hasMore",true);
+    var next=UUID.fromString((String)first.get("nextCursor"));
+    assertThat(next).isNotEqualTo(new UUID(0,64));
+    expect(()->conversation.open(principal(BOB,SourceApiConversation.READ),null,next),"ONB_API_AUTHORIZATION_DENIED");
+    expect(()->conversation.open(p,null,UUID.randomUUID()),"ONB_API_AUTHORIZATION_DENIED");
+    setGrants(true);
+    var second=conversation.open(p,null,next);
+    assertThat(second.toString()).contains(new UUID(0,65).toString(),new UUID(0,67).toString())
+        .doesNotContain(new UUID(0,68).toString());
+    var after=UUID.fromString((String)second.get("nextCursor"));
+    setGrants(false);
+    assertThat(conversation.open(p,null,after)).containsEntry("practices",List.of()).containsEntry("hasMore",true);
+    db.sql("delete from ouf_onboarding.api_conversation where practice_id>:a and practice_id<:b")
+        .param("a",new UUID(0,67)).param("b",new UUID(0,10001)).update();
+    setGrants(true);
+    var last=conversation.open(p,null,after);
+    assertThat(last).containsEntry("hasMore",false).doesNotContainKey("nextCursor");
+    assertThat(last.toString()).contains(new UUID(0,10001).toString());
+  }
+
   @Test void d109OwnerRailKeepsBothCollectionsOrderedAndRequiresSeparateTimeZeroReceipts() throws Exception {
     setGrants(true);
     var p=principal(ALICE,SourceApiConversation.REGISTRATION,SourceApiConversation.READ,SourceApiConversation.SELECT,SourceApiConversation.CADENCE,
@@ -406,7 +436,11 @@ class SourceApiRuntimeTest {
     notices.signal(TENANT,"s",signal);
     assertThat(notices.visible(principal(ALICE,SourceApiConversation.READ),20)).isEmpty();
     assertThat(notices.visible(parent.principal(),20)).hasSize(1);
+    var cursor=(UUID)notices.visible(parent.principal(),20).getFirst().get("noticeId");
+    assertThat(notices.page(parent.principal(),"OPEN",1,cursor)).containsEntry("hasMore",false);
+    expect(()->notices.page(parent.principal(),"OPEN",1,UUID.randomUUID()),"ONB_API_AUTHORIZATION_DENIED");
     setGrants(false);
+    expect(()->notices.page(parent.principal(),"OPEN",1,cursor),"ONB_API_AUTHORIZATION_DENIED");
     assertThat(notices.visible(parent.principal(),20)).isEmpty();
     assertThat(db.sql("select state from ouf_onboarding.api_conversation_schema_notice").query(String.class).single()).isEqualTo("OPEN");
     setGrants(true);

@@ -168,3 +168,10 @@ test('sessione THS completa: un 503 non blocca le azioni degli altri moduli e il
   assert.equal(reads.filter(r=>r==='api/quarantine').length,1);
   assert.equal(reads.filter(r=>r==='api/discovery').length,2);
 });
+
+test('nessuna conclusione negativa su un elenco troncato',async()=>{
+  const views=await page(async url=>url.endsWith('discovery')?
+    {...reply([]),json:async()=>({items:[],truncated:true,canWrite:true})}:denied);
+  assert.match(views.discovery.text,/limitato/);
+  assert.doesNotMatch(views.discovery.text,/Nessuna scelta/);
+});

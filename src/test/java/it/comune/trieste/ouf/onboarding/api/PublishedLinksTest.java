@@ -35,6 +35,17 @@ class PublishedLinksTest {
     return page;
   }
 
+  @Test void filteredContinuationPreservesTheGroupAndCursor() throws Exception {
+    var page=page(property("record","p","1"),property("detail","p","x"));
+    ((ObjectNode)page.at("/items/0")).remove("properties");
+    var group=(ObjectNode)page.at("/items/0/groups/0");
+    group.putArray("objects");
+    group.put("nextCursor","a".repeat(107));
+    assertThat(project(page).at("/group/nextCursor")).isEqualTo(group.get("nextCursor"));
+    group.putNull("nextCursor");
+    assertThat(project(page).at("/group/objects")).isEmpty();
+  }
+
   @Test void theRowsThatWaitAreCountedAndNothingElseOfThem() throws Exception {
     var page=page(property("record","p","1"),property("detail","p","x"));
     for (int held:new int[]{0,8}) assertThat(project(page.put("heldRows",held)).path("heldRows").intValue()).isEqualTo(held);

@@ -67,10 +67,14 @@ public final class OpenData {
     var history=out.putArray("history");
     delivery.db.sql("""
         select actor,kind,recorded_at,review_office from ouf_onboarding.csv_open_data_history
-        where tenant_id=:t and source_id=:s order by id desc limit 100
+        where tenant_id=:t and source_id=:s order by id desc limit 101
         """).param("t",delivery.tenant).param("s",p.source()).query((r,i)->JSON.createObjectNode()
             .put("actor",r.getString(1)).put("kind",r.getString(2)).put("at",r.getTimestamp(3).toInstant().toString())
             .put("reviewOffice",r.getString(4))).list().forEach(history::add);
+    if(history.size()>100) {
+      history.remove(100);
+      out.put("historyTruncated",true);
+    }
     if(!j.has("state") || !p.ref().equals(j.at("/state/bundleRef").asText()) || !delivery.imported())
       return out.put("waiting",true);
     out.set("state",j.get("state"));
@@ -230,7 +234,7 @@ public final class OpenData {
     var part=body.path("part").asText();
     var cursor=body.required("cursor");
     require(body.size()==5 && Set.of("FILE","HELD","OUT").contains(part)
-        && (cursor.isNull() || cursor.isTextual() && cursor.asText().length()<=4096),OpenDataRule.INVALID);
+        && (cursor.isNull() || cursor.isTextual() && !cursor.asText().isBlank() && cursor.asText().length()<=4096),OpenDataRule.INVALID);
     var j=delivery.read(p.source(),false);
     fresh(prepared(j) && card(j).equals(body.path("cardHash").textValue())
         && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText()));
@@ -254,7 +258,9 @@ public final class OpenData {
     }
     fresh(headers.equals(page.get("header")) && CONTRACT.equals(page.path("contract").asText()) && query.get("draftHash").equals(page.get("draftHash"))
         && page.size()==5 && page.path("header").isArray() && page.path("items").isArray() && page.get("items").size()<=50
-        && page.has("nextCursor"));
+        && (page.path("nextCursor").isNull() || page.path("nextCursor").isTextual()
+            && !page.path("nextCursor").asText().isBlank() && page.path("nextCursor").asText().length()<=4096
+            && !cursor.equals(page.get("nextCursor"))));
     for(var row:page.get("items")) {
       uuid(row.path("id"));
       fresh(row.size()==4 && row.path("values").isArray() && row.path("signals").isArray()

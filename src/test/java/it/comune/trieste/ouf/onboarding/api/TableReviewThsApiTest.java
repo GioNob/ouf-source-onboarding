@@ -84,6 +84,15 @@ class TableReviewThsApiTest {
     login.clear();
   }
 
+  private boolean filtered;
+  @Test void emptyPageStillLeadsToTheNextColumns() throws Exception {
+    filtered=true;
+    var mvc=mvc(8192);
+    var first=card(mvc);
+    assertThat(first.at("/card/items")).isEmpty();
+    assertThat(read(mvc,first.at("/card/nextCursor").asText()).at("/card/items/0/ordinal").asInt()).isEqualTo(8);
+  }
+
   @Test void readsEachCursorAndForwardsCommandsWithTheirExactRevisionAndKey() throws Exception {
     var mvc = mvc(8192);
     JsonNode first = card(mvc);
@@ -444,6 +453,7 @@ class TableReviewThsApiTest {
         members.addObject().put("ordinal", 1).put("role", "lon");
       }
     }
+    if (filtered && offset == 0) items.removeAll();
     if (offset == 0) draft.put("nextCursor", CURSOR);
     return draft;
   }

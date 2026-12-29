@@ -159,7 +159,9 @@ public class CertificateSettings {
   }
 
   public Map<String,Object> page(String tenant) {
-    return Map.of("changes",history(tenant,20),"fields",fields,"inventory",inventory,"report",observations());
+    var window=PageWindow.of(history(tenant,21),20);
+    return Map.of("changes",window.items(),"historyTruncated",window.more(),
+        "fields",fields,"inventory",inventory,"report",observations());
   }
 
   public void change(PrincipalContext actor,UUID key,int expected,JsonNode value) {

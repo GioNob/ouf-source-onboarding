@@ -486,3 +486,18 @@ test('Excel · una risposta incoerente non scatena un ciclo di attesa',async()=>
   assert.equal(p.calls.length,1);
   assert.ok(![...p.timers.values()].some(delay=>delay>=5000));
 });
+
+test('Excel · attraversa una pagina filtrata e non lascia i conteggi dopo una revoca',async()=>{
+  const base={revision:2,phase:'DRAFT',items:[],semanticReviewRequired:false,allowedActions:['submit']};
+  const p=await surface('table-review',undefined,path=>path.includes('cursor=p2')?
+    card({...base,items:[{ordinal:10001,name:'Colonna',disposition:{kind:'OPEN'}}],nextCursor:'p3'})
+    :card({...base,nextCursor:'p2'}));
+  await tick();
+  assert.equal(p.calls.length,2);
+  assert.match(p.get('page-label').textContent,/continu/i);
+  p.answer(()=>403);
+  await p.get('next').onclick();
+  assert.equal(p.get('view').hidden,true);
+  assert.equal(p.get('page-label').textContent,'');
+  assert.equal(p.get('columns').children.length,0);
+});

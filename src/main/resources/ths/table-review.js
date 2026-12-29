@@ -353,7 +353,8 @@
       permanent:data?.retryable===false || response.headers.get('X-OUF-Startup')==='invalid'});
   }
 
-  async function load(index, options, refreshSemantic = index === 0) {
+  async function load(index, options, refreshSemantic = index === 0, skipped = 0) {
+    const forward=index>=page || index===0;
     const cursor = cursors[index];
     const payload = await request(api + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), options);
     const fresh = payload.card;
@@ -371,10 +372,16 @@
     cursors.length = page + 1;
     if (fresh.nextCursor && !cursors.includes(fresh.nextCursor)) cursors.push(fresh.nextCursor);
     else if (fresh.nextCursor) throw new Error('Il cursore della scheda non avanza.');
+    if (forward && !fresh.items.length && fresh.nextCursor && skipped<8) {
+      status('Pagina vuota. Continuo a cercare colonne visibili…');
+      return load(index+1,options,refreshSemantic,skipped+1);
+    }
     $('previous').disabled = !page;
     $('next').disabled = !fresh.nextCursor;
     const total = Number.isSafeInteger(card.counts?.total) ? ` · ${card.counts.total} colonne nella tabella` : '';
-    $('page-label').textContent = `Pagina ${page + 1} · ${card.items.length} colonne` + total;
+    $('page-label').textContent = 'Pagina '+(page+1)+' · '+card.items.length+' colonne'+total
+      + (skipped ? ' · Lettura continuata dopo una pagina vuota.' : '')
+      + (!card.items.length && fresh.nextCursor ? '. Nessuna colonna visibile qui. Continua con la pagina successiva.' : '');
     $('columns').replaceChildren();
     renderClass();
     for (const item of card.items) renderColumn(item);
@@ -422,7 +429,19 @@
     busy = true;
     status('Aggiornamento della scheda in corso…');
     try { await task(); }
-    catch (error) { reloadRequired = true; ThsSession.turn('unknown'); status(error.message, true); }
+    catch (error) {
+      if ([401,403,404].includes(error.httpStatus)) {
+        $('view').hidden=true;
+        $('page-label').textContent='';
+        for (const id of ['columns','class-content','semantic-content']) $(id).replaceChildren();
+        cursors=[null];
+        page=0;
+        card=semantic=null;
+      }
+      reloadRequired = true;
+      ThsSession.turn('unknown');
+      status(error.message, true);
+    }
     finally { busy = false; $('view').disabled = reloadRequired; }
   }
 

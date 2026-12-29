@@ -35,6 +35,7 @@ function start(data,preview={},io={}) {
     if (url.endsWith('prepare') && io.prepare) return io.prepare(sent);
     if (url.endsWith('stop') && io.stop) return io.stop(sent);
     if (url.endsWith('preview')) {
+      if (io.previewPage) return {ok:true,json:async()=>io.previewPage(sent)};
       if (io.previewError) return {ok:false,status:io.previewError};
       if (preview===409) return {ok:false,status:409};
       return {ok:true,json:async()=>({draftHash:'draft',header:['id','a'],items:preview[sent.part] || []})};
@@ -565,8 +566,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
   same(session,'69d9e96f3ad95b16d067aa64bddc9140aa73d08de78eb159a7a8573e7961bca0',
     'ff3abf3799afab70de3f1686ec094d199927c39ee5526bfa5628a97f2099267d');
-  same(page,'16a21209d2d0c03e4ebf0f9fa55ea316be1962620078ebd41bb79e28d21073d0',
-    '1754db9ce5ad76b0c2a99eb5df2fd5001b27eea69342aac545d998f90e9f7b9c');
+  same(page,'d468227d34471296b23ca181df3cd342c7e3b66db9ba91738e6bb0a8d1384e5b',
+    '39b188d66ea809dfa2c61c5d65cf7b02d4262493810f28563b6a56be2ca1fac2');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
@@ -771,4 +772,15 @@ test('edizione pubblicata, ora italiana, sole colonne online e indirizzo stabile
   const link=p.find(data.state.published.url);
   assert.match(p.text(),/Aggiornato alle 10:15, 1 colonna\. Il link può mostrare la versione precedente per circa un minuto/);
   assert.equal(new URL(link.href).searchParams.get('edizione'),data.state.published.publishedAt);
+});
+
+test('una pagina vuota della bozza non conclude il file',async()=>{
+  const p=start(draft,{}, {previewPage:({cursor})=>({draftHash:'draft',header:['id','a'],
+    items:cursor?[{id:'a',values:['Ultimo']}]:[],nextCursor:cursor?null:'following'})});
+  await wait();
+  await p.click('Vedi il file');
+  assert.match(p.text(),/Lettura continuata/);
+  assert.equal(p.calls.at(-1).sent.cursor,'following');
+  assert.match(p.text(),/Ultimo/);
+  assert.equal(p.find('Pagina successiva'),undefined);
 });

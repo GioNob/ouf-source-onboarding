@@ -12,6 +12,8 @@
     422: 'Questa riga è troppo grande per la pagina. Riprovare non serve. I dati restano pubblicati.',
     503: 'Il servizio non è disponibile. Riprova più tardi.'
   };
+  // A continuation proves progress, even after filtering. Bound work per gesture.
+  const visited=new Set(), maxSkips=8;
   let cursor, identity, verified, loading=false, linkedPage=false, withdrawn=false;
   function child(parent, tag, text) {
     const node=document.createElement(tag);
@@ -71,13 +73,15 @@
     const button=child(cell,'button','Mostra altri');
     button.type='button';
     button.setAttribute('aria-label','Mostra altri elementi di '+group.title+' per la riga '+row);
+    const seen=new Set([group.nextCursor]);
     let next=group.nextCursor, failures=0, timer;
-    button.onclick=async()=>{
+    button.onclick=()=>loadGroup(0);
+    async function loadGroup(skipped) {
       if (loading || !next || withdrawn || waiting()) return;
       clearTimeout(timer);
       loading=button.disabled=true;
       const status=byId('status');
-      let failed=false;
+      let failed=false,advance=false;
       status.textContent='Caricamento degli elementi collegati…';
       try {
         const query=new URLSearchParams({practice,groupCursor:next});
@@ -98,15 +102,24 @@
           return stop(response.status);
         }
         const data=await response.json();
-        if (data.identity!==identity || data.group?.path!==group.path || !data.group.objects.length)
+        if (withdrawn || data.identity!==identity || data.group?.path!==group.path ||
+            !Array.isArray(data.group.objects) || seen.has(data.group.nextCursor))
           return stop(409);
         const first=showObjects(list,data.group.objects,data.headings);
         failures=0;
         next=data.group.nextCursor;
         button.hidden=!next;
-        first.tabIndex=-1;
-        first.focus();
-        status.textContent='Altri elementi caricati per la riga '+row+'.';
+        if (next) seen.add(next);
+        if (!first) {
+          advance=next && skipped<maxSkips;
+          status.textContent=next ? 'Nessun elemento visibile in questa pagina. Continua con Mostra altri.'
+            : 'Fine degli elementi collegati per la riga '+row+'.';
+          if (!next) { title.tabIndex=-1; title.focus(); }
+        } else {
+          first.tabIndex=-1;
+          first.focus();
+          status.textContent=(skipped?'Lettura continuata dopo una pagina vuota. ':'')+'Altri elementi caricati per la riga '+row+'.';
+        }
       } catch {
         failed=true;
         status.textContent='Caricamento in pausa. Riprovo automaticamente.';
@@ -115,7 +128,8 @@
         loading=button.disabled=false;
         if (failed) button.focus();
       }
-    };
+      if (advance) return loadGroup(skipped+1);
+    }
   }
   // Public columns that are not here, with the reason known since the approval. A missing permission is another matter.
   function linksText(outside) {
@@ -156,6 +170,7 @@
   }
   function stop(status) {
     byId('linked').textContent = '';
+    byId('held').textContent = '';
     rows.replaceChildren();
     head.replaceChildren();
     byId('grid').hidden = more.hidden = true;
@@ -165,13 +180,14 @@
     byId('title').textContent = 'I tuoi dati pubblicati';
     byId('status').textContent = withdrawn ? '' : messages[status] || messages[503];
   }
-  async function load() {
+  async function load(skipped=0) {
+    let advance=false;
     if (more.disabled || loading || waiting()) return;
     if (rowTimer) clearTimeout(rowTimer);
     rowTimer=null;
     loading=more.disabled=true;
     ThsSession.publication('rows','loading');
-    byId('status').textContent = 'Caricamento in corso…';
+    byId('status').textContent = skipped ? 'Pagina vuota. Continuo a cercare righe visibili…' : 'Caricamento in corso…';
     try {
       const query = new URLSearchParams({practice});
       if (cursor) query.set('cursor', cursor);
@@ -193,7 +209,9 @@
       }
       const data = await response.json();
       if (withdrawn) return stop(); // The answer left before the withdrawal.
-      if ((!data.groups && !data.columns.length) || !data.count) return stop(404);
+      if (data.nextCursor && visited.has(data.nextCursor)) return stop(409);
+      if (!data.nextCursor && !rows.children.length && !data.rows.length && !data.count) return stop(404);
+      if (!data.groups && !data.columns.length && data.rows.length) return stop(404);
       if (cursor && linkedPage!==!!data.groups) return stop(409);
       if (!data.identity || data.verified.length !== data.columns.length) return retry();
       if (cursor && identity !== data.identity) return stop(409);
@@ -263,14 +281,22 @@
       rowFailures=0;
       ThsSession.publication('rows','published');
       cursor = data.nextCursor;
+      if (cursor) visited.add(cursor);
       byId('grid').hidden = false;
       more.textContent = 'Mostra altre righe';
       more.hidden = !cursor;
-      byId('status').textContent = 'Righe mostrate ' + rows.children.length + ' di ' + data.count;
+      const shown=rows.children.length;
+      advance=!data.rows.length && cursor && skipped<maxSkips;
+      const incomplete=cursor && shown>=data.count;
+      byId('status').textContent = 'Righe mostrate ' + shown + (incomplete ? ' · almeno '+shown : ' di '+data.count)
+        + (skipped && data.rows.length ? '. Lettura continuata dopo una pagina vuota.' : '')
+        + (!data.rows.length && cursor ? '. Nessuna riga visibile in questa pagina. Continua con Mostra altre righe.' : '')
+        + (!cursor && shown<data.count ? '. Lettura incompleta. Riapri la pratica per aggiornare i dati.' : '');
     } catch { retry(); }
     finally { loading=false; more.disabled = more.hidden; }
+    if (advance) return load(skipped+1);
   }
-  more.onclick = load;
+  more.onclick = ()=>load();
   const visibility=byId('visibility');
   if (visibility?.dataset?.enabled!=='true') {
     load();
