@@ -264,12 +264,10 @@ class RecoveriesThs {
     else if (error instanceof IllegalArgumentException) status=400;
     else if (error instanceof AnalysisMandate.Failure mandate) {
       status=mandate.error.status;
-      if (mandate.retryAfter!=null) after=it.comune.trieste.ouf.onboarding.application.RowRetry.hint(
-          List.of(mandate.retryAfter),java.time.Instant.now());
+      after=ThsRetryAfter.seconds(mandate.retryAfter);
     }
     else if (DatabaseFailure.classify(error)==DatabaseFailure.TEMPORARY) status=503;
     var reply=ResponseEntity.status(status).cacheControl(CacheControl.noStore());
-    if (after>0) reply.header(HttpHeaders.RETRY_AFTER,Integer.toString(after));
-    return reply.build();
+    return ThsRetryAfter.apply(reply,after).build();
   }
 }

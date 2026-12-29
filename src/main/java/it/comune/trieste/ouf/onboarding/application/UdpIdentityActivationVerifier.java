@@ -68,7 +68,8 @@ public class UdpIdentityActivationVerifier {
   static final class TransientFailure extends DomainFailure {
     final int retryAfterSeconds;
     TransientFailure(String code,int retryAfterSeconds){
-      super(HttpStatus.SERVICE_UNAVAILABLE,code,"UDP identity verification temporarily unavailable");
+      super(HttpStatus.SERVICE_UNAVAILABLE,code,"UDP identity verification temporarily unavailable",
+          java.util.Map.of("retryable",true,"retryAfter",retryAfterSeconds));
       this.retryAfterSeconds=retryAfterSeconds;
     }
   }

@@ -187,7 +187,7 @@ public class CodelistDoubtsThsApi {
       default -> "THS_UNAVAILABLE";
     };
     var response=ResponseEntity.status(status).cacheControl(CacheControl.noStore());
-    if (status==503) response.header("Retry-After",retryAfter.matches("[0-9]{1,5}")?retryAfter:"5");
+    if (status==503) ThsRetryAfter.withDefault(response,ThsRetryAfter.seconds(retryAfter));
     return response.body(Map.of("code",code));
   }
 }

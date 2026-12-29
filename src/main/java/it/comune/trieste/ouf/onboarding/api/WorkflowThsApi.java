@@ -93,7 +93,7 @@ public class WorkflowThsApi {
       if(!(card instanceof ObjectNode)||!id.toString().equals(card.path("challenge_id").textValue()))
         throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_REVIEW_INVALID");
     }
-    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("card",card,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
+    return ThsRetryAfter.apply(ResponseEntity.ok(),ThsRetryAfter.seconds(response.retryAfter())).cacheControl(CacheControl.noStore()).body(Map.of("card",card,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
   }
 
   static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf) {
@@ -102,7 +102,7 @@ public class WorkflowThsApi {
 
   private static ResponseEntity<?> staleCard(JsonNode failure,CsrfToken csrf,String retryAfter) {
     var response=ResponseEntity.status(412).cacheControl(CacheControl.noStore());
-    if (retryAfter.matches("[0-9]{1,10}")) response.header("Retry-After",retryAfter);
+    ThsRetryAfter.apply(response,ThsRetryAfter.seconds(retryAfter));
     var reply=new LinkedHashMap<String,Object>();
     reply.put("code","THS_REVIEW_STALE_CARD");
     if (csrf!=null) {
@@ -306,15 +306,13 @@ public class WorkflowThsApi {
   }
   private static ResponseEntity<String> upstream(OwnerResponse response){
     int status=response.statusCode();
-    if(RowRetry.temporary(status) && !response.retryAfter().isBlank()) {
-      int seconds=RowRetry.hint(java.util.List.of(response.retryAfter()),java.time.Instant.now());
-      if(seconds>0) return ResponseEntity.status(status).header("Retry-After",Integer.toString(seconds))
-          .cacheControl(CacheControl.noStore()).build();
-    }
+    int seconds=ThsRetryAfter.seconds(response.retryAfter());
+    if(RowRetry.temporary(status) && seconds>0)
+      return ThsRetryAfter.apply(ResponseEntity.status(status),seconds).cacheControl(CacheControl.noStore()).build();
     if(status<200||status>=500||status>=300&&status<400)
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_WORKFLOW_OWNER_UNAVAILABLE");
     var reply=ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
-    if (response.retryAfter().matches("[0-9]{1,10}")) reply.header("Retry-After",response.retryAfter());
+    ThsRetryAfter.apply(reply,seconds);
     return reply.body(response.body());
   }
   static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{

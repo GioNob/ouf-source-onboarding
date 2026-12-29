@@ -243,8 +243,8 @@ public class ManagedFilePickerPage {
         if(busy || startup) {
           var after=connection.getHeaderField("Retry-After");
           var reply=ResponseEntity.status(code).cacheControl(CacheControl.noStore())
-              .header("X-Upload-Version",Long.toString(generation+1))
-              .header("Retry-After",after==null?"5":after);
+              .header("X-Upload-Version",Long.toString(generation+1));
+          ThsRetryAfter.withDefault(reply,ThsRetryAfter.seconds(after));
           if(startup) return reply.header("X-OUF-Startup","waiting").build();
           return reply.body(busy(after,format).getBody());
         }
@@ -273,8 +273,7 @@ public class ManagedFilePickerPage {
         var reply=ResponseEntity.status(code >= 400 && code < 600 ? code : 502).cacheControl(CacheControl.noStore());
         if(it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(code)) {
           var hint=connection.getHeaderField("Retry-After");
-          if(hint!=null) reply.header("Retry-After",Integer.toString(it.comune.trieste.ouf.onboarding.application.RowRetry.hint(
-              java.util.List.of(hint),java.time.Instant.now())));
+          ThsRetryAfter.apply(reply,ThsRetryAfter.seconds(hint));
         }
         return reply.build();
       }
@@ -341,8 +340,8 @@ public class ManagedFilePickerPage {
 
   private static ResponseEntity<Map<String,String>> busy(String after,ManagedFileContentInspector.Format format) {
     var reason=ExcelTables.busy();
-    return ResponseEntity.status(reason.status()).cacheControl(CacheControl.noStore())
-        .header("Retry-After",after==null?"5":after)
+    return ThsRetryAfter.withDefault(ResponseEntity.status(reason.status()),ThsRetryAfter.seconds(after))
+        .cacheControl(CacheControl.noStore())
         .body(Map.of("code",format.spatial()?"ONB_SHP_BUSY":reason.code(),"detail",
             format.spatial()?"Il lettore geografico è occupato. Riprova tra poco.":reason.getMessage()));
   }

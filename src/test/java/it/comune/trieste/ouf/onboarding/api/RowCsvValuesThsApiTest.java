@@ -68,6 +68,15 @@ class RowCsvValuesThsApiTest {
     verifyNoInteractions(reviews);
   }
 
+  @Test void declaredRateLimitWithoutAnExtraRetryFlagKeepsItsDuration() throws Exception {
+    doThrow(new DomainFailure(HttpStatus.TOO_MANY_REQUESTS,"BUSY","private",Map.of("retryAfter",3600)))
+        .when(reviews).humanValues(actor,id,0);
+    var reply=ask("?from=0");
+    assertThat(reply.getStatus()).isEqualTo(503);
+    assertThat(reply.getHeader("Retry-After")).isEqualTo("3600");
+    assertThat(reply.getContentAsString()).doesNotContain("private");
+  }
+
   @Test void everyFailureHasItsOwnOutcomeAndNoDetail() throws Exception {
     var cases=new LinkedHashMap<RuntimeException,String>();
     cases.put(new SecurityException("segreto"),"404 CSV_VALUES_NOT_VISIBLE");

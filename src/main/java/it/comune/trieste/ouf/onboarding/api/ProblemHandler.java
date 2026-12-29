@@ -14,13 +14,11 @@ public class ProblemHandler {
   @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure e,HttpServletRequest request){
     if (ThsErrors.isPage(request,request.getRequestURI())) return ThsErrors.html(e.status().value(),
         !Boolean.FALSE.equals(e.properties().get("retryable")),
-        e.properties().get("retryAfter") instanceof Number seconds ? Math.max(0,seconds.intValue()) : 0);
+        (int)Math.min(Integer.MAX_VALUE,ThsRetryAfter.seconds(e)));
     ProblemDetail p=ProblemDetail.forStatusAndDetail(e.status(),e.getMessage());p.setType(URI.create("urn:ouf:onboarding:error:"+e.code().toLowerCase().replace('_','-')));p.setTitle(e.code());e.properties().forEach(p::setProperty);p.setProperty("code",e.code());p.setProperty("correlationId",correlation(request));return waiting(ResponseEntity.status(e.status()),e).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(p);}
   /** A wait says for how long, in the header too. */
   static ResponseEntity.BodyBuilder waiting(ResponseEntity.BodyBuilder reply,DomainFailure e){
-    if(Boolean.TRUE.equals(e.properties().get("retryable")) && e.properties().get("retryAfter") instanceof Number seconds)
-      reply.header(HttpHeaders.RETRY_AFTER,Long.toString(seconds.longValue()));
-    return reply;
+    return ThsRetryAfter.apply(reply,ThsRetryAfter.seconds(e));
   }
   // Only fixed application codes can cross this boundary. Parser messages can include file contents.
   private static final java.util.Set<String> REQUEST_CODES=java.util.Set.of(
@@ -78,8 +76,15 @@ public class ProblemHandler {
   }
   @ExceptionHandler(DataAccessException.class) ResponseEntity<?> database(DataAccessException e,HttpServletRequest request){return infrastructure("ONB_PERSISTENCE_FAILURE","The onboarding persistence operation failed",e,request);}
   @ExceptionHandler(RestClientException.class) ResponseEntity<?> downstream(RestClientException e,HttpServletRequest request){return infrastructure("ONB_DEPENDENCY_FAILURE","A required governed dependency failed",e,request);}
-  private static ResponseEntity<?> infrastructure(String code,String detail,Exception ignored,HttpServletRequest request){
-    if (ThsErrors.isPage(request,request.getRequestURI())) return ThsErrors.html(503);
-    ProblemDetail p=ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,detail);p.setTitle(code);p.setProperty("code",code);p.setProperty("correlationId",correlation(request));return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(p);}
+  private static ResponseEntity<?> infrastructure(String code,String detail,Exception failure,HttpServletRequest request){
+    int after=ThsRetryAfter.infrastructureDelay(failure);
+    if (ThsErrors.isPage(request,request.getRequestURI())) return ThsErrors.html(503,true,after);
+    ProblemDetail p=ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,detail);
+    p.setTitle(code);
+    p.setProperty("code",code);
+    p.setProperty("correlationId",correlation(request));
+    return ThsRetryAfter.apply(ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE),after)
+        .contentType(MediaType.APPLICATION_PROBLEM_JSON).body(p);
+  }
   private static String correlation(HttpServletRequest r){return CorrelationFilter.get(r);}
 }

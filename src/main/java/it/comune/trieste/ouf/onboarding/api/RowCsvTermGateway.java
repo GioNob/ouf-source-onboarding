@@ -37,7 +37,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
     if(status>=500 && (code.contains("INTEGRITY") || code.contains("INVALID") || code.contains("MISMATCH")))
       return new Refusal("CSV_TERM_INTEGRITY",null);
     if(Set.of(408,425,429,500,502,503,504).contains(status))
-      return new Refusal("WAITING",Duration.ofSeconds(RowRetry.hint(List.of(after),Instant.now())));
+      return new Refusal("WAITING",Duration.ofSeconds(ThsRetryAfter.seconds(after)));
     if(status==401) return new Refusal("LOGIN_REQUIRED",null);
     if(status==403) return new Refusal("REVOKED",null);
     if(status==404 && "PROPOSAL_RECEIPT_NOT_FOUND".equals(code)) return new Refusal(code,null);
@@ -50,7 +50,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
         "SEM_REVIEW_BATCH_ITEMS_NOT_READY").contains(code)
         || status==412 && Set.of("SEM_REVIEW_BATCH_STALE_CARD","DRAFT_VERSION_CONFLICT").contains(code)
         || status==422 && Set.of("SEM_REVIEW_BATCH_ITEMS_NOT_READY","CURRENT_GREEN_VALIDATION_REQUIRED").contains(code))
-      return new Refusal(code,Duration.ofSeconds(RowRetry.hint(List.of(after),Instant.now())));
+      return new Refusal(code,Duration.ofSeconds(ThsRetryAfter.seconds(after)));
     if((status==409 || status==422) && "SEM_REVIEW_BATCH_ENUM_INCOMPLETE".equals(code))
       return new Refusal("CSV_TERM_VALUES_INCOMPLETE",null);
     if(status==422) return new Refusal("SEM_REVIEW_BATCH_TOO_LARGE".equals(code)?"CSV_TERM_GROUP_LIMIT":"CSV_TERM_INCOMPATIBLE",null);
@@ -117,7 +117,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
   @Override public JsonNode decide(String batch,ObjectNode body) { return call(THS+batch+"/decision",null,body); }
   @Override public JsonNode search(String query,String domain) {
     return call("/api/semantic/v1/search?q="+URLEncoder.encode(query,StandardCharsets.UTF_8)
-        +"&domain="+URLEncoder.encode(domain,StandardCharsets.UTF_8)+"&type=PROPERTY&status=ACTIVE&limit=100",null,null);
+        +"&domain="+URLEncoder.encode(domain,StandardCharsets.UTF_8)+"&type=PROPERTY&status=ACTIVE&limit="+SEARCH_LIMIT,null,null);
   }
   @Override public JsonNode published(List<String> revisions) {
     var out=json.createObjectNode();

@@ -110,7 +110,7 @@ class PublishedDataThsApiTest {
           new RowCsvPractice.Published("saved","kind","pub","File",Map.of("a","A","b","B","x","hidden"),json.createObjectNode(),List.of("specie")));
       assertThat(api.rows(request).getStatusCode().value()).isEqualTo(404);
       assertThat(sent.get()).isNull();
-      when(terms.verify(any(),eq("Bearer human"))).thenAnswer(call->{
+      when(terms.verify(any(),eq("Bearer human"),any())).thenAnswer(call->{
         call.<ObjectNode>getArgument(0).putObject("verifiedTerms").putObject("a").put("labelIt","Titolo");
         return true;
       }).thenReturn(false);
@@ -167,7 +167,7 @@ class PublishedDataThsApiTest {
           ()->{
             status.set(200);
             replacement.set(page);
-            when(terms.verify(any(),eq("Bearer human"))).thenAnswer(call->{
+            when(terms.verify(any(),eq("Bearer human"),any())).thenAnswer(call->{
               call.<ObjectNode>getArgument(0).putObject("verifiedTerms").putObject("a")
                   .put("descriptionIt","d".repeat(6000)).put("labelIt","a".repeat(118)+"\uD83C\uDF33".repeat(6000));
               return true;

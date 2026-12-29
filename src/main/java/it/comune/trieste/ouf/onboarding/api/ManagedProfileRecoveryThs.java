@@ -70,8 +70,10 @@ public class ManagedProfileRecoveryThs {
     if(body==null)builder.GET();else builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body));
     CompletableFuture<HttpResponse<byte[]>> pending=http.sendAsync(builder.build(),info->new BoundedBody());
     try{var response=pending.get(15,TimeUnit.SECONDS);int code=response.statusCode();
-      if(code<200||code>=500||code>=300&&code<400)throw new IOException();
-      return ResponseEntity.status(code).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(new String(response.body(),java.nio.charset.StandardCharsets.UTF_8));
+      if(code<200||code>=300&&code<400)throw new IOException();
+      var reply=ThsRetryAfter.apply(ResponseEntity.status(code).cacheControl(CacheControl.noStore()),ThsRetryAfter.seconds(response));
+      if(code>=500) return reply.build();
+      return reply.contentType(MediaType.APPLICATION_JSON).body(new String(response.body(),java.nio.charset.StandardCharsets.UTF_8));
     }catch(Exception unavailable){pending.cancel(true);if(unavailable instanceof InterruptedException)Thread.currentThread().interrupt();throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_PROFILE_OWNER_UNAVAILABLE");}
   }
   static final class BoundedBody implements HttpResponse.BodySubscriber<byte[]>{

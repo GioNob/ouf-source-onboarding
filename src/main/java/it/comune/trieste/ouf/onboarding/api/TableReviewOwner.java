@@ -14,9 +14,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -169,18 +166,7 @@ final class TableReviewOwner {
       if (response.statusCode() == 200) throw new Failure(502, "THS_TABLE_REVIEW_OWNER_INVALID");
       body = "";
     }
-    return new WorkflowThsApi.OwnerResponse(response.statusCode(), body, validRetryAfter(retryAfter) ? retryAfter : "");
-  }
-
-  private static boolean validRetryAfter(String value) {
-    if (value.matches("[0-9]{1,10}")) return true;
-    if (value.length() < 20 || value.length() > 40) return false;
-    try {
-      ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME);
-      return true;
-    } catch (DateTimeParseException invalid) {
-      return false;
-    }
+    return new WorkflowThsApi.OwnerResponse(response.statusCode(), body, retryAfter);
   }
 
   private JsonNode readJson(String body) {

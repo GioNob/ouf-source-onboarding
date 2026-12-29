@@ -10,6 +10,7 @@ import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.time.*;
 import java.util.*;
+import java.util.function.Function;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -130,7 +131,12 @@ public final class OpenData {
     return post(actor,action,bytes,id->null);
   }
 
-  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes,java.util.function.Function<UUID,JsonNode> verify) {
+  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes,Function<UUID,JsonNode> verify) {
+    return post(actor,action,bytes,verify,null);
+  }
+
+  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes,Function<UUID,JsonNode> verify,
+                         Function<ObjectNode,ObjectNode> fetch) {
     var body=parseBody(bytes);
     var practice=uuid(body.get("practice"));
     var id=uuid(body.path("commandId"));
@@ -144,6 +150,8 @@ public final class OpenData {
     var plan=prepare || approve?visibility.plan(initial):null;
     var families=plan==null?null:delivery.families(plan.model);
     var terms=plan==null?null:verify.apply(practice);
+    var checked=prepare && fetch!=null && !body.at("/input/rows").isEmpty()
+        ? recheck(actor,initial,body,fetch) : null;
     return delivery.tx.execute(status->{
       var p=owner(actor,practice,true);
       fresh(delivery.imported() && p.ref().equals(initial.ref()));
@@ -181,7 +189,9 @@ public final class OpenData {
           var form=new OpenDataRule(plan,visible,families,j.path("signals"));
           var input=body.required("input");
           var removed=body.has("removed")?body.get("removed"):JSON.createArrayNode();
-          var rule=form.build(input,j.path("signals"),OpenDataRows.proof(j,input,removed));
+          if(checked!=null) fresh(prepared(j) && checked.card().equals(card(j)));
+          var proofs=checked==null?j:checked.restore(j);
+          var rule=form.build(input,j.path("signals"),OpenDataRows.proof(proofs,input,removed));
           if(terms!=null) OpenDataRule.bindTerms(rule,plan.model,terms);
           OpenDataRows.remember(j,rule);
           if("UNKNOWN".equals(input.path("territorial").asText()) || "UNKNOWN".equals(input.path("hvd").asText()))
@@ -227,7 +237,7 @@ public final class OpenData {
     });
   }
 
-  public ObjectNode preview(PrincipalContext actor,byte[] bytes,java.util.function.Function<ObjectNode,ObjectNode> fetch) {
+  public ObjectNode preview(PrincipalContext actor,byte[] bytes,Function<ObjectNode,ObjectNode> fetch) {
     var body=parseBody(bytes);
     var practice=uuid(body.get("practice"));
     var p=owner(actor,practice,false);
@@ -238,6 +248,60 @@ public final class OpenData {
     var j=delivery.read(p.source(),false);
     fresh(prepared(j) && card(j).equals(body.path("cardHash").textValue())
         && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText()));
+    var page=readPage(actor,p,j,part,cursor,fetch);
+    delivery.tx.executeWithoutResult(status->{
+      var current=owner(actor,practice,true);
+      var journal=delivery.read(p.source(),true);
+      fresh(current.ref().equals(p.ref()) && prepared(journal) && card(journal).equals(card(j)));
+      var items=page.get("items");
+      OpenDataRows.view(journal,part,cursor.isNull(),items);
+      if(!"OUT".equals(part) && !items.isEmpty()) {
+        var ids=new StringJoiner(",","{","}");
+        for(var row:items) ids.add(row.get("id").asText());
+        delivery.db.sql("""
+            insert into ouf_onboarding.csv_open_data_preview
+              (tenant_id,source_id,card_hash,part,page_hash,page_cursor,row_ids)
+            values(:t,:s,:card,:part,:hash,:cursor,cast(:ids as uuid[]))
+            on conflict do nothing
+            """).param("t",delivery.tenant).param("s",p.source()).param("card",card(journal))
+            .param("part",part).param("hash",OpenDataRows.pageHash(items))
+            .param("cursor",cursor.textValue(),java.sql.Types.VARCHAR).param("ids",ids.toString()).update();
+      }
+      delivery.db.sql("update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb) where tenant_id=:t and source_id=:s")
+          .param("j",canonical(journal)).param("t",delivery.tenant).param("s",p.source()).update();
+    });
+    return page;
+  }
+
+  private OpenDataRows.Rechecked recheck(PrincipalContext actor,RowVisibility.Publication p,ObjectNode body,
+                                          Function<ObjectNode,ObjectNode> fetch) {
+    var j=delivery.read(p.source(),false);
+    // A replay of an already accepted command must reach its receipt even after the draft changed.
+    if(!prepared(j) || !draftVersion(j).equals(body.path("draftVersion").textValue())) return null;
+    prepareBase(body,j,visible(p,false));
+    var missing=OpenDataRows.missing(j,body.required("input"));
+    // A concurrent preview can evict a second proof before the command acquires the lock.
+    var checked=new OpenDataRows.Rechecked(card(j),j.deepCopy().retain("FILE","HELD"));
+    if(missing.isEmpty()) return checked;
+    var pages=delivery.db.sql("""
+        select part,page_cursor,page_hash from ouf_onboarding.csv_open_data_preview
+        where tenant_id=:t and source_id=:s and card_hash=:card and row_ids && cast(:ids as uuid[])
+        """).param("t",delivery.tenant).param("s",p.source()).param("card",checked.card())
+        .param("ids","{"+String.join(",",missing)+"}")
+        .query((r,i)->new OpenDataRows.Page(r.getString(1),r.getString(2),r.getString(3))).list();
+    for(var page:pages) {
+      var current=owner(actor,p.practice(),false);
+      var latest=delivery.read(p.source(),false);
+      fresh(current.ref().equals(p.ref()) && prepared(latest) && checked.card().equals(card(latest)));
+      var data=readPage(actor,p,j,page.part(),JSON.valueToTree(page.cursor()),fetch);
+      checked.accept(page,data.get("items"),missing);
+    }
+    return checked;
+  }
+
+  private ObjectNode readPage(PrincipalContext actor,RowVisibility.Publication p,ObjectNode j,String part,
+                              JsonNode cursor,Function<ObjectNode,ObjectNode> fetch) {
+    var practice=p.practice();
     var saved=csv.published(actor,practice);
     fresh(p.ref().equals(saved.publicationRef()) && p.source().equals(saved.sourceId()));
     var query=JSON.createObjectNode().put("contract",CONTRACT).put("practiceRef",practice.toString())
@@ -267,14 +331,6 @@ public final class OpenData {
           && row.get("values").size()+1==page.get("header").size()
           && (row.path("valueHash").asText().matches("sha256:[a-f0-9]{64}") || part.equals("OUT") && row.path("valueHash").isNull()));
     }
-    delivery.tx.executeWithoutResult(status->{
-      var current=owner(actor,practice,true);
-      var journal=delivery.read(p.source(),true);
-      fresh(current.ref().equals(p.ref()) && prepared(journal) && card(journal).equals(card(j)));
-      OpenDataRows.view(journal,part,cursor.isNull(),page.get("items"));
-      delivery.db.sql("update ouf_onboarding.csv_open_data set journal=cast(:j as jsonb) where tenant_id=:t and source_id=:s")
-          .param("j",canonical(journal)).param("t",delivery.tenant).param("s",p.source()).update();
-    });
     return page;
   }
 }

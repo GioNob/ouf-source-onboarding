@@ -46,16 +46,17 @@ public class ManagedOnboardingHumanApi {
     try {
       var person=ServletAuthorization.principal(request).context();
       ObjectNode card=json.valueToTree(service.humanCard(person,id));
-      try (var titles=terms.titles(card,request.getHeader("Authorization"))) {
-        review(card,person,id,request);
+      var wait=new ThsRetryAfter();
+      try (var titles=terms.titles(card,request.getHeader("Authorization"),wait)) {
+        review(card,person,id,request,wait);
         titles.attachTo(card);
       }
-      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(json.convertValue(card,JSON_OBJECT));
+      return wait.apply(ResponseEntity.ok()).cacheControl(CacheControl.noStore()).body(json.convertValue(card,JSON_OBJECT));
     } catch (ManagedOnboardingReviewService.CsvCardFailure failure) {
-      if (failure.getCause() instanceof DomainFailure domain && checking(domain)) return verifying();
+      if (failure.getCause() instanceof DomainFailure domain && checking(domain)) return verifying(domain);
       return reviewFailure(failure.getCause());
     } catch (DomainFailure failure) {
-      if (checking(failure)) return verifying();
+      if (checking(failure)) return verifying(failure);
       throw failure;
     }
   }
@@ -65,8 +66,8 @@ public class ManagedOnboardingHumanApi {
         && "VERIFYING".equals(domain.properties().get("state"));
   }
 
-  private static ResponseEntity<?> verifying() {
-    return ResponseEntity.status(412).cacheControl(CacheControl.noStore())
+  private static ResponseEntity<?> verifying(DomainFailure failure) {
+    return ProblemHandler.waiting(ResponseEntity.status(412),failure).cacheControl(CacheControl.noStore())
         .body(Map.of("code","THS_REVIEW_STALE_CARD","state","VERIFYING"));
   }
   @PostMapping("/{id}/review/resume") public Map<String,Object> resume(@PathVariable UUID id,
@@ -106,7 +107,7 @@ public class ManagedOnboardingHumanApi {
         for (String key:java.util.List.of("missing","conflicts","conflictReasons","replacementChallengeId","state"))
           if (domain.properties().containsKey(key)) problem.put(key,domain.properties().get(key));
         if (domain.status().is4xxClientError() && !it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(domain.status().value()))
-          return ResponseEntity.status(domain.status()).cacheControl(CacheControl.noStore()).body(problem);
+          return ProblemHandler.waiting(ResponseEntity.status(domain.status()),domain).cacheControl(CacheControl.noStore()).body(problem);
       }
       return reviewFailure(failure);
     }
@@ -114,8 +115,9 @@ public class ManagedOnboardingHumanApi {
 
   private static ResponseEntity<?> reviewFailure(RuntimeException failure) {
     var classified=RowCsvPractice.classify(failure);
-    if (classified.retryDelay()!=null)
-      return ResponseEntity.status(503).header("Retry-After",Long.toString(Math.max(5,classified.retryDelay().toSeconds())))
+    var delay=ThsRetryAfter.csvDelay(failure);
+    if (delay!=null)
+      return ThsRetryAfter.withDefault(ResponseEntity.status(503),ThsRetryAfter.seconds(delay))
           .cacheControl(org.springframework.http.CacheControl.noStore()).build();
     if (classified.database()) return ResponseEntity.internalServerError().build();
     throw failure;
@@ -130,7 +132,8 @@ public class ManagedOnboardingHumanApi {
     if("activate".equals(action))return activation.activate(person,id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
     if ("confirm".equals(action)) {
       ObjectNode card;
-      try { card=review(json.valueToTree(service.humanCard(person,id)),person,id,request); }
+      var wait=new ThsRetryAfter();
+      try { card=review(json.valueToTree(service.humanCard(person,id)),person,id,request,wait); }
       catch (ManagedOnboardingReviewService.CsvCardFailure failure) { throw failure.getCause(); }
       if (card.has("meaningReview") && !card.at("/meaningReview/settled").asBoolean())
         throw new DomainFailure(HttpStatus.CONFLICT,"CSV_MEANING_REVIEW_REQUIRED","CSV_MEANING_REVIEW_REQUIRED");
@@ -142,19 +145,22 @@ public class ManagedOnboardingHumanApi {
       if (envelope.isObject())
         new RuntimePublicationEnvelope.Size(envelope.path("bytes").asInt(),envelope.path("limitBytes").asInt()).requireFits();
       if (!card.has("termVerification")) throw stale();
-      if (!"COMPLETE".equals(card.path("termVerification").asText()))
-        throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED","THS_REVIEW_TERMS_UNVERIFIED",
-            Map.of("termVerification",card.path("termVerification").asText(),
-                "termVerificationIssues",json.convertValue(card.path("termVerificationIssues"),JSON_OBJECT)));
+      if (!"COMPLETE".equals(card.path("termVerification").asText())) {
+        var problem=new LinkedHashMap<String,Object>();
+        problem.put("termVerification",card.path("termVerification").asText());
+        problem.put("termVerificationIssues",json.convertValue(card.path("termVerificationIssues"),JSON_OBJECT));
+        if(wait.delay()>0) problem.put("retryAfter",wait.delay());
+        throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"THS_REVIEW_TERMS_UNVERIFIED","THS_REVIEW_TERMS_UNVERIFIED",problem);
+      }
       if (body.termReviewFingerprint()==null || !body.termReviewFingerprint().matches("sha256:[a-f0-9]{64}")
           || !body.termReviewFingerprint().equals(card.path("termReviewFingerprint").textValue())) throw stale();
     }
     return service.humanAction(person,id,action,body,actors.authenticationContextRef(request));
   }
 
-  private ObjectNode review(ObjectNode card,PrincipalContext person,UUID id,HttpServletRequest request) {
+  private ObjectNode review(ObjectNode card,PrincipalContext person,UUID id,HttpServletRequest request,ThsRetryAfter wait) {
     if (!card.path("configuration").isObject()) return card;
-    boolean complete=terms.verify(card,request.getHeader("Authorization"));
+    boolean complete=terms.verify(card,request.getHeader("Authorization"),wait);
     String status=card.path("status").asText();
     if (!id.toString().equals(card.path("challenge_id").asText())) return card;
     if (card.path("csvPractice").asBoolean() && Set.of("CREATED","EXPIRED").contains(status)) {

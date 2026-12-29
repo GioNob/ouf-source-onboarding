@@ -107,29 +107,26 @@ public class SourceApiConversation {
       var notice = schemaNotices.getObject().nextNotice(p);
       if (notice.isPresent()) return notice.get();
     }
-    // The scan can end on a denied record. Only resolve a pagination reference in its owner's scope.
+    // Resolve the last visible practice only in its owner's scope.
     UUID position=after==null?null:db.sql("""
         select practice_id from ouf_onboarding.api_conversation
         where tenant_id=:t and subject_id=:u and page_ref=:after
         """).param("t",p.tenantId()).param("u",p.subjectId()).param("after",after)
         .query(UUID.class).optional().orElseThrow(SourceApiConversation::denied);
-    var candidates = db.sql("""
+    var visible = PageWindow.visible(position,64,4,cursor -> db.sql("""
         select p.* from ouf_onboarding.api_conversation p
         where tenant_id=:t and subject_id=:u and (cast(:after as uuid) is null or practice_id>:after)
           and (not exists (select 1 from ouf_onboarding.api_conversation_selection s where s.practice_id=p.practice_id)
                or exists (select 1 from ouf_onboarding.api_conversation_selection s
                           where s.practice_id=p.practice_id and s.completed_at is null))
-        order by practice_id limit 65
-        """).param("t", p.tenantId()).param("u", p.subjectId()).param("after", position, java.sql.Types.OTHER)
-        .query().listOfRows();
-    var scan=PageWindow.of(candidates,64);
-    var visible = scan.items().stream().filter(r -> permitted(p, READ, "binding", (String)r.get("binding_ref"), "READ"))
-          .filter(r -> current(id(r)).map(s -> permitted(p, READ, "source", (String)s.get("source_id"), "READ")).orElse(true))
-          .limit(4).toList();
-    boolean scanContinues = scan.more();
-    if (visible.isEmpty() && !scanContinues) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
+        order by practice_id limit 64
+        """).param("t", p.tenantId()).param("u", p.subjectId()).param("after", cursor, java.sql.Types.OTHER)
+        .query().listOfRows(), SourceApiConversation::id,
+        r -> permitted(p, READ, "binding", (String)r.get("binding_ref"), "READ")
+          && selection(id(r)).stream().allMatch(s -> permitted(p, READ, "source", (String)s.get("source_id"), "READ")));
+    if (visible.isEmpty()) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
         input("SOURCE_API_ENDPOINT_REQUIRED", REGISTER_TOOL, "Qual è l’endpoint pubblico? Non incollare credenziali in chat."));
-    if (visible.size() == 1 && after == null && !scanContinues) {
+    if (visible.size() == 1 && after == null) {
       var only=visible.getFirst();
       boolean needsChoice=periodic && db.sql("""
           select exists(select from ouf_onboarding.row_model_history h
@@ -142,7 +139,7 @@ public class SourceApiConversation {
       if (!needsChoice) return observe(p, only);
     }
     var window=PageWindow.of(visible,3);
-    boolean more = window.more() || scanContinues;
+    boolean more = window.more();
     var rows = window.items().stream()
         .map(r -> Map.of("practiceRef", id(r).toString(), "state", r.get("credential_state"))).toList();
     var arguments = new LinkedHashMap<String,Object>();
@@ -153,15 +150,13 @@ public class SourceApiConversation {
     rows.forEach(r -> options.add(choice(READ_TOOL, Map.of("view", "OPEN", "practiceRef", r.get("practiceRef")),
         reason, "Riprendi la pratica selezionata.")));
     if (more) {
-      var boundary=window.more()?window.items().getLast():scan.items().getLast();
+      var boundary=window.items().getLast();
       var cursor=boundary.get("page_ref").toString();
       arguments.put("nextCursor", cursor);
       options.add(choice(READ_TOOL, Map.of("view", "OPEN", "after", cursor), reason, "Leggi altre pratiche."));
     } else options.add(choice(REGISTER_TOOL, null, reason, "Apri una nuova pratica."));
     return answer("PRACTICE_SELECTION_REQUIRED", reason, arguments,
-        SourceApiNext.blocked(reason, "AGENT", options, rows.isEmpty()
-            ? "Nessuna pratica visibile in questa pagina. Continua con Leggi altre pratiche."
-            : "Scegli una pratica o inizia una nuova registrazione."));
+        SourceApiNext.blocked(reason, "AGENT", options, "Scegli una pratica o inizia una nuova registrazione."));
   }
 
   public Map<String,Object> catalogue(PrincipalContext p, UUID practice, String binding, int limit, String after, String correlation) {

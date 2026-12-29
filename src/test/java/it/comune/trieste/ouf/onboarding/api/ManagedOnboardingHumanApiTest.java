@@ -47,16 +47,19 @@ class ManagedOnboardingHumanApiTest {
     var issues=Map.of("urn:fixture:Class",reason);
     when(review.setCsvReviewTermWait(any(),eq(id),eq(4L),eq(issues)))
         .thenReturn(Map.of("humanReviewPending",false,"termVerificationWaiting",true));
-    when(reader.titles(any(),any())).thenReturn(mock(VocabularyTitles.class));
-    when(reader.verify(any(),any())).thenAnswer(call->{
+    when(reader.titles(any(),any(),any())).thenReturn(mock(VocabularyTitles.class));
+    when(reader.verify(any(),any(),any())).thenAnswer(call->{
       var shown=call.<ObjectNode>getArgument(0);
+      if ("REGISTRY_UNAVAILABLE".equals(reason)) call.<ThsRetryAfter>getArgument(2).observe("3600");
       shown.put("termVerification","REGISTRY_UNAVAILABLE".equals(reason)?"UNAVAILABLE":"INCOMPLETE");
       shown.set("termVerificationIssues",mapper.valueToTree(issues));
       return false;
     });
     var api=new ManagedOnboardingHumanApi(review,mock(TrustedActorResolver.class),null,reader,mapper);
-    var shown=mapper.<JsonNode>valueToTree(api.card(id,request("owner")).getBody());
+    var response=api.card(id,request("owner"));
+    var shown=mapper.<JsonNode>valueToTree(response.getBody());
     if ("REGISTRY_UNAVAILABLE".equals(reason)) {
+      assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("3600");
       verify(review).setCsvReviewTermWait(any(),eq(id),eq(4L),eq(issues));
       verify(review,never()).blockCsvReviewTerms(any(),any(),anyLong(),any());
       assertThat(shown.path("status").asText()).isEqualTo("CREATED");

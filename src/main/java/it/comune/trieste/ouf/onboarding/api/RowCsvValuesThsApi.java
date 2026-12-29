@@ -3,7 +3,6 @@ package it.comune.trieste.ouf.onboarding.api;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
-import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
@@ -50,9 +49,9 @@ public class RowCsvValuesThsApi {
   /** The closed outcomes of a page that reads the file: neither the answer nor the log quotes it. */
   static ResponseEntity<?> refused(RuntimeException failure,String kind) {
     if (failure instanceof SecurityException) return error(404,kind+"_NOT_VISIBLE");
-    var delay=RowCsvPractice.classify(failure).retryDelay();
-    if (delay!=null) return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
-        .header("Retry-After",Long.toString(Math.max(5,delay.toSeconds()))).body(Map.of("code",kind+"_WAIT"));
+    var delay=ThsRetryAfter.csvDelay(failure);
+    if (delay!=null) return ThsRetryAfter.withDefault(ResponseEntity.status(503),ThsRetryAfter.seconds(delay))
+        .cacheControl(CacheControl.noStore()).body(Map.of("code",kind+"_WAIT"));
     if (failure instanceof DomainFailure known) switch (known.status()) {
       // The same answer for who may not read and for a card that does not exist.
       case FORBIDDEN,NOT_FOUND: return error(404,kind+"_NOT_VISIBLE");
@@ -64,7 +63,7 @@ public class RowCsvValuesThsApi {
         if ("VERIFYING".equals(known.properties().get("state"))) stale.put("state","VERIFYING");
         // The page follows the card that took the place of this one.
         if (known.properties().get("replacementChallengeId") instanceof UUID next) stale.put("replacementChallengeId",next);
-        return ResponseEntity.status(412).cacheControl(CacheControl.noStore()).body(stale);
+        return ThsRetryAfter.apply(ResponseEntity.status(412),ThsRetryAfter.seconds(known)).cacheControl(CacheControl.noStore()).body(stale);
       default:
     }
     return failed(failure,kind);

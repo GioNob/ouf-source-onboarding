@@ -72,7 +72,8 @@ class ManagedActivationCoordinatorTest {
   @org.junit.jupiter.params.provider.ValueSource(ints={408,425,429,500,501,503,599})
   void transientDependencyPausesOneAttemptAndHonorsRetryAfter(int status){
     var claim=claim(false,false);readinessStatus=status;
-    assertThatThrownBy(this::activate).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(this::activate).isInstanceOfSatisfying(DomainFailure.class,
+        error->assertThat(error.properties()).containsEntry("retryAfter",93));
     assertThat(requests).hasSize(1);verify(reviews).activationFailure(claim,"ONB_READINESS_DEPENDENCY_"+status,true,93);verify(reviews,never()).finishActivation(any(),any(),anyString());
   }
   @Test void dependency422BlocksWithoutReachingIdentityOrActivation(){

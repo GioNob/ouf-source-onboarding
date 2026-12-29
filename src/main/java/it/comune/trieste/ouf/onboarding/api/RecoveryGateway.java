@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -64,7 +63,7 @@ class RecoveryGateway {
       }
       if (response.headers().firstValue("X-OUF-Startup").filter("invalid"::equals).isPresent())
         throw new Failure(424,0);
-      int after=RowRetry.hint(response.headers().allValues("Retry-After"),Instant.now());
+      int after=ThsRetryAfter.seconds(response);
       throw new Failure(switch(status) {
         case 401,403 -> 403;
         case 400,404,409,412,422 -> status;

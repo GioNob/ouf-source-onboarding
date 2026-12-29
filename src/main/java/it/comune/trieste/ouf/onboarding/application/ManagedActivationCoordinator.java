@@ -40,7 +40,12 @@ public class ManagedActivationCoordinator {
       if(claim.configuration().containsKey("rowModel"))reviews.checkMapping(claim);
       reviews.activationPhase(claim,"ACTIVATING");
       return reviews.finishActivation(principal,claim,authentication);
-    }catch(Failure error){reviews.activationFailure(claim,error.getMessage(),error.transientFailure,error.retryAfterSeconds);throw new DomainFailure(error.transientFailure?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,error.getMessage(),"Activation is paused or blocked; reload the same review to reconcile retained progress");}
+    } catch(Failure error) {
+      reviews.activationFailure(claim,error.getMessage(),error.transientFailure,error.retryAfterSeconds);
+      throw new DomainFailure(error.transientFailure?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,error.getMessage(),
+          "Activation is paused or blocked. Reload the same review to reconcile retained progress",
+          error.transientFailure?Map.of("retryable",true,"retryAfter",error.retryAfterSeconds):Map.of());
+    }
     catch(UdpIdentityActivationVerifier.TransientFailure error){
       reviews.activationFailure(claim,error.code(),true,error.retryAfterSeconds);throw error;
     }

@@ -103,7 +103,7 @@ public class PublishedDataThsApi {
     } catch (SecurityException denied) {
       return error(404,"");
     } catch (DomainFailure unavailable) {
-      return error(unavailable.status().is5xxServerError()?503:404,"");
+      return publicationFailure(unavailable);
     }
     var query=json.createObjectNode().put("sourceId",saved.sourceId()).put("canonicalType",saved.canonicalType())
         .put("publicationRef",saved.publicationRef()).put("practiceRef",id).put("pageSize",PAGE_SIZE);
@@ -128,18 +128,19 @@ public class PublishedDataThsApi {
           .<JsonNode>readValue(bytes.toByteArray());
       if (response.statusCode()==422)
         return error(ROW_TOO_LARGE.equals(data.path("code").textValue())?422:503,"");
+      var wait=new ThsRetryAfter();
       byte[] body;
       if (v2 && V2.equals(data.path("contract").textValue())) {
         if (bytes.size()>3*1024*1024) return error(503,"");
         var card=json.createObjectNode().put("csvPractice",true);
         card.set("configuration",saved.configuration());
-        terms.verify(card,authorization);
+        terms.verify(card,authorization,wait);
         // UDP receives the same token and opens the links with these same scopes.
         body=new PublishedLinks(json,saved,card.path("verifiedTerms"),
             actor.scopes()).project(data,continuation,MAX_BYTES);
       } else {
         if (continuation || version!=null) return error(409,"");
-        body=project(saved,data,authorization);
+        body=project(saved,data,authorization,wait);
       }
       try {
         var current=csv.published(actor,UUID.fromString(id));
@@ -147,9 +148,9 @@ public class PublishedDataThsApi {
       } catch (SecurityException denied) {
         return error(404,"");
       } catch (DomainFailure unavailable) {
-        return error(unavailable.status().is5xxServerError()?503:404,"");
+        return publicationFailure(unavailable);
       }
-      return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(body);
+      return wait.apply(ResponseEntity.ok()).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(body);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
       return error(503,"");
@@ -180,7 +181,7 @@ public class PublishedDataThsApi {
   }
 
   // Only UDP's ordered column set can select labels or values for this response.
-  private byte[] project(RowCsvPractice.Published saved,JsonNode data,String authorization)
+  private byte[] project(RowCsvPractice.Published saved,JsonNode data,String authorization,ThsRetryAfter wait)
       throws IOException, NoSuchAlgorithmException {
     var count=data.path("count");
     var next=data.path("nextCursor");
@@ -194,7 +195,7 @@ public class PublishedDataThsApi {
       throw new IllegalArgumentException();
     var card=json.createObjectNode().put("csvPractice",true);
     card.set("configuration",saved.configuration());
-    terms.verify(card,authorization);
+    terms.verify(card,authorization,wait);
     var out=json.createObjectNode().put("name",saved.name()).put("count",count.longValue());
     out.set("nextCursor",next);
     var columns=out.putArray("columns");
@@ -269,6 +270,11 @@ public class PublishedDataThsApi {
     return value.asText("");
   }
 
+  private static ResponseEntity<?> publicationFailure(DomainFailure failure) {
+    if(!it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(failure.status().value())) return error(404,"");
+    return error(503,Long.toString(ThsRetryAfter.seconds(failure)));
+  }
+
   private static ResponseEntity<?> error(int status,String retryAfter) {
     String code=switch(status) {
       case 400 -> "UDP_INVALID_SEARCH_REQUEST";
@@ -281,17 +287,7 @@ public class PublishedDataThsApi {
     };
     if ("THS_UNAVAILABLE".equals(code)) status=503;
     var response=ResponseEntity.status(status).cacheControl(CacheControl.noStore());
-    if (status==503) response.header("Retry-After",delay(retryAfter));
+    if (status==503) ThsRetryAfter.withDefault(response,ThsRetryAfter.seconds(retryAfter));
     return response.body(Map.of("code",code));
-  }
-
-  private static String delay(String value) {
-    if (value.matches("[0-9]{1,10}")) return value;
-    try {
-      java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
-      return value;
-    } catch (java.time.format.DateTimeParseException invalid) {
-      return "5";
-    }
   }
 }

@@ -59,9 +59,14 @@ final class RowCsvTermPlanThsApi {
       var actor=SourceApiThs.principal(request);
       var remote=new RowCsvTermGateway(http,json,gateway,"Bearer "+WorkflowThsApi.token(request,clients));
       var result=service.handle(actor,id,action,body,remote);
-      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+      var response=ResponseEntity.ok().cacheControl(CacheControl.noStore());
+      if(result.has("retryAt")) ThsRetryAfter.apply(response,
+          ThsRetryAfter.seconds(Duration.between(Instant.now(),Instant.parse(result.get("retryAt").asText()))));
+      return response.body(result);
     } catch(RowCsvTermCommands.Refusal refused) {
-      return error(refused.delay!=null?503:"LOGIN_REQUIRED".equals(refused.reason)?401:"REVOKED".equals(refused.reason)?403:422,refused.reason);
+      if(refused.delay!=null) return ThsRetryAfter.apply(ResponseEntity.status(503),ThsRetryAfter.seconds(refused.delay))
+          .cacheControl(CacheControl.noStore()).body(Map.of("code",refused.reason));
+      return error("LOGIN_REQUIRED".equals(refused.reason)?401:"REVOKED".equals(refused.reason)?403:422,refused.reason);
     } catch(IllegalArgumentException invalid) {
       var code=Objects.toString(invalid.getMessage(),"");
       return switch(code) {

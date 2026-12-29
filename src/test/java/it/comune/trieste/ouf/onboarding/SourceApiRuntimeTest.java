@@ -159,21 +159,23 @@ class SourceApiRuntimeTest {
         from generate_series(1,10001) n
         """).param("t",TENANT).param("u",ALICE).param("b",BINDING).update();
     setGrants(false);
+    var empty=conversation.open(p,null,null);
+    assertThat(empty).containsEntry("state","EMPTY").doesNotContainKeys("nextCursor","hasMore");
+    setGrants(true);
     var first=conversation.open(p,null,null);
-    assertThat(first).containsEntry("practices",List.of()).containsEntry("hasMore",true);
+    assertThat(first).containsEntry("hasMore",true);
     var next=UUID.fromString((String)first.get("nextCursor"));
-    assertThat(next).isNotEqualTo(new UUID(0,64));
+    assertThat(next).isNotEqualTo(new UUID(0,3));
     expect(()->conversation.open(principal(BOB,SourceApiConversation.READ),null,next),"ONB_API_AUTHORIZATION_DENIED");
     expect(()->conversation.open(p,null,UUID.randomUUID()),"ONB_API_AUTHORIZATION_DENIED");
-    setGrants(true);
     var second=conversation.open(p,null,next);
-    assertThat(second.toString()).contains(new UUID(0,65).toString(),new UUID(0,67).toString())
-        .doesNotContain(new UUID(0,68).toString());
+    assertThat(second.toString()).contains(new UUID(0,4).toString(),new UUID(0,6).toString())
+        .doesNotContain(new UUID(0,7).toString());
     var after=UUID.fromString((String)second.get("nextCursor"));
     setGrants(false);
-    assertThat(conversation.open(p,null,after)).containsEntry("practices",List.of()).containsEntry("hasMore",true);
+    assertThat(conversation.open(p,null,after)).isEqualTo(empty);
     db.sql("delete from ouf_onboarding.api_conversation where practice_id>:a and practice_id<:b")
-        .param("a",new UUID(0,67)).param("b",new UUID(0,10001)).update();
+        .param("a",new UUID(0,6)).param("b",new UUID(0,10001)).update();
     setGrants(true);
     var last=conversation.open(p,null,after);
     assertThat(last).containsEntry("hasMore",false).doesNotContainKey("nextCursor");

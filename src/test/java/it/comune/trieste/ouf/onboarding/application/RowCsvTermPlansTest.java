@@ -162,8 +162,80 @@ class RowCsvTermPlansTest {
     path.server.queue.add("published-3");
     when(remote.published(anyList())).thenAnswer(call->path.server.gateway.published(call.getArgument(0)));
     var result=service().handle(actor,challenge,"save",RowCsvTermCommands.payload(request().put("query","posti")),remote);
-    assertEquals("Posti per spettatori",result.at("/results/0/label").asText());
-    assertEquals(3,result.get("results").size());
+    assertEquals("Posti per spettatori",result.at("/results/items/0/label").asText());
+    assertEquals(3,result.at("/results/items").size());
+    assertFalse(result.requiredAt("/results/mayBeIncomplete").asBoolean());
+  }
+
+  @Test void searchLimitCountsHitsBeforeDeduplicationAndFiltering() {
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    var hits=JSON.createArrayNode();
+    when(remote.search("posti",context.domain())).thenReturn(hits);
+    var empty=RowCsvTermPlans.search(remote,context.domain(),"posti");
+    assertTrue(empty.required("items").isArray());
+    assertFalse(empty.required("mayBeIncomplete").asBoolean());
+    String id=UUID.randomUUID().toString();
+    var page=JSON.createObjectNode();
+    page.putArray("missing");
+    page.putArray("terms").addObject().put("revisionId",id).put("status","RETIRED");
+    when(remote.published(List.of(id))).thenReturn(page);
+    for(int i=0;i<100;i++) hits.addObject().put("revisionId",id);
+    var full=RowCsvTermPlans.search(remote,context.domain(),"posti");
+    assertTrue(full.required("items").isEmpty());
+    assertTrue(full.required("mayBeIncomplete").asBoolean());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"REJECTED","CHANGES_REQUESTED","APPROVED"})
+  void concurrentDecisionEndsPlanWithoutAnotherWrite(String choice) throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("REJECTED");
+    seed(path.p.put("sent",true));
+    var other=path.server.cases.get("card-DECIDED-"+choice).required("response").deepCopy();
+    if("REJECTED".equals(choice)) ((ObjectNode)other.at("/items/3")).put("comment","Proposta troppo generica");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(remote.card(anyString())).thenReturn(other);
+    var result=advance(remote);
+    assertEquals("CSV_TERM_DECISION_CONFLICT",result.path("correction").asText());
+    assertTrue(result.path("canEdit").asBoolean());
+    assertFalse(result.has("reconciling") || journal.has("decisionProof"));
+    verify(remote).card(anyString());
+    verifyNoMoreInteractions(remote);
+    var next=request().put("ordinal",0).put("refresh",true).put("revisionId",UUID.randomUUID().toString());
+    var fresh=service().handle(actor,challenge,"save",RowCsvTermCommands.payload(next),remote);
+    assertNotEquals(result.get("planId"),fresh.get("planId"));
+  }
+
+  @Test void validDecisionForAnotherContentHashCannotBeOurReceipt() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("REJECTED");
+    seed(path.p.put("sent",true));
+    var other=(ObjectNode)path.server.cases.get("card-DECIDED-REJECTED").required("response").deepCopy();
+    other.put("target_content_hash","f".repeat(64));
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(remote.card(anyString())).thenReturn(other);
+    assertEquals("CSV_TERM_DECISION_CONFLICT",advance(remote).path("correction").asText());
+    assertEquals(path.p.get("hash"),journal.get("hash"));
+    assertFalse(journal.has("decisionProof"));
+  }
+
+  @Test void mismatchedManifestOrReceiptCannotMasqueradeAsConcurrency() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("REJECTED");
+    var other=path.server.cases.get("card-DECIDED-REJECTED").required("response").deepCopy();
+    ((ObjectNode)other.at("/items/0")).put("comment","Altra motivazione");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(remote.card(anyString())).thenReturn(other);
+    seed(path.p.put("sent",true));
+    journal.put("decisionReceipt","owned");
+    assertEquals("CSV_TERM_INTEGRITY",advance(remote).path("reason").asText());
+    seed(path.p);
+    ((ObjectNode)other.at("/items/2")).put("semantic_id","another");
+    assertEquals("CSV_TERM_INTEGRITY",advance(remote).path("reason").asText());
+    assertFalse(journal.has("conflictingCard"));
   }
 
   @Test void rejectedDraftCanBeCorrectedAndKeepsEvidence() throws Exception {

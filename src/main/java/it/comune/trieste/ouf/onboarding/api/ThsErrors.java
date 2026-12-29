@@ -55,7 +55,7 @@ class ThsErrors {
 
   static void page(HttpServletResponse response, int status) throws IOException {
     String hint=response.getHeader("Retry-After");
-    int seconds=hint==null?0:it.comune.trieste.ouf.onboarding.application.RowRetry.hint(java.util.List.of(hint),java.time.Instant.now());
+    int seconds=ThsRetryAfter.seconds(hint);
     var page = html(status,!"invalid".equals(response.getHeader("X-OUF-Startup")),seconds);
     response.setStatus(status);
     page.getHeaders().forEach((name, values) -> response.setHeader(name, values.getFirst()));
@@ -87,7 +87,7 @@ class ThsErrors {
             <script nonce="%s">%s</script>
             """.formatted(after,nonce,new String(ThsAssets.read("reload.js"),java.nio.charset.StandardCharsets.UTF_8));
       } catch(IOException missing) { throw new java.io.UncheckedIOException(missing); }
-      if(after>0) reply.header("Retry-After",Integer.toString(after));
+      ThsRetryAfter.apply(reply,after);
     }
     return reply.header("Content-Type", "text/html;charset=UTF-8")
         .header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").header("X-Content-Type-Options", "nosniff")

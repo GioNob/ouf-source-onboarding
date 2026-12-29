@@ -70,6 +70,7 @@ final class VisibilityThsApi {
   private static ResponseEntity<?> error(int status,String code) {
     return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("code",code));
   }
-  @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure f) { return error(f.status().value(),f.code()); }
+  @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure f) { return ThsRetryAfter.apply(ResponseEntity.status(f.status()),ThsRetryAfter.seconds(f))
+      .cacheControl(CacheControl.noStore()).body(Map.of("code",f.code())); }
   @ExceptionHandler(SecurityException.class) ResponseEntity<?> denied() { return error(403,"THS_ACCESS_DENIED"); }
 }

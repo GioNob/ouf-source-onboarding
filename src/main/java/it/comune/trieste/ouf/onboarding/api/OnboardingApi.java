@@ -28,25 +28,19 @@ public class OnboardingApi {
   ResponseEntity<?> sources(@RequestParam(required=false) String after,
       @RequestParam(defaultValue="50") @Min(1) @Max(200) int limit,HttpServletRequest request) {
     if(limit<1 || limit>200 || after!=null && after.length()>160) return ResponseEntity.badRequest().build();
-    var visible=new ArrayList<Map<String,Object>>();
+    List<Map<String,Object>> visible;
     try {
       var owner=OwnerAuthorization.bind(request);
       String tenant=owner.principal().tenantId();
       if(!owner.candidates().contains("ouf.source.list")) return ResponseEntity.status(403).build();
-      // The public seek key must always be visible. Skip fully denied internal windows.
-      while(visible.size()<=limit) {
-        var batch=service.sources(after,200);
-        for(var row:batch) {
-          after=(String)row.get("source_id");
-          if(row.get("metadata") instanceof Map<?,?> metadata &&
-              (metadata.containsKey("apiTenantId") && !tenant.equals(metadata.get("apiTenantId"))
-              || metadata.containsKey("managedTenantId") && !tenant.equals(metadata.get("managedTenantId")))) continue;
-          if(owner.decide("ouf.source.list",new ResourceContext("source",after,tenant,null,Map.of())).allowed())
-            visible.add(row);
-          if(visible.size()>limit) break;
-        }
-        if(batch.size()<200) break;
-      }
+      visible=PageWindow.visible(after,200,limit+1,cursor -> service.sources(cursor,200),
+          row -> (String)row.get("source_id"), row -> {
+            if(row.get("metadata") instanceof Map<?,?> metadata &&
+                (metadata.containsKey("apiTenantId") && !tenant.equals(metadata.get("apiTenantId"))
+                || metadata.containsKey("managedTenantId") && !tenant.equals(metadata.get("managedTenantId")))) return false;
+            return owner.decide("ouf.source.list",
+                new ResourceContext("source",(String)row.get("source_id"),tenant,null,Map.of())).allowed();
+          });
     } catch(SecurityException denied) {
       return ResponseEntity.status(403).build();
     }

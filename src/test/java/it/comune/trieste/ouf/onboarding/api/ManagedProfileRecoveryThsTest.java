@@ -20,6 +20,59 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.web.csrf.DefaultCsrfToken;
 
 class ManagedProfileRecoveryThsTest {
+  @Test @SuppressWarnings("unchecked")
+  void profilePreservesTheOwnerWait() throws Exception {
+    var clients=session();
+    var json=new ObjectMapper();
+    var api=new ManagedProfileRecoveryThs(clients,json,"https://gateway.invalid");
+    var http=mock(java.net.http.HttpClient.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"http",http);
+    java.net.http.HttpResponse<byte[]> owner=mock(java.net.http.HttpResponse.class);
+    when(owner.statusCode()).thenReturn(503);
+    when(owner.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("3600")),(k,v)->true));
+    when(http.<byte[]>sendAsync(any(),any())).thenReturn(java.util.concurrent.CompletableFuture.completedFuture(owner));
+    var cmd=Map.of("expectedVersion",1,"expectedGeneration",2,"inputBindingHash","sha256:"+"a".repeat(64),
+        "sessionId",UUID.randomUUID().toString());
+    var reply=api.action(UUID.randomUUID(),UUID.randomUUID(),"resume",json.writeValueAsBytes(cmd),request());
+    assertThat(reply.getHeaders().getFirst("Retry-After")).isEqualTo("3600");
+    assertThat(reply.getStatusCode().is5xxServerError()).isTrue();
+  }
+
+  @Test @SuppressWarnings("unchecked")
+  void recoveryAndResolutionKeepHttpDatesAsSecondsWithoutLeakingTheBody() throws Exception {
+    var json=new ObjectMapper();
+    var clients=session();
+    var http=mock(java.net.http.HttpClient.class);
+    var owner=mock(java.net.http.HttpResponse.class);
+    when(owner.statusCode()).thenReturn(503);
+    var until=java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusHours(1)
+        .format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
+    when(owner.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of(until)),(k,v)->true));
+    doReturn(java.util.concurrent.CompletableFuture.completedFuture(owner)).when(http).sendAsync(any(),any());
+    when(http.send(any(),any())).thenReturn(owner);
+    var ingestion=new IngestionRunRecoveryThs(clients,json,"https://gateway.invalid");
+    var resolution=new ResolutionThsApi(clients,json,"https://gateway.invalid");
+    for(var api:List.of(ingestion,resolution)) org.springframework.test.util.ReflectionTestUtils.setField(api,"http",http);
+    for(var response:List.of(ingestion.card(UUID.randomUUID(),1,request()),resolution.prepare(request()))) {
+      assertThat(response.getStatusCode().is5xxServerError()).isTrue();
+      assertThat(Integer.parseInt(response.getHeaders().getFirst("Retry-After"))).isBetween(3580,3600);
+    }
+    verify(owner,never()).body();
+  }
+
+  @Test void semanticRateLimitReachesSearchResponse() throws Exception {
+    var service=mock(it.comune.trieste.ouf.onboarding.application.RowCsvTermPlans.class);
+    var api=new RowCsvTermPlanThsApi(service,session(),new ObjectMapper(),"https://gateway.invalid");
+    var r=request();
+    r.setContent("{}".getBytes());
+    var actor=it.comune.trieste.ouf.authorization.TestAuthorization.principal("alice","HUMAN",Set.of());
+    r.setAttribute(it.comune.trieste.ouf.authorization.ServletAuthorization.TRUSTED_PRINCIPAL,actor);
+    when(service.handle(any(),any(),eq("save"),any(),any())).thenThrow(RowCsvTermGateway.failure(429,"","3600"));
+    var reply=api.post(UUID.randomUUID(),r);
+    assertThat(reply.getStatusCode().value()).isEqualTo(503);
+    assertThat(reply.getHeaders().getFirst("Retry-After")).isEqualTo("3600");
+  }
+
   @Test void ownershipUsesSeparateExactNativePathAndRequiresExplicitConfirmationWithoutTenantInput()throws Exception{
     var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);var gets=new AtomicInteger();var posts=new AtomicInteger();UUID asset=UUID.randomUUID(),job=UUID.randomUUID();
     String expected="/api/onboarding/v1/managed-files/"+asset+"/profile-jobs/"+job+"/recovery/ownership";

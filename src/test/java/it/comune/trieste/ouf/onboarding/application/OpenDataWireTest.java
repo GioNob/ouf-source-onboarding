@@ -18,6 +18,43 @@ class OpenDataWireTest {
 
   static byte[] bytes(JsonNode node) { return canonical(node).getBytes(StandardCharsets.UTF_8); }
 
+  @Test void firstChoiceStillWorksAfterTwentyOnePages() {
+    var j=JSON.createObjectNode().put("expires","later").put("prepareId","first");
+    j.set("state",fixture.at("/cases/2/ack/state"));
+    j.set("rule",fixture.at("/cases/0/body/rule"));
+    var input=JSON.createObjectNode();
+    var rows=input.putArray("rows");
+    var first=JSON.createArrayNode();
+    for(int page=0;page<21;page++) {
+      var items=JSON.createArrayNode();
+      for(int i=0;i<50;i++) {
+        String id=new UUID(0,50*page+i).toString();
+        var row=items.addObject().put("id",id);
+        row.put("valueHash",hash(row));
+        if(page==0 && i==0) rows.add(row.deepCopy().put("publish",false));
+      }
+      if(page==0) first.addAll(items);
+      OpenDataRows.view(j,"FILE",page==0,items);
+    }
+    assertEquals(1000,j.required("FILE").size());
+    j.put("prepared",true).put("expires",Instant.now().plusSeconds(600).toString());
+    j.withObject("/state/draft").put("status","READY");
+    j.set("draftHash",j.requiredAt("/state/draft/draftHash"));
+    var missing=OpenDataRows.missing(j,input);
+    assertEquals(Set.of(new UUID(0,0).toString()),missing);
+    var page=new OpenDataRows.Page("FILE",null,OpenDataRows.pageHash(first));
+    var checked=new OpenDataRows.Rechecked(OpenDataWire.card(j),JSON.createObjectNode());
+    assertThrows(IllegalArgumentException.class,()->checked.accept(page,JSON.createArrayNode(),missing));
+    checked.accept(page,first,missing);
+    var proof=OpenDataRows.proof(checked.restore(j),input,JSON.createArrayNode());
+    assertEquals(rows.get(0).get("valueHash"),proof.get(new UUID(0,0).toString()));
+    assertEquals(1000,j.required("FILE").size());
+    ((ObjectNode)rows.get(0)).put("publish",true);
+    assertThrows(IllegalArgumentException.class,()->OpenDataRows.proof(checked.restore(j),input,JSON.createArrayNode()));
+    j.put("prepareId","changed");
+    assertThrows(IllegalArgumentException.class,()->checked.restore(j));
+  }
+
   @Test void onlyKnownCountsOfTheSameEdition() {
     ObjectNode state=fixture.at("/cases/1/ack/state").deepCopy();
     var summary=OpenDataWire.summary(state,"review");

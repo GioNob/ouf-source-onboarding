@@ -33,6 +33,18 @@ class ProblemHandlerTest {
     assertThat(handler.bad(new IllegalArgumentException(input),request).getBody().getDetail()).isEqualTo("Invalid request");
   }
 
+  @Test void dependencyWaitReachesBothHtmlAndJsonWithoutTheOwnerBody() {
+    var failure=mock(org.springframework.web.client.RestClientResponseException.class);
+    var headers=new org.springframework.http.HttpHeaders();
+    headers.set("Retry-After","3600");
+    when(failure.getResponseHeaders()).thenReturn(headers);
+    for(String path:List.of("/trusted-human/managed-files/","/trusted-human/managed-files/api/example")) {
+      var reply=handler.downstream(failure,new MockHttpServletRequest("GET",path));
+      assertThat(reply.getHeaders().getFirst("Retry-After")).isEqualTo("3600");
+    }
+    verify(failure,never()).getResponseBodyAsString();
+  }
+
   @Test void fieldErrorsKeepConstraintNamesWithoutRejectedValues() {
     var failure=mock(MethodArgumentNotValidException.class);
     var binding=mock(BindingResult.class);

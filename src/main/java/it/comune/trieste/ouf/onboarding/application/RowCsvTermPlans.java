@@ -150,17 +150,18 @@ public final class RowCsvTermPlans {
   static JsonNode search(Gateway g,String domain,String query) {
     var found=g.search(text(JSON.valueToTree(query),256),domain);
     var hits=found.isArray()?found:found.path("items");
-    require(hits.isArray() && hits.size()<=100,INVALID);
+    require(hits.isArray() && hits.size()<=Gateway.SEARCH_LIMIT,INVALID);
+    var result=JSON.createObjectNode().put("mayBeIncomplete",hits.size()==Gateway.SEARCH_LIMIT);
+    var results=result.putArray("items");
     var ids=new LinkedHashSet<String>();
     for(var hit:hits) {
       var revision=hit.has("revision_id")?hit.get("revision_id"):hit.path("revisionId");
       require(!hit.has("revisionId") || revision.equals(hit.get("revisionId")),INVALID);
       ids.add(uuid(revision));
     }
-    if(ids.isEmpty()) return JSON.createArrayNode();
+    if(ids.isEmpty()) return result;
     var page=g.published(List.copyOf(ids));
     require(page.path("missing").isArray() && page.get("missing").isEmpty() && page.path("terms").size()==ids.size(),INVALID);
-    var results=JSON.createArrayNode();
     for(var term:page.get("terms")) {
       require(ids.remove(uuid(term.path("revisionId"))),INVALID);
       if(!"ACTIVE".equals(term.path("status").asText()) || !"PROPERTY".equals(term.path("artifactType").asText())) continue;
@@ -169,7 +170,7 @@ public final class RowCsvTermPlans {
       for(String key:List.of("datatype","vocabularyRef")) if(term.path(key).isTextual()) row.set(key,term.get(key));
       if(term.at("/unit/label").isTextual()) row.putObject("unit").set("label",term.at("/unit/label"));
     }
-    return results;
+    return result;
   }
 
   static ObjectNode reuse(ObjectNode input,TermContext c) {

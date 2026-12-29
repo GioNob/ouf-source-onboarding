@@ -32,17 +32,21 @@ final class ReviewTermsReader {
   }
 
   boolean verify(ObjectNode card,String authorization) {
+    return verify(card,authorization,new ThsRetryAfter());
+  }
+
+  boolean verify(ObjectNode card,String authorization,ThsRetryAfter wait) {
     var terms=new PublishedReviewTerms(card);
-    read(terms.batches(),authorization,System.nanoTime()+TIMEOUT.toNanos(),terms::read);
+    read(terms.batches(),authorization,System.nanoTime()+TIMEOUT.toNanos(),terms::read,wait);
     return terms.attachTo(card);
   }
 
-  VocabularyTitles titles(ObjectNode card,String authorization) {
+  VocabularyTitles titles(ObjectNode card,String authorization,ThsRetryAfter wait) {
     return new VocabularyTitles(card,System.nanoTime()+TITLES_TIMEOUT.toNanos(),(titles,deadline)->
-        read(PublishedReviewTerms.batches(titles.revisions()),authorization,deadline,titles::read));
+        read(PublishedReviewTerms.batches(titles.revisions()),authorization,deadline,titles::read,wait));
   }
 
-  private void read(List<List<String>> batches,String authorization,long deadline,BiConsumer<JsonNode,List<String>> reader) {
+  private void read(List<List<String>> batches,String authorization,long deadline,BiConsumer<JsonNode,List<String>> reader,ThsRetryAfter wait) {
     if (gateway!=null && authorization!=null && authorization.regionMatches(true,0,"Bearer ",0,7)) {
       for (var batch:batches) {
         long remaining=deadline-System.nanoTime();
@@ -50,7 +54,10 @@ final class ReviewTermsReader {
         var uri=gateway.resolve("/api/trusted-human/v1/semantic-published-terms?revisionIds="+String.join(",",batch));
         try {
           var response=WorkflowThsApi.send(http,json,HttpRequest.newBuilder(uri).GET(),authorization,Duration.ofNanos(remaining));
-          if (response.statusCode()!=200) break;
+          if (response.statusCode()!=200) {
+            wait.observe(response.retryAfter());
+            break;
+          }
           reader.accept(json.readTree(response.body()),batch);
         } catch (IOException|ResponseStatusException unavailable) {
           break;

@@ -53,12 +53,13 @@ final class OpenDataThsApi {
     var token=csrf(request);
     var practice=UUID.fromString(id);
     var page=commands.page(actor,practice,force);
+    var wait=new ThsRetryAfter();
     if(page.get("form") instanceof ObjectNode form &&
         request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken auth) {
       try {
         var card=json.createObjectNode().put("csvPractice",true);
         card.set("configuration",csv.published(actor,practice).configuration());
-        terms.verify(card,"Bearer "+auth.getTokenValue());
+        terms.verify(card,"Bearer "+auth.getTokenValue(),wait);
         var labels=card.path("verifiedTerms");
         form.put("meaning",labels.path(form.get("root").asText()).path("labelIt").asText(""));
         for(var c:form.get("columns")) {
@@ -74,7 +75,8 @@ final class OpenDataThsApi {
         // Optional Italian captions. Removal never depends on a second vocabulary read.
       }
     }
-    return ok(page.put("csrfHeader",token.getHeaderName()).put("csrfToken",token.getToken()));
+    return wait.apply(ResponseEntity.ok()).cacheControl(CacheControl.noStore())
+        .body(page.put("csrfHeader",token.getHeaderName()).put("csrfToken",token.getToken()));
   }
 
   @PostMapping(value={"/prepare","/decide","/stop","/preview"},consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -90,12 +92,17 @@ final class OpenDataThsApi {
         throw new SecurityException();
       var card=json.createObjectNode().put("csvPractice",true);
       card.set("configuration",csv.published(actor,practice).configuration());
-      if(!terms.verify(card,"Bearer "+token.getTokenValue())) {
-        boolean unavailable="UNAVAILABLE".equals(card.path("termVerification").asText());
+      var wait=new ThsRetryAfter();
+      if(!terms.verify(card,"Bearer "+token.getTokenValue(),wait)) {
+        boolean unavailable=wait.delay()>0 || "UNAVAILABLE".equals(card.path("termVerification").asText());
         throw new DomainFailure(unavailable?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,
-            "OPEN_DATA_DRAFT_CHANGED","OPEN_DATA_DRAFT_CHANGED");
+            "OPEN_DATA_DRAFT_CHANGED","OPEN_DATA_DRAFT_CHANGED",Map.of("retryAfter",wait.delay()));
       }
       return card.required("verifiedTerms");
+    },query->{
+      if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token))
+        throw new SecurityException();
+      return fetch(query,token);
     }));
     if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token)) return error(403,"");
     return ok(commands.preview(actor,bytes,query->fetch(query,token)));
@@ -116,7 +123,8 @@ final class OpenDataThsApi {
         int status=response.statusCode();
         String code=status==409?"OPEN_DATA_DRAFT_CHANGED":"OPEN_DATA_PREVIEW";
         throw new DomainFailure(Set.of(400,403,404,409,422,429).contains(status)?HttpStatus.valueOf(status):
-            HttpStatus.SERVICE_UNAVAILABLE,code,code);
+            HttpStatus.SERVICE_UNAVAILABLE,code,code,
+            Map.of("retryAfter",ThsRetryAfter.seconds(response)));
       }
       return json.readerFor(ObjectNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
           DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(bytes.toByteArray());
@@ -132,7 +140,8 @@ final class OpenDataThsApi {
   private static ResponseEntity<?> error(int status,String code) {
     return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("code",code));
   }
-  @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure f) { return error(f.status().value(),f.code()); }
+  @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure f) { return ProblemHandler.waiting(ResponseEntity.status(f.status()),f)
+      .cacheControl(CacheControl.noStore()).body(Map.of("code",f.code())); }
   @ExceptionHandler(IllegalArgumentException.class) ResponseEntity<?> invalid() { return error(422,"OPEN_DATA_INVALID"); }
   @ExceptionHandler(SecurityException.class) ResponseEntity<?> denied() { return error(403,"THS_ACCESS_DENIED"); }
 }

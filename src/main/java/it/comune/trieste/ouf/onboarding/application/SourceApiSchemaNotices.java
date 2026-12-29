@@ -630,10 +630,7 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
       if(!SourceRevisionService.permitted(policy,p,(String)previous.get("source_id"),
           reviewParent(previous),SourceRevisionService.PREPARE,"COMMAND")) throw denied();
     }
-    var visible=new ArrayList<Map<String,Object>>();
-    UUID cursor=after;
-    while (visible.size()<limit) {
-      var rows=conversation.db.sql("""
+    return PageWindow.visible(after,128,limit,cursor -> conversation.db.sql("""
           select n.*,s.name as source_name from ouf_onboarding.api_conversation_schema_notice n
           join ouf_onboarding.api_unit_registration r using(tenant_id,source_id,collection)
           join ouf_onboarding.source s using(source_id)
@@ -641,16 +638,10 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
             and (cast(:after as uuid) is null or n.notice_id>cast(:after as uuid))
           order by n.notice_id limit 128
           """).param("t",p.tenantId()).param("resolved",resolved)
-          .param("after",cursor==null?null:cursor.toString()).query().listOfRows();
-      for (var row : rows) {
-        cursor=(UUID)row.get("notice_id");
-        if (SourceRevisionService.permitted(policy,p,(String)row.get("source_id"),
-            reviewParent(row),SourceRevisionService.PREPARE,"COMMAND")) visible.add(noticeView(row));
-        if (visible.size()==limit) break;
-      }
-      if (rows.size()<128) break;
-    }
-    return visible;
+          .param("after",cursor==null?null:cursor.toString()).query().listOfRows(),
+        row -> (UUID)row.get("notice_id"),
+        row -> SourceRevisionService.permitted(policy,p,(String)row.get("source_id"),
+            reviewParent(row),SourceRevisionService.PREPARE,"COMMAND")).stream().map(this::noticeView).toList();
   }
 
   private Map<String,Object> noticeView(Map<String,Object> row) {

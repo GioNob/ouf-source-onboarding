@@ -116,8 +116,8 @@ public class IngestionRunRecoveryThs {
       var owner=pending.get(15,TimeUnit.SECONDS);
       var status=HttpStatus.resolve(owner.statusCode());
       if(status==null||!status.is2xxSuccessful()&&!status.is4xxClientError())
-        return error(HttpStatus.BAD_GATEWAY,"THS_INGESTION_OWNER_UNAVAILABLE");
-      if(status.is4xxClientError())return error(status,"THS_INGESTION_OWNER_REJECTED");
+        return error(HttpStatus.BAD_GATEWAY,"THS_INGESTION_OWNER_UNAVAILABLE",ThsRetryAfter.seconds(owner));
+      if(status.is4xxClientError())return error(status,"THS_INGESTION_OWNER_REJECTED",ThsRetryAfter.seconds(owner));
       var card=json.readTree(owner.body());
       observedVersion(card,runId);
       return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(browserCard(card));
@@ -147,7 +147,12 @@ public class IngestionRunRecoveryThs {
   }
 
   private ResponseEntity<JsonNode> error(HttpStatus status,String code){
-    return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(json.createObjectNode().put("code",code));
+    return error(status,code,0);
+  }
+
+  private ResponseEntity<JsonNode> error(HttpStatus status,String code,int after){
+    return ThsRetryAfter.apply(ResponseEntity.status(status),after).cacheControl(CacheControl.noStore())
+        .body(json.createObjectNode().put("code",code));
   }
 
   private ResponseEntity<byte[]> asset(HttpServletRequest request,String name,MediaType type)throws IOException{

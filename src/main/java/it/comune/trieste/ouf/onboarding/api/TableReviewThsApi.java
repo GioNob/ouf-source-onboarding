@@ -375,13 +375,13 @@ public class TableReviewThsApi {
     };
     if (status == 502) return failure(invalidOwner());
     return failure(new Failure(status, refusal.reason,
-        refusal.delay == null || refusal.delay.isZero() ? "" : Long.toString(refusal.delay.toSeconds())));
+        refusal.delay == null || refusal.delay.isZero() ? "" : Long.toString(ThsRetryAfter.seconds(refusal.delay))));
   }
 
   @ExceptionHandler(Failure.class)
   ResponseEntity<?> failure(Failure failure) {
     var response = ResponseEntity.status(failure.status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
-    if (!failure.retryAfter.isEmpty()) response.header("Retry-After", failure.retryAfter);
+    ThsRetryAfter.apply(response,ThsRetryAfter.seconds(failure.retryAfter));
     if (!failure.retryable && failure.status >= 500) response.header("X-OUF-Retryable", "false");
     return response.body(Map.of("code", failure.code, "retryable", failure.retryable));
   }

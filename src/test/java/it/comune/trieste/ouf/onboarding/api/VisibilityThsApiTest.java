@@ -20,6 +20,22 @@ import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 class VisibilityThsApiTest {
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
+  @Test void domainErrorsKeepOnlyTheSafeCodeAndDelay() {
+    var visibility=new VisibilityThsApi(null,List.of());
+    var open=new OpenDataThsApi(null,null,null,null,"https://gateway.invalid");
+    var failure=new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"WAIT","private",Map.of("retryAfter",3600));
+    for(var reply:List.of(visibility.domain(failure),open.domain(failure))) {
+      assertEquals("3600",reply.getHeaders().getFirst("Retry-After"));
+      assertEquals("no-store",reply.getHeaders().getCacheControl());
+      assertEquals(Map.of("code","WAIT"),reply.getBody());
+    }
+    assertEquals(2,ThsRetryAfter.seconds(java.time.Duration.ofMillis(1001)));
+    var wait=new ThsRetryAfter();
+    for(var hint:List.of("7200","5","invalid")) wait.observe(hint);
+    assertEquals(7200,wait.delay());
+  }
+
   @ParameterizedTest
   @ValueSource(strings={"visibility","visibility/decide","visibility/confirm","visibility/seen","withdraw"})
   void requiresSessionHumanAndCsrf(String path) throws Exception {

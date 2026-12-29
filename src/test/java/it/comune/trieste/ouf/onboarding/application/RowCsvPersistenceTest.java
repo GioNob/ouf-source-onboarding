@@ -4752,17 +4752,29 @@ class RowCsvPersistenceTest {
     var request=JSON.createObjectNode().put("practice",practice.toString()).put("part","FILE").putNull("cursor");
     request.set("cardHash",ready.required("cardHash"));
     request.set("draftHash",ready.requiredAt("/state/draft/draftHash"));
-    var row=JSON.createObjectNode().put("id",UUID.randomUUID().toString()).put("valueHash",hash(f.model));
-    preview.preview(user,VisibilityTest.bytes(request),query->{
-      var reply=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT).putNull("nextCursor");
+    var row=JSON.createObjectNode().put("id",new UUID(0,0).toString()).put("valueHash",hash(f.model));
+    java.util.function.Function<ObjectNode,ObjectNode> udp=query->{
+      assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+      int number=query.get("cursor").asInt(0);
+      var reply=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT);
+      if(number<20) reply.put("nextCursor",Integer.toString(number+1));
+      else reply.putNull("nextCursor");
       reply.set("draftHash",query.get("draftHash"));
       reply.putArray("header").add("id").add("a");
-      var item=reply.putArray("items").addObject();
-      item.setAll(row);
-      item.putArray("signals");
-      item.putArray("values").add("Prova");
+      var items=reply.putArray("items");
+      for(int i=0;i<50;i++) {
+        var item=items.addObject().put("id",new UUID(0,50*number+i).toString());
+        item.set("valueHash",row.get("valueHash"));
+        item.putArray("signals");
+        item.putArray("values").add("Prova");
+      }
       return reply;
-    });
+    };
+    do {
+      var pageRead=preview.preview(user,VisibilityTest.bytes(request),udp);
+      request.set("cursor",pageRead.get("nextCursor"));
+    } while(!request.get("cursor").isNull());
+    assertThat(worker.read(id,false).path("FILE").has(row.path("id").asText())).isFalse();
     var approve=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString())
         .put("decision","APPROVE");
     approve.set("cardHash",ready.get("cardHash"));
@@ -4774,8 +4786,17 @@ class RowCsvPersistenceTest {
         DomainFailure.class,e->assertThat(e.code()).isEqualTo("OPEN_DATA_DRAFT_CHANGED"));
     body.set("draftVersion",ready.required("draftVersion"));
     f.input.putArray("rows").add(row.put("publish",false));
-    var restarted=new OpenData(internet(),csv);
-    var saved=restarted.post(user,"prepare",VisibilityTest.bytes(body));
+    var restarted=new OpenData(internet(),reader);
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    var saved=restarted.post(user,"prepare",VisibilityTest.bytes(body),ignored->null,query->{
+      assertThat(query.get("cursor").isNull()).isTrue();
+      assertThat(query.get("draftHash")).isEqualTo(request.get("draftHash"));
+      calls.incrementAndGet();
+      return udp.apply(query);
+    });
+    assertThat(calls.get()).isEqualTo(1);
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_open_data_preview where tenant_id=:t and source_id=:s")
+        .param("t",tenant).param("s",id).query(Integer.class).single()).isZero();
     assertThat(restarted.post(user,"prepare",VisibilityTest.bytes(body))).isEqualTo(saved);
     assertThat(worker.read(id,false).at("/flight/rule/rows/0")).isEqualTo(row);
     assertThat(worker.step(false)).isTrue();

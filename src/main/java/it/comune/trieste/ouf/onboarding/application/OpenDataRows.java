@@ -27,6 +27,49 @@ final class OpenDataRows {
     }
   }
 
+  // A page receipt binds the row identities to the values actually presented, without retaining cells.
+  static String pageHash(JsonNode items) {
+    var digests=JSON.createObjectNode();
+    for(var row:items) digests.set(row.required("id").asText(),row.required("valueHash"));
+    require(digests.size()==items.size(),INVALID);
+    return hash(digests);
+  }
+
+  static Set<String> missing(ObjectNode j,JsonNode input) {
+    var ids=new HashSet<String>();
+    var rows=input.path("rows");
+    require(rows.isArray() && rows.size()<=1000,INVALID);
+    for(var row:rows) {
+      String id=VisibilityWire.uuid(row.path("id")).toString();
+      var digest=row.path("valueHash");
+      require(row.path("publish").isBoolean() && digest.asText().matches("sha256:[a-f0-9]{64}"),INVALID);
+      if(!digest.equals(j.path("evidence").get(id)) && !digest.equals(j.path("exclusions").get(id))
+          && !digest.equals(j.path("HELD").get(id))
+          && (row.get("publish").asBoolean() || !digest.equals(j.path("FILE").get(id)))) ids.add(id);
+    }
+    return ids;
+  }
+
+  record Page(String part,String cursor,String hash) {}
+
+  record Rechecked(String card,ObjectNode rows) {
+    void accept(Page page,JsonNode items,Set<String> missing) {
+      require(page.hash().equals(pageHash(items)),INVALID);
+      for(var row:items) {
+        String id=row.get("id").asText();
+        if(missing.contains(id)) rows.withObject("/"+page.part()).set(id,row.get("valueHash"));
+      }
+    }
+
+    ObjectNode restore(ObjectNode journal) {
+      require(OpenData.prepared(journal) && card.equals(OpenDataWire.card(journal)),INVALID);
+      // Merge into a private copy only. Neither the cache nor the review markers advance on recheck.
+      var copy=journal.deepCopy();
+      rows.fields().forEachRemaining(e->copy.withObject("/"+e.getKey()).setAll((ObjectNode)e.getValue()));
+      return copy;
+    }
+  }
+
   static boolean reviewed(ObjectNode j) {
     String card=OpenDataWire.card(j);
     return card.equals(j.path("seen").textValue()) &&

@@ -18,6 +18,7 @@ public final class RowCsvTermCommands {
     return canonical(request).getBytes(java.nio.charset.StandardCharsets.UTF_8);
   }
   public interface Gateway {
+    int SEARCH_LIMIT=100;
     JsonNode command(String operation,String key,ObjectNode body);
     JsonNode card(String batch);
     JsonNode decide(String batch,ObjectNode body);
@@ -283,7 +284,7 @@ public final class RowCsvTermCommands {
     return resolved.equals(actual);
   }
 
-  static void card(ObjectNode p,JsonNode card,boolean decided,Instant now) {
+  static boolean card(ObjectNode p,JsonNode card,boolean decided,Instant now) {
     require("REVIEW_BATCH".equals(card.path("kind").asText()) && p.required("batch").equals(card.path("challenge_id"))
         && card.path("target_content_hash").asText().matches("[a-f0-9]{64}"),INTEGRITY);
     if(!decided) require("OPEN".equals(card.path("status").asText())
@@ -293,8 +294,15 @@ public final class RowCsvTermCommands {
     int count=missing.size();
     require(card.path("items").isArray() && card.get("items").size()==count && version(card.path("itemCount"))==count,LIMIT);
     var hash=card.get("target_content_hash");
-    require(!p.has("hash") || p.get("hash").equals(hash),EXPIRED);
+    boolean matches=!p.has("hash") || p.get("hash").equals(hash);
+    if(!decided) require(matches,EXPIRED);
     var positions=new HashSet<Integer>();
+    var intent=new HashMap<String,JsonNode>();
+    if(decided) {
+      require(p.required("hash").equals(p.at("/decision/expectedContentHash")),INTEGRITY);
+      for(var item:p.requiredAt("/decision/items"))
+        require(p.required("choice").equals(item.path("decision")) && intent.put(uuid(item.path("revisionId")),item)==null,INTEGRITY);
+    }
     for(var row:card.get("items")) {
       int pos=row.path("position").asInt();
       var wanted=missing.remove(uuid(row.path("revision_id")));
@@ -307,13 +315,27 @@ public final class RowCsvTermCommands {
       if(row.has("artifact_id")) require(wanted.required("artifactId").equals(row.get("artifact_id")),INTEGRITY);
       if(row.has("row_version")) require(version(wanted.path("rowVersion"))==version(row.get("row_version")),INTEGRITY);
       if(row.has("semantic_version")) require(create.get("semanticVersion").equals(row.get("semantic_version")),INTEGRITY);
-      if(decided) require(p.get("choice").equals(row.path("decision"))
-          && (!row.hasNonNull("comment") || p.at("/decision/items/0/comment").equals(row.path("comment"))),INTEGRITY);
-      if(decided && "APPROVED".equals(p.get("choice").asText())) publication(p,row.path("publicationSetId"));
+      if(decided) {
+        var item=intent.remove(row.get("revision_id").textValue());
+        require(item!=null && item.required("position").equals(row.get("position"))
+            && Set.of("APPROVED","REJECTED","CHANGES_REQUESTED").contains(row.path("decision").asText())
+            && (!row.hasNonNull("comment") || row.get("comment").isTextual()),INTEGRITY);
+        matches &= item.required("decision").equals(row.get("decision"))
+            && Objects.equals(item.path("comment").textValue(),row.path("comment").textValue());
+      }
       wanted.put("position",pos);
     }
-    p.set("hash",hash);
-    if(!decided) p.set("expiresAt",card.get("expires_at"));
+    require(intent.isEmpty(),INTEGRITY);
+    if(!decided) {
+      p.set("hash",hash);
+      p.set("expiresAt",card.get("expires_at"));
+      return true;
+    }
+    if(p.has("decisionReceipt")) require(matches && p.has("sent"),INTEGRITY);
+    if(!matches || !p.has("sent")) return false;
+    if("APPROVED".equals(p.get("choice").asText()))
+      for(var row:card.get("items")) publication(p,row.path("publicationSetId"));
+    return true;
   }
 
   private static void submitted(ObjectNode p,JsonNode reply,String k,boolean renew) {
@@ -476,17 +498,13 @@ public final class RowCsvTermCommands {
       save.accept(p);
       current=remote.card(batch);
     }
-    require(p.has("sent"),INTEGRITY);
-    if(!p.has("decisionReceipt")) {
-      for(var row:current.path("items")) if(!p.required("choice").equals(row.path("decision"))) {
-        require("DECIDED".equals(current.path("status").asText()),INTEGRITY);
-        p.put("conflictingCard",hash(current));
-        move(p,CANCELLED);
-        p.put("correction","CSV_TERM_DECISION_CONFLICT");
-        return;
-      }
+    // Validate the entire manifest before treating a different intent as another reviewer's decision.
+    if(!card(p,current,true,clock.instant())) {
+      p.put("conflictingCard",hash(current));
+      move(p,CANCELLED);
+      p.put("correction","CSV_TERM_DECISION_CONFLICT");
+      return;
     }
-    card(p,current,true,clock.instant());
     var proof=p.putObject("decisionProof").put("reviewBatchId",batch).put("cardDigest",hash(current))
         .put("targetContentHash",p.get("hash").asText()).put("choice",p.get("choice").asText());
     proof.set("items",p.at("/decision/items"));
