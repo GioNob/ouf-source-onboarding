@@ -171,6 +171,23 @@ class CodelistExchangeTest {
     org.springframework.test.util.ReflectionTestUtils.invokeMethod(worker,"verifyPreflight",check,facts);
   }
 
+  @Test void aNewCsvAfterDay90AndDay365HasItsOwnFinitePreflight() {
+    var template=body("PREFLIGHT","request");
+    var profile=new RowPeriodicGrant.Profile(template.get("onboardingClient").asText(),
+        template.get("gatewayCertificateSha256").asText(),RowCsvGrant.CONTENT,null);
+    var start=Instant.parse("2026-01-01T00:00:00Z");
+    for(int days:new int[]{91,366}) {
+      var now=start.plusSeconds(86400L*days);
+      var p=RowCsvGrant.preflight(body("CHECK_I","request"),profile,now);
+      assertEquals(now.plusSeconds(86400).toString(),p.path("expiresAt").asText());
+      assertEquals(p.get("expiresAt"),p.get("attestationExpiresAt"));
+      var shortProfile=new RowPeriodicGrant.Profile(profile.onboardingClient(),profile.gatewayCertificateSha256(),
+          profile.fetchScope(),now.plusSeconds(45));
+      assertEquals(now.plusSeconds(45).toString(),
+          RowCsvGrant.preflight(body("CHECK_I","request"),shortProfile,now).path("expiresAt").asText());
+    }
+  }
+
   @Test void csvCheckRecomputesBothBindingsAndPreflight() {
     var check=body("CHECK_I","request");
     var expected=body("PREFLIGHT","request");

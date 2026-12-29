@@ -26,6 +26,19 @@ abstract class PolicyRowAuthority implements RowAuthority {
     this.revokeScope=revokeScope;
   }
 
+  static ReadProof proof(PolicyBundle policy,Grant grant,PrincipalContext actor,Instant now,Instant consent) {
+    var end=grant.validUntil();
+    var constraints=grant.constraints();
+    if(constraints!=null && constraints.maxAuthenticationAgeSeconds()!=null) {
+      if(actor.claims()==null || actor.claims().authenticatedAt()==null) throw new SecurityException();
+      var auth=actor.claims().authenticatedAt().plusSeconds(constraints.maxAuthenticationAgeSeconds());
+      if(auth.isBefore(end)) end=auth;
+    }
+    var proof=new ReadProof(grant.grantId(),policy.version(),end).bounded(now,consent);
+    if(now.isBefore(grant.validFrom()) || !now.isBefore(proof.expiresAt())) throw new SecurityException();
+    return proof;
+  }
+
   abstract String prefix(String tenant);
   abstract List<Grant> view(String tenant,PolicyBundle policy);
   abstract boolean owns(Revocation event);

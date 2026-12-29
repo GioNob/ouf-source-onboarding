@@ -81,7 +81,7 @@ public class CsvExecutionAccess {
         """+selector.column+"=:key").param("t",tenant).param("key",key).query().listOfRows();
     allow(runs.size()==1);
     var source=(String)runs.getFirst().get("source_id");
-    policies.requireExecution(actor,source,capability);
+    var permission=policies.requireExecution(actor,source,capability);
     db.sql("select source_id from ouf_onboarding.source where source_id=:s for share")
         .param("s",source).query(String.class).optional().orElseThrow(SecurityException::new);
     String binding=route.csvProfile(tenant,source).binding();
@@ -178,6 +178,7 @@ public class CsvExecutionAccess {
     }
     var consent=(java.sql.Timestamp)row.get("consent_until");
     var until=pair==null?instant(facts,"expiresAt"):RowCsvExecution.validity(row);
+    if(permission.isPresent() && permission.get().isBefore(until)) until=permission.get();
     if(consent!=null && consent.toInstant().isBefore(until)) until=consent.toInstant();
     return new Evidence(source,(UUID)row.get("publication_id"),phase,facts,
         RowCsvFrozen.key(row),check,pair,staging,outcome,until,
@@ -257,7 +258,7 @@ public class CsvExecutionAccess {
     var now=Instant.now();
     var until=e.until;
     allow(until.isAfter(now));
-    return Math.min(until.toEpochMilli(),now.toEpochMilli()+30000);
+    return RowPeriodicGrant.recheckDeadline(now,until);
   }
 
   @org.springframework.beans.factory.annotation.Autowired
@@ -367,7 +368,7 @@ public class CsvExecutionAccess {
     for(var readerRole:MappingReader.values()) {
       var proof=policies.csvRoleRead(actor.tenantId(),source,ref,readerRole).proof();
       allow(proof!=null && proof.revision()>0 && !proof.grant().isBlank());
-      end=Math.min(end,proof.expiresAt().toEpochMilli());
+      if(proof.expiresAt().isBefore(Instant.ofEpochMilli(end))) end=proof.expiresAt().toEpochMilli();
     }
     if("INSTALL".equals(text(body,"effect"))) {
       allow(e.pair==null && Set.of("PUBLISHED","INSTALLING").contains(e.phase));

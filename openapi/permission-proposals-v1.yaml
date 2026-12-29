@@ -405,6 +405,76 @@
         }
       }
     },
+    "/trusted-human/authorization/api/permissions": {
+      "get": {
+        "operationId": "configuredPermissions",
+        "x-ouf-mcp-class": "TRUSTED_HUMAN_ONLY",
+        "security": [{"humanSession": []}],
+        "parameters": [
+          {"in": "query", "name": "after", "schema": {"type": "string"}},
+          {"in": "query", "name": "policyRef", "description": "Obbligatorio dopo la prima pagina.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Permessi dell’ente nella politica attiva, inclusi vincoli e dinieghi.",
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["page", "csrfHeader", "csrfToken"],
+              "properties": {
+                "csrfHeader": {"type": "string"}, "csrfToken": {"type": "string"},
+                "page": {
+                  "type": "object", "required": ["policyRef", "rows"],
+                  "properties": {
+                    "policyRef": {"type": "string"}, "nextAfter": {"type": ["string", "null"]},
+                    "rows": {
+                      "type": "array", "maxItems": 100,
+                      "items": {
+                        "type": "object", "required": ["grant"],
+                        "properties": {
+                          "grant": {"$ref": "authorization-admin-v1.yaml#/components/schemas/Grant"},
+                          "role": {"type": ["string", "null"]},
+                          "assignmentId": {"type": ["string", "null"]},
+                          "rule": {"type": ["string", "null"]}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }}}
+          },
+          "403": {"description": "Richiesto amministratore autorizzato."},
+          "409": {"description": "Politica cambiata. Rileggere dalla prima pagina."}
+        }
+      }
+    },
+    "/trusted-human/authorization/api/revocations": {
+      "post": {
+        "operationId": "proposePermissionRevocation",
+        "x-ouf-mcp-class": "TRUSTED_HUMAN_ONLY",
+        "security": [{"humanSession": [], "csrf": []}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false,
+            "required": ["policyRef", "grantId", "reason", "requestId"],
+            "properties": {
+              "policyRef": {"type": "string"}, "grantId": {"type": "string"},
+              "reason": {"type": "string", "minLength": 1, "maxLength": 1000},
+              "requestId": {"type": "string", "format": "uuid"}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {
+            "description": "Proposta per il permesso, la sua assegnazione o l’intera regola CSV. Richiede conferma THS.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PermissionReceipt"}}}
+          },
+          "403": {"description": "Amministratore o CSRF non valido."},
+          "404": {"description": "Permesso assente."},
+          "409": {"description": "Politica cambiata o richiesta incompatibile."}
+        }
+      }
+    },
     "/trusted-human/authorization/api/proposals/{id}": {
       "parameters": [
         {
@@ -934,8 +1004,11 @@
                 "format": "date-time"
               },
               "validUntil": {
-                "type": "string",
-                "format": "date-time"
+                "description": "Fine esclusiva del permesso temporaneo prima del 2099 UTC, oppure fino a revoca.",
+                "oneOf": [
+                  {"type": "string", "enum": ["UNTIL_REVOKED"]},
+                  {"type": "string", "format": "date-time", "pattern": "^(?:[01][0-9]{3}|20(?:[0-8][0-9]|9[0-8]))-"}
+                ]
               },
               "constraints": {
                 "type": [
@@ -1216,8 +1289,11 @@
                       "format": "date-time"
                     },
                     "validUntil": {
-                      "type": "string",
-                      "format": "date-time"
+                      "description": "Fine esclusiva del permesso temporaneo prima del 2099 UTC, oppure fino a revoca.",
+                      "oneOf": [
+                        {"type": "string", "enum": ["UNTIL_REVOKED"]},
+                        {"type": "string", "format": "date-time", "pattern": "^(?:[01][0-9]{3}|20(?:[0-8][0-9]|9[0-8]))-"}
+                      ]
                     }
                   },
                   "oneOf": [
@@ -1542,8 +1618,11 @@
                   "format": "date-time"
                 },
                 "validUntil": {
-                  "type": "string",
-                  "format": "date-time"
+                  "description": "Fine esclusiva del permesso temporaneo prima del 2099 UTC, oppure fino a revoca.",
+                  "oneOf": [
+                    {"type": "string", "enum": ["UNTIL_REVOKED"]},
+                    {"type": "string", "format": "date-time", "pattern": "^(?:[01][0-9]{3}|20(?:[0-8][0-9]|9[0-8]))-"}
+                  ]
                 },
                 "constraints": {
                   "type": [
@@ -1695,8 +1774,11 @@
                   "format": "date-time"
                 },
                 "validUntil": {
-                  "type": "string",
-                  "format": "date-time"
+                  "description": "Fine esclusiva del permesso temporaneo prima del 2099 UTC, oppure fino a revoca.",
+                  "oneOf": [
+                    {"type": "string", "enum": ["UNTIL_REVOKED"]},
+                    {"type": "string", "format": "date-time", "pattern": "^(?:[01][0-9]{3}|20(?:[0-8][0-9]|9[0-8]))-"}
+                  ]
                 },
                 "constraints": {
                   "type": [

@@ -48,14 +48,14 @@ public class AuthorizationPolicyRegistry {
   }
 
   @Transactional(noRollbackFor=SecurityException.class)
-  public void requireExecution(PrincipalContext actor,String source,String capability) {
+  public Optional<Instant> requireExecution(PrincipalContext actor,String source,String capability) {
     if(actor.actorType()!=PrincipalContext.ActorType.SERVICE ||
         !actor.scopes().equals(java.util.Set.of(CsvExecutionRule.scope(capability)))) throw new SecurityException();
     db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
         .query(Long.class).optional().orElseThrow(SecurityException::new);
     var resource=CsvExecutionRule.resource(actor.tenantId(),source,capability);
-    if(!evaluate(actor,resource,capability,capability.endsWith(".read")?"READ":"COMMAND",Instant.now(),null,false,true).allowed())
-      throw new SecurityException();
+    return check(actor,resource,capability,capability.endsWith(".read")?"READ":"COMMAND",Instant.now(),null,false,true)
+        .requireAllowed();
   }
 
   /** An ordinary permission, outside the closed CSV rule. The attributes are the ones that UDP checks again. */
@@ -80,13 +80,13 @@ public class AuthorizationPolicyRegistry {
   }
 
   @Transactional(noRollbackFor=SecurityException.class)
-  public void requirePeriodicCandidate(PrincipalContext actor,String source,String capability) {
+  public Optional<Instant> requirePeriodicCandidate(PrincipalContext actor,String source,String capability) {
     if(!actor.scopes().equals(java.util.Set.of(capability))) throw new SecurityException();
     db.sql("select version from ouf_authorization.active_policy_bundle where singleton_key for share")
         .query(Long.class).optional().orElseThrow(AuthorizationPolicyRegistry::unavailable);
     requirePeriodicReader(actor,source,MappingReader.UDP);
     var resource=new ResourceContext("source",source,actor.tenantId(),null,Map.of("module","ONBOARDING","sourceRef",source));
-    if (!evaluate(actor,resource,capability,"READ",Instant.now(),null).allowed()) throw new SecurityException();
+    return check(actor,resource,capability,"READ",Instant.now(),null,false,false).requireAllowed();
   }
 
   public CurrentRead csvRoleRead(String tenant,String source,String ref,MappingReader role) {
@@ -259,7 +259,7 @@ public class AuthorizationPolicyRegistry {
         denied=new Examined(actor,now,decision,Optional.empty());
         continue;
       }
-      var proof=csvOwner.read(actor,source,ref);
+      var proof=csvOwner.read(actor,source,ref).bounded(now,null);
       if(!grant.grantId().equals(proof.grant()) || !proof.expiresAt().isAfter(now)
           || !proves(scoped,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) throw new SecurityException();
       return new Examined(actor,now,decision,Optional.of(proof));
@@ -293,7 +293,7 @@ public class AuthorizationPolicyRegistry {
           and stream=ouf_onboarding.row_read_stream(bundle_ref,:role)
         """).param("role",role.name()).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
         .param("decision",read.decision().decisionRef()).param("at",Timestamp.from(read.at().minus(skew)))
-        .param("until",Timestamp.from(allowed?read.proof().get().expiresAt():read.at().plus(closing)))
+        .param("until",Timestamp.from(allowed?read.proof().get().bounded(read.at().minus(skew),null).expiresAt():read.at().plus(closing)))
         .param("grant",read.proof().map(RowAuthority.ReadProof::grant).orElse(null),java.sql.Types.VARCHAR)
         .param("revision",read.proof().map(RowAuthority.ReadProof::revision).orElse(null),java.sql.Types.BIGINT)
         .param("closing",!allowed).param("prior",prior).param("s",source).update();
@@ -576,12 +576,14 @@ public class AuthorizationPolicyRegistry {
         || revocation(tenant,source,actor.servicePrincipalId()).isPresent()) throw new SecurityException();
     var resource=periodicResource(csv,tenant,source);
     var now=Instant.now();
-    var decision=AuthorizationPolicy.evaluate(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
+    var result=AuthorizationPolicy.evaluateWithGrants(bundle,actor,resource,CsvExecutionRule.READ,"READ",now);
+    var decision=result.decision();
     if (!decision.allowed()) {
       if (csv) throw new SecurityException();
       deny(audit(actor,CsvExecutionRule.READ,"READ",now,decision),ref,actor.servicePrincipalId(),source,role);
       return Optional.empty();
     }
+    if(proof!=null && proof.expiresAt()!=null) proof=proof.bounded(now,result.nextChange());
     if (proof==null || MappingReader.ofGrant(csv?executionRule.prefix(tenant):PeriodicRowAuthority.namespace(tenant),proof.grant())!=role
         || recorded!=null && recorded.grant().equals(proof.grant()) && proof.revision()<recorded.revision()
         || proof.expiresAt()==null || !proof.expiresAt().isAfter(now)
@@ -739,11 +741,24 @@ public class AuthorizationPolicyRegistry {
 
   private AuthorizationDecision evaluate(PrincipalContext principal, ResourceContext resource,
       String capabilityId, String operation, Instant now, String ref,boolean csv,boolean execution) {
+    return check(principal,resource,capabilityId,operation,now,ref,csv,execution).decision();
+  }
+
+  private record Checked(AuthorizationDecision decision,Instant nextChange) {
+    Optional<Instant> requireAllowed() {
+      if(!decision.allowed()) throw new SecurityException();
+      return Instant.MAX.equals(nextChange)?Optional.empty():Optional.of(nextChange);
+    }
+  }
+
+  private Checked check(PrincipalContext principal,ResourceContext resource,String capabilityId,String operation,
+                        Instant now,String ref,boolean csv,boolean execution) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = execution || ref!=null?executionPolicy(pointer):load(pointer.bundleId(), pointer.version());
     if(execution) bundle=executionRule.scoped(bundle,principal.tenantId());
     if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
-    AuthorizationDecision decision = AuthorizationPolicy.evaluate(bundle, principal, resource, capabilityId, operation, now);
+    var result=AuthorizationPolicy.evaluateWithGrants(bundle,principal,resource,capabilityId,operation,now);
+    var decision=result.decision();
     String source=resource.attributes().get("sourceRef");
     boolean periodic=ref!=null && !execution && periodicSource(principal.tenantId(),source);
     var periodicRole=periodic?PeriodicRowAuthority.role(principal.tenantId(),bundle,principal.servicePrincipalId()):null;
@@ -769,6 +784,7 @@ public class AuthorizationPolicyRegistry {
       else if (decision.allowed()) {
         if (periodic && (rowOwner==null || rowOwner instanceof CsvRowAuthority)) throw unavailable();
         proof=execution?csvOwner.read(principal,source,ref):rowOwner==null?null:rowOwner.read(principal,source,ref);
+        if(proof!=null && proof.expiresAt()!=null) proof=proof.bounded(now,result.nextChange());
         if (proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(now)
             || !proves(bundle,proof,principal,resource,capabilityId,operation,now)) {
           if (periodic) throw unavailable();
@@ -827,7 +843,7 @@ public class AuthorizationPolicyRegistry {
         }
       }
     }
-    return decision;
+    return new Checked(decision,result.nextChange());
   }
 
   private UUID audit(PrincipalContext principal,String capabilityId,String operation,Instant now,AuthorizationDecision decision) {

@@ -33,7 +33,13 @@ final class RowPeriodicGrant {
       "configRevision","bundleHash","expiresAt");
   private static final String ERROR="ROW_PERIODIC_GRANT";
 
-  record Profile(String onboardingClient,String gatewayCertificateSha256,String fetchScope,Instant policyUntil) {}
+  record Profile(String onboardingClient,String gatewayCertificateSha256,String fetchScope,Instant policyUntil) {
+    // The CSV template has no absolute expiry. A periodic route must also supply its own ceiling.
+    Instant limit(Instant now) {
+      var day=now.plus(1,ChronoUnit.DAYS);
+      return policyUntil!=null && policyUntil.isBefore(day)?policyUntil:day;
+    }
+  }
   record Reservation(UUID publicationId,UUID receiptId,String dueAt,UUID scopeId,long snapshotGeneration,
                      UUID lotId,UUID ingestionRunId,JsonNode base) {}
   record Input(ObjectNode facts,ObjectNode archive,ObjectNode request,Reservation slot,JsonNode onboardingJob,
@@ -69,6 +75,11 @@ final class RowPeriodicGrant {
   }
 
   private RowPeriodicGrant() {}
+
+  static long recheckDeadline(Instant now,Instant until) {
+    var limit=now.plusSeconds(30);
+    return (until.isBefore(limit)?until:limit).toEpochMilli();
+  }
 
   static String completeHash(JsonNode grant) {
     profileFields(grant,GRANT_FIELDS,grant.has("extensions"));
@@ -250,7 +261,7 @@ final class RowPeriodicGrant {
     check(profile!=null && profile.policyUntil()!=null && profile.fetchScope()!=null && !profile.fetchScope().isBlank()
         && text(facts,"onboardingClient").equals(profile.onboardingClient())
         && digest(facts,"gatewayCertificateSha256").equals(profile.gatewayCertificateSha256())
-        && expires.isAfter(now) && !expires.isAfter(profile.policyUntil())
+        && expires.isAfter(now) && !expires.isAfter(profile.limit(now))
         && !expires.isAfter(instant(facts,"attestationExpiresAt"))
         && hash(candidate.body()).equals(digest(facts,"candidateHash"))
         && hash(candidate.evidence()).equals(digest(facts,"evidenceHash")));

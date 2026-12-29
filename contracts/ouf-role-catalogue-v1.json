@@ -181,8 +181,10 @@
             "format": "date-time"
           },
           "validUntil": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {"const": "UNTIL_REVOKED"},
+              {"type": "string", "format": "date-time", "pattern": "^(?:[01][0-9]{3}|20(?:[0-8][0-9]|9[0-8]))-"}
+            ]
           }
         },
         "oneOf": [

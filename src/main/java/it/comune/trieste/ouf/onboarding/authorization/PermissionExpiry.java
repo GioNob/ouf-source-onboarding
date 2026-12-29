@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.authorization;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.onboarding.authorization.OufRoleCatalogue.*;
 import java.time.*;
+import static it.comune.trieste.ouf.authorization.PermissionValidity.UNTIL_REVOKED;
 import java.util.*;
 
 public final class PermissionExpiry {
@@ -23,7 +24,7 @@ public final class PermissionExpiry {
   }
  }
  private static boolean current(Instant start,Instant end,Instant at){
-  return !start.isAfter(at)&&end.isAfter(at);
+  return !UNTIL_REVOKED.equals(end)&&!start.isAfter(at)&&end.isAfter(at);
  }
  private static List<Group> dates(PolicyBundle base,Snapshot roles,String tenant,Instant at){
   var dates=new TreeMap<Instant,Integer>();
@@ -65,6 +66,7 @@ public final class PermissionExpiry {
   var roles=new HashMap<String,Role>();
   for(var role:catalogue.roles())roles.put(role.roleId(),role);
   for(var a:catalogue.assignments()){
+   if(UNTIL_REVOKED.equals(a.validUntil()))continue;
    var role=roles.get(a.roleId());
    var label=role.displayName()+" — "+Objects.requireNonNullElse(a.subjectId(),a.externalRoleRef())+" ("+role.permissions().size()+")";
    if(current(a.validFrom(),a.validUntil(),at)){
@@ -75,7 +77,7 @@ public final class PermissionExpiry {
   }
   int count=0;
   for(var g:base.grants()){
-   if(!tenant.equals(g.tenantId()))continue;
+   if(!tenant.equals(g.tenantId())||UNTIL_REVOKED.equals(g.validUntil()))continue;
    boolean live=current(g.validFrom(),g.validUntil(),at);
    boolean selected=live&&from.equals(g.validUntil());
    if(selected)count++;

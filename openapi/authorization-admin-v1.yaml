@@ -1668,8 +1668,11 @@
             "format": "date-time"
           },
           "validUntil": {
-            "type": "string",
-            "format": "date-time"
+            "description": "Fine esclusiva del permesso temporaneo prima del 2099 UTC, oppure fino a revoca.",
+            "oneOf": [
+              {"type": "string", "enum": ["UNTIL_REVOKED"]},
+              {"type": "string", "format": "date-time", "pattern": "^(?:[01][0-9]{3}|20(?:[0-8][0-9]|9[0-8]))-"}
+            ]
           },
           "constraints": {
             "anyOf": [

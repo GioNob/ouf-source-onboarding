@@ -7,7 +7,7 @@
     "servicePrincipalId": "ouf-semantic",
     "organizationId": null,
     "validFrom": "2026-09-25T08:00:00Z",
-    "validUntil": "2036-09-22T08:00:00Z",
+    "validUntil": "UNTIL_REVOKED",
     "constraints": null
   }
 ]

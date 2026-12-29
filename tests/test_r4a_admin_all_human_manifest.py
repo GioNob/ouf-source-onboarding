@@ -19,7 +19,7 @@ class AdminManifestTest(unittest.TestCase):
             'grants': [{'grantId': 'existing', 'capabilityId': 'ouf.preview',
                         'tenantId': 'ouf-lab', 'subjectId': subject,
                         'validFrom': '2026-09-01T00:00:00Z',
-                        'validUntil': '2099-01-01T00:00:00Z'}],
+                        'validUntil': 'UNTIL_REVOKED'}],
         }
         rows, scopes, covered = admin.build(policy, subject)
         self.assertEqual([r['capabilityId'] for r in rows], ['ouf.upload'])

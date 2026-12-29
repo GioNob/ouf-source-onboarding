@@ -1,5 +1,7 @@
 import importlib.util
+import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/"scripts"/"r4a_service_grant_lifecycle.py"

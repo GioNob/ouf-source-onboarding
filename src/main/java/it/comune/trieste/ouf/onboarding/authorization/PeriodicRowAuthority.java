@@ -72,16 +72,19 @@ final class PeriodicRowAuthority extends PolicyRowAuthority {
   @Override public ReadProof read(PrincipalContext actor,String source,String ref) {
     String tenant=actor.tenantId(),client=actor.servicePrincipalId();
     if (actor.actorType()!=PrincipalContext.ActorType.SERVICE || !actor.scopes().equals(Set.of(CsvExecutionRule.READ))
-        || revoker.equals(client) || !db.sql("""
-            select exists(select from ouf_onboarding.row_periodic_lifecycle
+        || revoker.equals(client)) throw new SecurityException();
+    var consent=db.sql("""
+            select consent_until from ouf_onboarding.row_periodic_lifecycle
               where tenant_id=:t and source_id=:s and bundle_ref=:r and state in ('ACTIVE','WAITING')
                 and not exists(select from ouf_authorization.row_iam_revocation
-                  where tenant_id=:t and source_id=:s and (closes or principal=:client)))
-            """).param("t",tenant).param("s",source).param("r",ref).param("client",client).query(Boolean.class).single())
-      throw new SecurityException();
+                  where tenant_id=:t and source_id=:s and (closes or principal=:client))
+            """).param("t",tenant).param("s",source).param("r",ref).param("client",client)
+        .query((r,i)->Optional.ofNullable(r.getTimestamp(1)).map(java.sql.Timestamp::toInstant))
+        .optional().orElseThrow(SecurityException::new);
     var policy=registry.getObject().periodicPolicy();
-    var grant=member(tenant,policy,client,Instant.now());
+    var now=Instant.now();
+    var grant=member(tenant,policy,client,now);
     // The registry evaluates all denials under the source lock, then verifies this exact grant separately.
-    return new ReadProof(grant.grantId(),policy.version(),grant.validUntil());
+    return proof(policy,grant,actor,now,consent.orElse(null));
   }
 }

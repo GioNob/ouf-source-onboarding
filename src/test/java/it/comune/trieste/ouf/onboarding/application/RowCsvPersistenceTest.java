@@ -3477,8 +3477,8 @@ class RowCsvPersistenceTest {
     var after=new Permissions();
     int version=changeFirst?61:63;
     try {
-      before.activate(version,before.members);
-      Runnable change=()->after.activate(version+1,after.members);
+      before.activate(version,before.permanent());
+      Runnable change=()->after.activate(version+1,after.permanent());
       Runnable revoke=()->before.send(before.event(before.grant("worker-before"),"worker-before",version,clock()));
       var waiting=new CompletableFuture<Integer>();
       try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
@@ -3716,6 +3716,11 @@ class RowCsvPersistenceTest {
           .distinct().map(c->new it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor(c,
               c.endsWith(".read")?"READ":"COMMAND",c.equals(RowCsvGrant.CONTENT)?"ouf.internal.object-storage.read":c,
               Set.of(PrincipalContext.ActorType.SERVICE))).toList();
+    }
+
+    List<Grant> permanent() {
+      return org.springframework.test.util.ReflectionTestUtils.invokeMethod(compiler,"compile",tenant,
+          now.minus(java.time.Duration.ofDays(366)),it.comune.trieste.ouf.authorization.PermissionValidity.UNTIL_REVOKED);
     }
 
     List<Grant> compile(java.time.Instant from) {
@@ -7185,26 +7190,18 @@ class RowCsvPersistenceTest {
 
   private static String routesHash(int number) { return hash(JSON.createObjectNode().put("routes",number)); }
 
-  @Test void aShorterDeadlineOrAnotherGatewayCertificateIsAWaitForAPublishedTable() {
+  @Test void anotherGatewayCertificateIsAWaitForAPublishedTable() {
     publishCsv();
     var fixture=channel.csvProfile(tenant,id);
     java.util.function.Supplier<String> followed=()->db.sql(
         "select routes_binding from ouf_onboarding.csv_execution where practice_id=:p")
         .param("p",scope.practiceRef()).query(String.class).single();
-    var before=followed.get();
-    var expiry=java.time.Instant.parse(executionDocument("facts").required("expiresAt").asText());
-    // The proofs already given would outlive the new deadline.
-    doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
-        RowCsvGrant.CONTENT,expiry.minusSeconds(60)),routesHash(1))).when(channel).csvProfile(tenant,id);
-    execution(channel).resume();
-    phase("PUBLISHED");
-    assertThat(followed.get()).isEqualTo(before);
-    // They end. The gateway certificate has changed too, and Ingestion still holds the previous one.
+    // The proofs end. The gateway certificate has changed and Ingestion still holds the previous one.
     db.sql("update ouf_onboarding.csv_execution set facts=:f,next_at=clock_timestamp() where practice_id=:p")
         .param("f",canonical(executionDocument("facts").put("expiresAt",java.time.Instant.now().minusSeconds(30)
             .truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))).param("p",scope.practiceRef()).update();
     doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(pin),
-        RowCsvGrant.CONTENT,expiry.plusSeconds(3600)),routesHash(2))).when(channel).csvProfile(tenant,id);
+        RowCsvGrant.CONTENT,null),routesHash(2))).when(channel).csvProfile(tenant,id);
     execution(channel).resume();
     phase("PUBLISHED");
     assertThat(followed.get()).isEqualTo(routesHash(2));
@@ -7496,7 +7493,7 @@ class RowCsvPersistenceTest {
       phase("INSTALLED");
       assertThat(db.sql("select count(*) from ouf_onboarding.csv_assent where practice_id=:p")
           .param("p",scope.practiceRef()).query(Integer.class).single()).isZero();
-      doNothing().when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.lot-grant.request"));
+      doReturn(Optional.empty()).when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.lot-grant.request"));
     }
     // A16-A18: both workers have read the unissued grant. Lose the response after commit.
     racing.set(true);
@@ -7877,7 +7874,7 @@ class RowCsvPersistenceTest {
     assertThat(http.ask(tenant,"worker-i","a".repeat(64),closed.apply("INVALID")).getStatus()).isEqualTo(403);
     doThrow(new SecurityException()).when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.ingestion-decision.read"));
     assertThat(http.ask(tenant,"worker-i",digest,closed.apply("INVALID")).getStatus()).isEqualTo(403);
-    doNothing().when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.ingestion-decision.read"));
+    doReturn(Optional.empty()).when(grants).requireExecution(any(),eq(id),eq("ouf.onboarding.ingestion-decision.read"));
     assertThat(saved.get()).isEmpty();
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","AUTHORIZED");
 

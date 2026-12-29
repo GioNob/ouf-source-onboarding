@@ -42,8 +42,8 @@ public final class AuthorizationPolicy {
             String subjectId,
             String servicePrincipalId,
             String organizationId,
-            Instant validFrom,
-            Instant validUntil,
+            @PermissionValidity.Start Instant validFrom,
+            @PermissionValidity.End Instant validUntil,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) GrantConstraints constraints) {
         public Grant(String grantId,String capabilityId,String tenantId,String subjectId,String servicePrincipalId,String organizationId,Instant validFrom,Instant validUntil){this(grantId,capabilityId,tenantId,subjectId,servicePrincipalId,organizationId,validFrom,validUntil,null);}
         public Grant {
@@ -52,8 +52,8 @@ public final class AuthorizationPolicy {
             tenantId = require(tenantId, "tenantId");
             validFrom = Objects.requireNonNull(validFrom, "validFrom");
             validUntil = Objects.requireNonNull(validUntil, "validUntil");
-            if (!validUntil.isAfter(validFrom)) {
-                throw new IllegalArgumentException("validUntil must be after validFrom");
+            if (!PermissionValidity.valid(validFrom, validUntil)) {
+                throw new IllegalArgumentException("Invalid permission validity");
             }
             if ((subjectId == null || subjectId.isBlank()) && (servicePrincipalId == null || servicePrincipalId.isBlank()) && (constraints==null || constraints.externalRoleRef()==null || constraints.externalRoleRef().isBlank())) {
                 throw new IllegalArgumentException("grant requires subjectId or servicePrincipalId");
@@ -137,7 +137,7 @@ public final class AuthorizationPolicy {
         return evaluate(bundle, principal, resource, capabilityId, operation, now, null);
     }
 
-    public record Evaluation(AuthorizationDecision decision, List<Grant> applicableGrants, Instant nextChange) {}
+    public record Evaluation(AuthorizationDecision decision, List<Grant> applicableGrants, @PermissionValidity.End Instant nextChange) {}
 
     private static final class Matches {
         final List<Grant> grants = new java.util.ArrayList<>();

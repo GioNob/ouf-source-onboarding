@@ -494,13 +494,15 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         boolean negotiable=item.has("exchangeUrl");
         require(!negotiable || preflight || "CHECK".equals(operation),"ROW_ROUTE");
         var exchange=negotiable?endpoint(item.get("exchangeUrl").asText()):null;
-        require(item.size()==(preflight?13:direct?10:11)+(negotiable?1:0) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
+        boolean csvPreflight=preflight && "$CSV".equals(key.source);
+        require(!csvPreflight || !item.has("policyUntil"),"Il PREFLIGHT CSV usa i permessi correnti");
+        require(item.size()==(csvPreflight?12:preflight?13:direct?10:11)+(negotiable?1:0) && (!direct || !item.has("lookupUrl")),"ROW_ROUTE");
         if (preflight) {
           String fetch=RowPeriodicGrant.text(item,"fetchScope");
           require(fetch.matches("\\S+"),"ROW_ROUTE");
           if("$CSV".equals(key.source)) require(RowCsvGrant.CONTENT.equals(fetch),"fetchScope CSV non valido");
           profiles.put(key,new RowPeriodicGrant.Profile(item.get("clientId").textValue(),
-              RowPeriodicGrant.digest(item,"gatewayCertificateSha256"),fetch,RowPeriodicGrant.instant(item,"policyUntil")));
+              RowPeriodicGrant.digest(item,"gatewayCertificateSha256"),fetch,csvPreflight?null:RowPeriodicGrant.instant(item,"policyUntil")));
         }
         validate(key,post,lookup,item.get("scope").asText());
         if (negotiable) validate(key,exchange,null,item.get("scope").asText());
@@ -666,7 +668,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   PreflightRoute preflightRoute(String tenant,String source) {
     var key=new Key(tenant,source,"ONBOARDING","INGESTION_RUNTIME","PREFLIGHT");
     var profile=installed.get().profiles.get(key);
-    if (profile==null || !profile.policyUntil().isAfter(java.time.Instant.now())) throw new SecurityException();
+    if (profile==null || profile.policyUntil()==null || !profile.policyUntil().isAfter(java.time.Instant.now())) throw new SecurityException();
     var pins=JSON.createArrayNode();
     for (String producer:List.of("ONBOARDING","AUTHORIZATION")) pins.add(periodicBinding(tenant,source,producer));
     routes().values().stream().filter(r->tenant.equals(r.key.tenant) && source.equals(r.key.source))

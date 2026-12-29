@@ -81,8 +81,8 @@ final class RowPeriodicPreflight {
   }
 
   static ObjectNode facts(ObjectNode bare,Profile profile,long head,Instant now) {
-    var limit=now.plus(1,ChronoUnit.DAYS);
-    var expiry=(profile.policyUntil().isBefore(limit)?profile.policyUntil():limit).truncatedTo(ChronoUnit.MICROS);
+    if (profile.policyUntil()==null) throw new SecurityException();
+    var expiry=profile.limit(now).truncatedTo(ChronoUnit.MICROS);
     var p=JSON.createObjectNode().put("withdrawalSequence",head)
         .put("expiresAt",expiry.toString()).put("attestationExpiresAt",expiry.toString())
         .put("reserved",true).put("policyVerified",true).put("historyVerified",true).put("newPractice",true)

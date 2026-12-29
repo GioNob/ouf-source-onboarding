@@ -51,24 +51,27 @@ final class CsvRowAuthority extends PolicyRowAuthority {
 
   @Override public ReadProof read(PrincipalContext actor,String source,String ref) {
     String tenant=actor.tenantId();
-    if(ref==null || ref.isBlank() || !actor.scopes().equals(Set.of(CsvExecutionRule.READ))
-        || !db.sql("""
-          select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
+    if(ref==null || ref.isBlank() || !actor.scopes().equals(Set.of(CsvExecutionRule.READ))) throw new SecurityException();
+    var consent=db.sql("""
+          select d.consent_until from ouf_onboarding.csv_practice p join ouf_onboarding.csv_execution x using(practice_id)
             join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id and c.status='CONFIRMED'
+            join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
             where p.tenant_id=:t and p.source_id=:s and x.incident is null
               and (x.phase='APPROVED' and x.facts is null or x.facts::jsonb#>>'{scope,bundleRef}'=:ref)
               and ouf_onboarding.row_withdrawal_head(:t,:s)=0
               and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s
                 and (closes or principal=:p))
-              and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed))
-          """).param("t",tenant).param("s",source).param("p",actor.servicePrincipalId()).param("ref",ref).query(Boolean.class).single())
-      throw new SecurityException();
+              and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
+          """).param("t",tenant).param("s",source).param("p",actor.servicePrincipalId()).param("ref",ref)
+        .query((r,i)->Optional.ofNullable(r.getTimestamp(1)).map(java.sql.Timestamp::toInstant))
+        .optional().orElseThrow(SecurityException::new);
     var policy=active(tenant);
     var grant=member(policy,actor.servicePrincipalId());
     var resource=CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ);
-    if(!AuthorizationPolicy.evaluate(policy,actor,resource,CsvExecutionRule.READ,"READ",Instant.now()).allowed())
-      throw new SecurityException();
-    return new ReadProof(grant.grantId(),policy.version(),grant.validUntil());
+    var now=Instant.now();
+    var result=AuthorizationPolicy.evaluateWithGrants(policy,actor,resource,CsvExecutionRule.READ,"READ",now);
+    if(!result.applicableGrants().contains(grant)) throw new SecurityException();
+    return proof(policy,grant,actor,now,consent.orElse(null)).bounded(now,result.nextChange());
   }
 
   @Override String prefix(String tenant) { return rule.prefix(tenant); }

@@ -79,6 +79,29 @@ class PermissionProposalRuntimeTest {
   when(decoder.decode("human-session-only")).thenReturn(Jwt.withTokenValue("human-session-only").header("alg","RS256").issuer(ISSUER).subject("admin").audience(List.of("gateway")).issuedAt(now).expiresAt(now.plusSeconds(300)).claim("tenant_id","tenant-a").claim("ouf_actor_type","HUMAN").claim("acr","1").claim("scope","authorization.policy.admin").claim("externalRoleRefs",List.of("ente:bootstrap")).build());
  }
  PermissionProposalService.Change change(){return new PermissionProposalService.Change("UPSERT","status-grant",new Grant("status-grant","ouf.system.status","tenant-a","giovanni",null,null,now.minusSeconds(5),now.plusSeconds(3600)),"Concedere lettura stato");}
+ @Test void grantUntilRevokedIsPublishedAndRevokedFromTheSameReviewPage(){
+  var grant=new Grant("status-grant","ouf.system.status","tenant-a","giovanni",null,null,
+      now.minus(java.time.Duration.ofDays(366)),it.comune.trieste.ouf.authorization.PermissionValidity.UNTIL_REVOKED);
+  var change=new PermissionProposalService.Change("UPSERT",grant.grantId(),grant,"Concedere lettura stato");
+  var proposal=proposals.propose(proposer,change,"permanent");
+  var card=proposals.card(root,proposal.proposalId());
+  assertThat(card.after()).isEqualTo(grant);
+  proposals.decide(root,card.proposalId(),0,new PermissionProposalService.Confirmation(card.proposedHash()),true);
+  var page=proposals.permissions(root,null,null);
+  assertThat(page.rows()).extracting(row->row.grant()).contains(grant);
+  assertThatThrownBy(()->proposals.permissions(proposer,null,null)).hasMessage("AUTH_ADMIN_REQUIRED");
+  var request=new PermissionProposalService.RevocationRequest(page.policyRef(),grant.grantId(),"Fine incarico",UUID.randomUUID());
+  var revoke=proposals.proposeRevocation(root,request);
+  assertThat(proposals.proposeRevocation(root,request).proposalId()).isEqualTo(revoke.proposalId());
+  assertThat(proposals.permissions(root,null,null).policyRef()).isEqualTo(page.policyRef());
+  var review=proposals.card(root,revoke.proposalId());
+  assertThat(review.before()).isEqualTo(grant);
+  assertThat(review.after()).isNull();
+  proposals.decide(root,review.proposalId(),0,new PermissionProposalService.Confirmation(review.proposedHash()),true);
+  assertThat(proposals.permissions(root,null,null).rows()).extracting(row->row.grant()).doesNotContain(grant);
+  assertThatThrownBy(()->proposals.proposeRevocation(root,request)).hasMessage("AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED");
+ }
+
  @Test void renewalRejectsAdditionalArgumentsBeforeBinding()throws Exception{
   var args=json.createObjectNode().put("operation","RENEW_EXPIRY").put("until",now.plusSeconds(86400).toString());
   for(String field:List.of("subjectId","roleCatalogue","grant","capabilityRevisions","resourceId","constraints","reason","from")){

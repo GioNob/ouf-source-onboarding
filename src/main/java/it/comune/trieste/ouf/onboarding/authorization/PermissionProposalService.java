@@ -116,6 +116,7 @@ public class PermissionProposalService {
     select distinct g->>'grantId' as id
     from ouf_authorization.policy_bundle b cross join lateral jsonb_array_elements(b.bundle_payload::jsonb->'grants') g
     where b.bundle_id=:bundle and b.version<:version and g->>'tenantId'=:tenant
+      and g->>'validUntil'<>'UNTIL_REVOKED'
       and not exists (select 1 from ouf_authorization.policy_bundle current_bundle
         cross join lateral jsonb_array_elements(current_bundle.bundle_payload::jsonb->'grants') live
         where current_bundle.bundle_id=:bundle and current_bundle.version=:version
@@ -284,6 +285,61 @@ public class PermissionProposalService {
   if(previous.isPresent()&&previous.get().equals(change.grant())&&active.capabilities().equals(capabilities))throw fail(HttpStatus.CONFLICT,"AUTH_PROPOSAL_NO_CHANGE");
   return proposed;
  }
+ public record PermissionRow(Grant grant,String assignmentId,String role,String rule) {}
+ public record PermissionPage(String policyRef,List<PermissionRow> rows,String nextAfter) {}
+ public record RevocationRequest(String policyRef,String grantId,String reason,UUID requestId) {}
+
+ private Map<String,OufRoleCatalogue.Assignment> assignments(String tenant,OufRoleCatalogue.Snapshot catalogue){
+  var indexed=new HashMap<String,OufRoleCatalogue.Assignment>();
+  for(var assignment:catalogue.assignments()){
+   for(var role:catalogue.roles())if(role.roleId().equals(assignment.roleId()))
+    for(var permission:role.permissions())
+     indexed.put(OufRoleCatalogue.grantId(tenant,assignment,permission),assignment);
+  }
+  return indexed;
+ }
+
+ private PermissionRow permissionRow(Grant grant,Map<String,OufRoleCatalogue.Assignment> assignments){
+  var assignment=assignments.get(grant.grantId());
+  String rule=null;
+  for(String id:List.of(CsvDraftRule.ID,CsvExecutionRule.ID))
+   if(grant.grantId().startsWith(id+":"))rule=id;
+  return new PermissionRow(grant,assignment==null?null:assignment.assignmentId(),
+      assignment==null?null:assignment.roleId(),rule);
+ }
+
+ @Transactional public PermissionPage permissions(PrincipalContext p,String expected,String after){
+  var active=review.authorized(p);
+  if((after!=null||expected!=null)&&!ref(active).equals(expected))
+   throw fail(HttpStatus.CONFLICT,"AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED");
+  var index=assignments(p.tenantId(),roles.current(p.tenantId()));
+  var rows=active.grants().stream().filter(g->p.tenantId().equals(g.tenantId()))
+      .filter(g->after==null||g.grantId().compareTo(after)>0)
+      .sorted(Comparator.comparing(Grant::grantId)).limit(101).map(g->permissionRow(g,index)).toList();
+  audit("READ_PERMISSIONS",p.tenantId(),p,ref(active));
+  return new PermissionPage(ref(active),rows.stream().limit(100).toList(),rows.size()>100?rows.get(99).grant().grantId():null);
+ }
+
+ // Resolve the target from this exact tenant snapshot. No caller-supplied policy or role catalogue.
+ @Transactional public Receipt proposeRevocation(PrincipalContext p,RevocationRequest request){
+  var active=review.authorized(p);
+  if(request.requestId()==null||!ref(active).equals(request.policyRef()))
+   throw fail(HttpStatus.CONFLICT,"AUTH_ACTIVE_CHANGED_NEW_PROPOSAL_REQUIRED");
+  var grant=active.grants().stream().filter(g->p.tenantId().equals(g.tenantId())&&g.grantId().equals(request.grantId()))
+      .findFirst().orElseThrow(()->fail(HttpStatus.NOT_FOUND,"AUTH_GRANT_NOT_FOUND"));
+  var catalogue=roles.current(p.tenantId());
+  var row=permissionRow(grant,assignments(p.tenantId(),catalogue));
+  Change change;
+  if(row.assignmentId()!=null){
+   roles.verifyManagedGrants(active);
+   var kept=catalogue.assignments().stream().filter(item->!item.assignmentId().equals(row.assignmentId())).toList();
+   change=new Change("REPLACE_ROLES",null,null,request.reason(),new OufRoleCatalogue.Snapshot(catalogue.issuer(),catalogue.roles(),kept));
+  }else{
+   change=new Change("REVOKE",row.rule()==null?grant.grantId():row.rule(),null,request.reason(),null);
+  }
+  return prepare(p,change,"ths-revoke:"+request.requestId(),active,false);
+ }
+
  @Transactional public Receipt propose(PrincipalContext p,Change change,String idempotency){
   return prepare(p,change,idempotency,delegated(p,PROPOSE,"COMMAND"),false);
  }

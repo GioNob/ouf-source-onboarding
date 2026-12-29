@@ -903,10 +903,7 @@ final class RowCsvExecution {
   }
 
   /**
-   * A published run follows the routes in force: a renewed certificate, key or deadline never strands it. The approval,
-   * the publication and the grant stay the same, and every call still checks its own route, token and permission.
-   * Proofs that would outlive a shortened deadline are not carried over: the run waits for their end, then they are
-   * asked again under the new deadline.
+   * Route changes do not extend existing proofs. New decisions still require the current policy and approval.
    */
   private void followRoutes() {
     if(transport==null) return;
@@ -924,10 +921,7 @@ final class RowCsvExecution {
             where practice_id=:p and routes_binding=:old and incident is null
               and phase in ('PUBLISHED','INSTALLING','INSTALLED','EXECUTING','PROMOTING')
               and (lease_until is null or lease_until<=clock_timestamp())
-              and ((facts::jsonb->>'expiresAt')::timestamptz<=clock_timestamp()
-                or (facts::jsonb->>'expiresAt')::timestamptz<=:until)
-            """).param("new",route.binding()).param("old",run.get("routes_binding")).param("p",run.get("practice_id"))
-            .param("until",java.sql.Timestamp.from(route.profile().policyUntil())).update();
+            """).param("new",route.binding()).param("old",run.get("routes_binding")).param("p",run.get("practice_id")).update();
       } catch(RuntimeException unavailable) {
         if(DatabaseFailure.classify(unavailable)!=DatabaseFailure.NONE) throw unavailable;
         // Not approved or not configured now: this run waits, the others go on.
@@ -945,8 +939,7 @@ final class RowCsvExecution {
         || reader.isBlank() || udp.isBlank() || reader.equals(udp))
       throw SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
     var route=rehearsal?transport.rehearsalProfile(tenant,source):transport.csvProfile(tenant,source);
-    if(route.profile()==null || !RowCsvGrant.CONTENT.equals(route.profile().fetchScope())
-        || !route.profile().policyUntil().isAfter(Instant.now()))
+    if(route.profile()==null || !RowCsvGrant.CONTENT.equals(route.profile().fetchScope()))
       throw SourceApiService.failure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
     return route;
   }
@@ -1103,7 +1096,7 @@ final class RowCsvExecution {
       throw new RowRetry.Definitive("CONTENT_CHANGED");
     }
     if(expired(w.row)) {
-      var until=profile.policyUntil();
+      var until=profile.limit(Instant.now());
       for(var readerRole:MappingReader.values()) {
         var proof=registry.csvRoleRead(tenant,w.source,ref,readerRole).proof();
         if(proof==null || proof.grant().isBlank() || proof.revision()<1) throw new SecurityException();
@@ -1325,7 +1318,7 @@ final class RowCsvExecution {
         throw new RowRetry.Definitive(invalid.code());
       }
       var profile=route.profile();
-      var until=profile.policyUntil();
+      var until=profile.limit(Instant.now());
       if(row.get("consent_until") instanceof java.sql.Timestamp consent && consent.toInstant().isBefore(until))
         until=consent.toInstant();
       String ref=candidate.at("/mapping/scope/bundleRef").asText();
@@ -1338,7 +1331,7 @@ final class RowCsvExecution {
         if(proof.expiresAt().isBefore(until)) until=proof.expiresAt();
       }
       var p=RowCsvGrant.preflight(candidate,new Profile(profile.onboardingClient(),profile.gatewayCertificateSha256(),
-          profile.fetchScope(),until),approved.time());
+          profile.fetchScope(),until),Instant.now());
       require(current(w) && instant(p,"expiresAt").isAfter(Instant.now()),"CSV_AUTHORITY");
       transition(w,RowCsvFlow.COMPILE,",candidate=:c,facts=:p,scope_hash=:h,routes_binding=coalesce(routes_binding,:rb)",
           Map.of("rb",route.binding(),"c",canonical(candidate),"p",canonical(p),"h",hash(p.get("scope")).substring(7)));

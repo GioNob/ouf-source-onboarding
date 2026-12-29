@@ -8,6 +8,7 @@ the active policy or changes Keycloak scopes.
 """
 from __future__ import annotations
 
+from r4a_permission_validity import validity
 import argparse
 import base64
 from datetime import datetime, timezone
@@ -116,10 +117,7 @@ def build(policy: dict, subject: str) -> tuple[list[dict], list[str], list[str]]
             if not any(grant.get('servicePrincipalId') is None
                        and grant.get('organizationId') is None
                        and grant.get('constraints') is None
-                       and isinstance(grant.get('validFrom'), str)
-                       and isinstance(grant.get('validUntil'), str)
-                       and datetime.fromisoformat(grant['validFrom'].replace('Z', '+00:00')) <= datetime.now(timezone.utc)
-                       and datetime.fromisoformat(grant['validUntil'].replace('Z', '+00:00')) > datetime.now(timezone.utc)
+                       and validity(grant.get('validFrom'), grant.get('validUntil'), datetime.now(timezone.utc))
                        for grant in equivalents):
                 raise ValueError('ADMIN_GRANT_VALIDITY_REVIEW')
             covered.append(capid)

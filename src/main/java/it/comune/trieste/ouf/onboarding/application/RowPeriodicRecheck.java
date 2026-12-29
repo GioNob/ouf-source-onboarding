@@ -94,7 +94,7 @@ final class RowPeriodicRecheck {
     return waiting(x.id(),()->{
       var checked=checked(key,x.id(),"INGESTION_RUNTIME",null,()->review(actor,key,x,scope,body));
       if (checked.closed()!=null) return denied(body,checked.closed());
-      long end=Math.min(System.currentTimeMillis()+30000,checked.held().until().toEpochMilli());
+      long end=RowPeriodicGrant.recheckDeadline(Instant.now(),checked.held().until());
       if (end<=System.currentTimeMillis()) throw new RowPeriodicStanding.Waiting(false);
       var consent=checked.held().publication().consent();
       return JSON.createObjectNode().put("state","APPROVED").put("proofRef",UUID.randomUUID().toString())
@@ -254,7 +254,7 @@ final class RowPeriodicRecheck {
     var readers=standing.readers(key,seen.ref());
     return tx.execute(status->{
       standing.lock(key);
-      registry.requirePeriodicCandidate(actor,key.source(),CANDIDATE);
+      var permission=registry.requirePeriodicCandidate(actor,key.source(),CANDIDATE);
       var x=standing.publication(key).orElseThrow(SecurityException::new);
       if (x.closed()!=null) return new Review(x.closed(),null);
       var held=standing.held(key,x,scope,readers);
@@ -278,7 +278,10 @@ final class RowPeriodicRecheck {
         var outcome=RowPeriodicEvidence.outcome(db,lot).orElseThrow(()->new RowPeriodicStanding.Waiting(false));
         if (!effect.equals("PROMOTE:"+outcome)) return new Review("CONFLICT",null);
       }
-      return new Review(null,held.get());
+      var proof=held.get();
+      if(permission.isPresent() && permission.get().isBefore(proof.until()))
+        proof=new RowPeriodicStanding.Held(proof.publication(),proof.approved(),proof.facts(),permission.get());
+      return new Review(null,proof);
     });
   }
 

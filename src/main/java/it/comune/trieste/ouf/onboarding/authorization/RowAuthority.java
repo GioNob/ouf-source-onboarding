@@ -8,7 +8,15 @@ import java.util.UUID;
 public interface RowAuthority {
   record Revocation(UUID eventId,String grant,String tenant,String sourceId,String principal,
                     long revision,Instant effectiveAt) {}
-  record ReadProof(String grant,long revision,Instant expiresAt) {}
+  record ReadProof(String grant,long revision,Instant expiresAt) {
+    // Limit before converting to JDBC or epoch millis. Truncation never extends an exclusive boundary.
+    ReadProof bounded(Instant effectiveAt,Instant limit) {
+      var end=effectiveAt.plusSeconds(86400);
+      if(expiresAt.isBefore(end)) end=expiresAt;
+      if(limit!=null && limit.isBefore(end)) end=limit;
+      return new ReadProof(grant,revision,end.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+    }
+  }
 
   static boolean validRevoker(String client,String scope,String fingerprint) {
     return client!=null && client.matches("(?U)[^\\s\\p{Cntrl}]+")

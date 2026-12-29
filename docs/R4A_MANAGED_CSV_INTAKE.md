@@ -139,7 +139,7 @@ versionati da commit CI verde in `plan`/`--check` prima di ogni `apply`:
   `catalogue/r4a-managed-file-read-grants.json` e
   `scripts/r4a_human_grant_lifecycle.py --grants-file
   catalogue/r4a-managed-file-human-grants.json --subject-id
-  <SUBJECT_VERIFICATO>` per pianificare i quattro grant HUMAN in una sola
+  <SUBJECT_VERIFICATO> --valid-until UNTIL_REVOKED` per pianificare i quattro grant HUMAN in una sola
   draft/preview/publish add-only;
   Applicare/publish solo dopo preview esatta;
   preservare i grant esistenti. Verificare la scadenza prima del deploy.

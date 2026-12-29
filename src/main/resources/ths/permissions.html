@@ -1,4 +1,14 @@
-<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OUF · Revisione permessi</title><link rel="stylesheet" href="permissions.css"><script src="permissions.js" defer></script></head><body><main><p class="eyebrow">OUF · Amministrazione</p><h1 id="heading">Revisione dei permessi</h1><button id="logout" type="button" disabled>Esci</button><p id="status" role="status">Caricamento della proposta…</p><section id="review" hidden><dl id="context"></dl><p id="reason"></p><section id="catalogue-additions" aria-labelledby="catalogue-heading" hidden>
+<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OUF · Revisione permessi</title><link rel="stylesheet" href="permissions.css"><script src="permissions.js" defer></script></head><body><main><p class="eyebrow">OUF · Amministrazione</p><h1 id="heading">Revisione dei permessi</h1><button id="logout" type="button" disabled>Esci</button><p id="status" role="status">Caricamento della proposta…</p><a href="./">Permessi configurati</a>
+<section id="permissions" hidden>
+<p>Le condizioni e i dinieghi possono limitare questi permessi. La revoca richiede una proposta e una conferma separata.</p>
+<label for="revocation-reason">Motivo della revoca</label>
+<textarea id="revocation-reason" maxlength="1000" rows="2"></textarea>
+<div class="permission-table"><table>
+<thead><tr><th scope="col">Chi</th><th scope="col">Operazione e limiti</th><th scope="col">Dal</th><th scope="col">Termine</th><th scope="col">Proposta</th></tr></thead>
+<tbody id="permission-rows"></tbody></table></div>
+<button type="button" id="more" hidden>Pagina successiva</button>
+</section>
+<section id="review" hidden><dl id="context"></dl><p id="reason"></p><section id="catalogue-additions" aria-labelledby="catalogue-heading" hidden>
 <h2 id="catalogue-heading">Descrittori aggiunti o aggiornati nel catalogo attivo</h2>
 <div id="added-capabilities"></div>
 </section><section id="constraint-warnings" aria-labelledby="warnings-heading" hidden>

@@ -83,7 +83,7 @@
   }[id];
   return meaning&&showId?meaning+' ('+id+')':meaning||id;
  }
- function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',person(value.subjectId)||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',effectName(value.constraints));pair(dl,'Valido da',when(value.validFrom));pair(dl,'Valido fino a',when(value.validUntil));if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);limits(value.constraints,dl);}
+ function grant(value,parent,revision){parent.replaceChildren();if(!value){text('p','Nessuna abilitazione con questo identificativo.',parent);return;}const dl=document.createElement('dl');parent.append(dl);pair(dl,'Capability',capabilityName(value.capabilityId));if(revision)pair(dl,'Revisione del descrittore',revision);pair(dl,'Soggetto',person(value.subjectId)||'—');pair(dl,'Ruolo IAM',value.constraints?.externalRoleRef||'—');pair(dl,'Effetto',effectName(value.constraints));pair(dl,'Valido da',when(value.validFrom));pair(dl,'Termine',when(value.validUntil));if(value.servicePrincipalId)pair(dl,'Servizio',value.servicePrincipalId);limits(value.constraints,dl);}
  function effectName(constraints){const effect=constraints?.effect||'ALLOW';return {ALLOW:'Consente (ALLOW)',DENY:'Vieta (DENY)'}[effect]||effect;}
  function person(id){return id&&id===card.proposedBy?id+' (chi ha fatto la proposta)':id;}
  // Every limit is shown, also one this page does not know: a hidden limit would make the approval misleading.
@@ -123,6 +123,7 @@
   }
  }
  function when(value){
+  if(value==='UNTIL_REVOKED')return 'Fino a revoca';
   const date=/^\d{4}-\d\d-\d\dT/.test(value)?new Date(value):null;
   if(!date||!Number.isFinite(date.valueOf()))return value;
   const fraction=value.match(/\.(\d+)Z$/)?.[1];
@@ -153,7 +154,7 @@
   text('p','Per questo ente, dopo la conferma di ciascuna revisione, Onboarding pubblica la configurazione e Authorization verifica i permessi. Ingestion legge il file e invia le righe a UDP, che controlla il lotto e lo rende disponibile.',parent);
   text('p','Vale anche per i prossimi CSV. I servizi usano credenziali per operazione condivise tra i file. Il sistema controlla la fonte e il lotto a ogni passaggio. I dinieghi prevalgono.',parent);
   text('p','Non autorizza la consultazione dei dati, le bozze o le fonti API. La revoca dell’intera regola ferma le nuove operazioni anche sui lotti in corso.',parent);
-  text('p','Validità dal '+when(grants[0].validFrom)+' al '+when(grants[0].validUntil)+'.',parent);
+  text('p','Valido dal '+when(grants[0].validFrom)+' · '+when(grants[0].validUntil)+'.',parent);
   for(const client of new Set(grants.map(g=>g.servicePrincipalId))){
    const details=document.createElement(batch()?'section':'details');
    text(batch()?'h4':'summary','Operazioni del servizio '+client,details);
@@ -177,13 +178,14 @@
    }[g.capabilityId];
    text('p',g.servicePrincipalId+' — '+(action||g.capabilityId),parent);
   }
-  text('p','Validità dal '+when(grants[0].validFrom)+' al '+when(grants[0].validUntil)+'.',parent);
+  text('p','Valido dal '+when(grants[0].validFrom)+' · '+when(grants[0].validUntil)+'.',parent);
   text('p','Restano escluse le fonti API, l’approvazione, la pubblicazione e l’esecuzione. I dinieghi per singola fonte prevalgono.',parent);
  }
  function catalogue(value,parent){
   parent.replaceChildren();const dl=document.createElement('dl');parent.append(dl);pair(dl,'Issuer IAM',value.issuer);
   for(const role of value.roles){text('h3',role.displayName+' ('+role.roleId+')',parent);for(const permission of role.permissions){text('p',capabilityName(permission.capabilityId),parent);const fields=document.createElement('dl');parent.append(fields);pair(fields,'Effetto',effectName(permission.constraints));if(permission.constraints?.externalRoleRef)pair(fields,'Ruolo IAM',permission.constraints.externalRoleRef);limits(permission.constraints,fields);}}
-  text('h3','Assegnazioni',parent);for(const a of value.assignments){const item=document.createElement('dl');parent.append(item);pair(item,'Ruolo OUF',a.roleId);pair(item,a.subjectId?'Persona IAM (sub)':'Ruolo organizzativo IAM',person(a.subjectId)||a.externalRoleRef);pair(item,'Valido da',when(a.validFrom));pair(item,'Valido fino a',when(a.validUntil));}
+  text('h3','Assegnazioni',parent);for(const a of value.assignments){const item=document.createElement('dl');parent.append(item);const role=value.roles.find(r=>r.roleId===a.roleId);pair(item,'Ruolo OUF',role?.displayName||a.roleId);
+   if(role)for(const p of role.permissions)pair(item,effectName(p.constraints),capabilityName(p.capabilityId));pair(item,a.subjectId?'Persona IAM (sub)':'Ruolo organizzativo IAM',person(a.subjectId)||a.externalRoleRef);pair(item,'Valido da',when(a.validFrom));pair(item,'Termine',when(a.validUntil));}
  }
  const endpoint=`/trusted-human/authorization/api/proposals/${encodeURIComponent(id||'')}`;
  function catalogueAdditions(descriptors){
@@ -281,6 +283,61 @@
   $('feedback').hidden=!batch()||card.state!=='PENDING';
   ThsSession.limit($('confirm'),!enabled||!complete()||!$('checked').checked||Boolean(card?.constraintViolations?.length));ThsSession.limit($('reject'),!enabled);$('checked').disabled=!enabled;}
  $('checked').onchange=()=>controls(!busy&&card?.state==='PENDING');
+ async function permissions(policyRef,after){
+  const query=after?'?'+new URLSearchParams({policyRef,after}):'';
+  const url='/trusted-human/authorization/api/permissions'+query;
+  const options={credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}};
+  const r=await (ThsSession.read?ThsSession.read(url,options):ThsSession.fetch(url,options));
+  if(!r.ok||r.redirected)throw new Error('Elenco non disponibile. Ricarica la pagina e verifica i permessi.');
+  const data=await r.json(),page=data.page;
+  csrfHeader=data.csrfHeader;csrfToken=data.csrfToken;
+  if(!csrfHeader||!csrfToken||!page?.policyRef||!Array.isArray(page.rows))throw new Error('Elenco incompleto.');
+  $('heading').textContent='Permessi configurati';
+  const body=$('permission-rows');
+  body.replaceChildren();
+  for(const {grant:g,assignmentId,role,rule} of page.rows){
+   const tr=text('tr','',body);
+   const who=g.servicePrincipalId?'Servizio '+g.servicePrincipalId:g.subjectId||'Ruolo IAM '+g.constraints.externalRoleRef;
+   text('td',who+(role?' · '+role:''),tr);
+   const action=text('td',effectName(g.constraints)+' · '+capabilityName(g.capabilityId),tr);
+   const details=text('details','',action);
+   text('summary','Vincoli e identificativo',details);
+   text('p',g.grantId,details);
+   limits(g.constraints,text('dl','',details));
+   text('td',when(g.validFrom),tr);
+   text('td',when(g.validUntil),tr);
+   const target=assignmentId?'assegnazione '+assignmentId:rule?'intera regola '+rule:
+    g.constraints?.effect==='DENY'?'diniego':'permesso';
+   const button=text('button','Proponi revoca '+target,text('td','',tr));
+   button.type='button';
+   let previous;
+   button.onclick=async()=>{
+    if(busy)return;
+    const reason=$('revocation-reason').value.trim();
+    if(!reason){message('Indica il motivo della revoca.');$('revocation-reason').focus();return;}
+    if(previous?.reason!==reason)previous={requestId:crypto.randomUUID(),policyRef:page.policyRef,grantId:g.grantId,reason};
+    busy=true;button.disabled=true;ThsSession.turn('saving');
+    try{
+     const answer=await ThsSession.fetch('/trusted-human/authorization/api/revocations',{
+      method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',[csrfHeader]:csrfToken},
+      body:JSON.stringify(previous)});
+     if(!answer.ok||answer.redirected)throw new Error();
+     const receipt=await answer.json();
+     if(!receipt.proposalId)throw new Error();
+     location.assign('?proposal='+encodeURIComponent(receipt.proposalId));
+    }catch{
+     busy=false;button.disabled=false;ThsSession.turn('unknown');
+     message('Proposta non verificata. Riprova con lo stesso motivo o ricarica i permessi se sono cambiati.');
+    }
+   };
+  }
+  $('more').hidden=!page.nextAfter;
+  $('more').onclick=()=>refresh(page.policyRef,page.nextAfter);
+  $('permissions').hidden=false;$('logout').disabled=false;
+  ThsSession.bind(JSON.stringify([page.policyRef,r.headers.get('X-OUF-Review-Actor')]),[$('revocation-reason')]);
+  ThsSession.turn('permissions');
+  message(page.rows.length?'Politica '+page.policyRef+(page.nextAfter?' · Altri permessi nella pagina successiva.':''):'Nessun permesso configurato.');
+ }
  async function load(){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||''))throw new Error('Apri il collegamento associato alla proposta.');
   const r=await submit(null,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
@@ -410,7 +467,7 @@
   try{
    const r=await ThsSession.fetch('/trusted-human/authorization/logout',{method:'POST',credentials:'same-origin',headers:{[csrfHeader]:csrfToken}});
    if(r.status!==204||r.redirected)throw new Error();
-   busy=true;controls(false);$('review').hidden=true;ThsSession.turn('done');
+   busy=true;if(card)controls(false);else $('permissions').hidden=true;$('review').hidden=true;ThsSession.turn('done');
    $('status').textContent='Sessione chiusa.';
   }catch{
    busy=false;ThsSession.turn('unknown');
@@ -426,11 +483,16 @@
   }
   decide('reject',{entry,comment});
  };
- async function refresh(){
+ async function refresh(policyRef,after){
   if(busy)return;
   busy=true;$('logout').disabled=true;
   ThsSession.turn('reading');
-  try{await load();}
+  try{
+   if(id===null){
+    $('permissions').hidden=true;
+    await permissions(policyRef,after);
+   }else await load();
+  }
   catch(e){ThsSession.turn('unknown');message(e.message);$('review').hidden=true;}
   finally{busy=false;}
  }

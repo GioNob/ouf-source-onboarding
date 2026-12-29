@@ -99,3 +99,31 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
   if(['committed','pending','database','configuration'].includes(scenario))assert.match(get('status').textContent,batch?/Modifica pubblicata/:/Rinnovo pubblicato/);
  });
 }
+
+test('la tabella mostra il termine e prepara solo la proposta di revoca',async()=>{
+ const nodes=new Map(),calls=[];
+ const element=()=>({children:[],append(el){this.children.push(el)},replaceChildren(){this.children=[]},focus(){}});
+ const get=id=>{if(!nodes.has(id))nodes.set(id,element());return nodes.get(id)};
+ const row={grant:{grantId:'g',subjectId:'Anna',capabilityId:'ouf.system.status',validFrom:'2026-01-01T00:00:00Z',validUntil:'UNTIL_REVOKED'}};
+ const location={search:'',assign(url){calls.push(url)}};
+ const ThsSession={turn(){},bind(){},async fetch(url,options){
+  if(options.method==='POST'){
+   assert.equal(url,'/trusted-human/authorization/api/revocations');
+   assert.equal(options.headers.h,'t');
+   calls.push(JSON.parse(options.body));
+   return Response.json({proposalId:'p'});
+  }
+  return Response.json({page:{policyRef:'active:2',rows:[row]},csrfHeader:'h',csrfToken:'t'});
+ }};
+ require('node:vm').runInNewContext(source,{location,ThsSession,URLSearchParams,crypto:require('node:crypto'),
+  document:{getElementById:get,createElement:element}});
+ await new Promise(resolve=>setImmediate(resolve));
+ const cells=get('permission-rows').children[0].children;
+ assert.equal(cells[0].textContent,'Anna');
+ assert.match(cells[1].textContent,/ouf.system.status/);
+ assert.match(cells[2].textContent,/202[56]/);
+ assert.equal(cells[3].textContent,'Fino a revoca');
+ get('revocation-reason').value='Fine incarico';
+ await cells[4].children[0].onclick();
+ assert.deepEqual(calls,[{requestId:calls[0].requestId,grantId:'g',policyRef:'active:2',reason:'Fine incarico'},'?proposal=p']);
+});

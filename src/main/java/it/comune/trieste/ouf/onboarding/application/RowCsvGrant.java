@@ -15,7 +15,7 @@ final class RowCsvGrant {
     var mapping=candidate.required("mapping");
     require(CONTENT.equals(identity.fetchScope()) && "CSV".equals(mapping.at("/source/mode").textValue())
         && !candidate.get("evidence").has("attestations"),"CSV_PREFLIGHT");
-    var until=Collections.min(List.of(now.plusSeconds(86400),identity.policyUntil())).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+    var until=identity.limit(now).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
     require(until.isAfter(now),"CSV_PREFLIGHT_EXPIRED");
     var p=JSON.createObjectNode().put("withdrawalSequence",0).put("expiresAt",until.toString())
         .put("attestationExpiresAt",until.toString()).put("reserved",true).put("policyVerified",true)
@@ -83,7 +83,7 @@ final class RowCsvGrant {
         && request.get("publicationId").equals(events.at("/ONBOARDING/0/eventId"))
         && request.at("/lot/revision").equals(mapping.at("/model/revision"))
         && p.get("scope").equals(request.at("/lot/scope")) && p.get("bundleHash").equals(request.at("/lot/bundleHash"))
-        && !until.isAfter(instant(p,"expiresAt")) && until.isAfter(now),"CSV_GRANT_BINDING");
+        && !until.isAfter(now.plusSeconds(86400)) && !until.isAfter(instant(p,"expiresAt")) && until.isAfter(now),"CSV_GRANT_BINDING");
     var grant=p.deepCopy().put("expiresAt",until.toString()).put("udpInstalled",true);
     grant.setAll(request.deepCopy());
     grant.set("events",events.deepCopy());

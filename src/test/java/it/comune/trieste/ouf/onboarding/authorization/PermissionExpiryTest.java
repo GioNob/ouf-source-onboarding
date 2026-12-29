@@ -21,6 +21,29 @@ class PermissionExpiryTest {
   return new PolicyBundle("site",version,now,List.of(new CapabilityDescriptor("read","READ","read",
       Set.of(it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.SERVICE))),List.of(grants));
  }
+ @Test void permanentPermissionsAreAbsentFromEveryRenewalGroupAndSummary(){
+  var forever=it.comune.trieste.ouf.authorization.PermissionValidity.UNTIL_REVOKED;
+  var person=new Grant("p","read","a","anna",null,null,now,forever);
+  var service=new Grant("s","read","a",null,"service",null,now,forever);
+  var assignment=new OufRoleCatalogue.Assignment("x","role","anna",null,now,forever);
+  var catalogue=new OufRoleCatalogue.Snapshot("issuer",List.of(),List.of(assignment));
+  var permanent=policy(1,person,service);
+  var end=now.plusSeconds(86400);
+  assertThat(PermissionExpiry.status(permanent,catalogue,"a",now).groups()).isEmpty();
+  assertThatIllegalArgumentException().isThrownBy(()->PermissionExpiry.plan(permanent,catalogue,"a",now,null,end,30));
+  var mixed=policy(2,person,service,grant("a","short","luca",1));
+  assertThat(PermissionExpiry.status(mixed,catalogue,"a",now).groups()).containsExactly(new PermissionExpiry.Group(end,1));
+  var renewed=end.plusSeconds(86400);
+  var result=PermissionExpiry.plan(mixed,catalogue,"a",now,null,renewed,30);
+  assertThat(result.grants()).contains(person,service);
+  assertThat(result.catalogue()).isEqualTo(catalogue);
+  var summary=PermissionExpiry.summary(mixed,catalogue,"a",now,end,renewed,List.of());
+  assertThat(summary.count()).isEqualTo(1);
+  assertThat(summary.unchanged()).isEmpty();
+  assertThat(summary.excluded()).isEmpty();
+  assertThat(PermissionExpiry.status(mixed,catalogue,"a",end).groups()).isEmpty();
+ }
+
  @Test void thresholdsUseExactRemainingDuration(){
   for(int days:new int[]{7,14,30,60}){
    var base=policy(1,grant("a","live","one",days));

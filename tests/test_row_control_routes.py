@@ -20,6 +20,12 @@ class RowControlRoutesTest(unittest.TestCase):
         version, = [r for r in on["routes"] if r["operation"] == "CSV_VERSION"]
         self.assertEqual(on["routes"], off["routes"] + [version])
         validator.validate(off)
+        preflight = off["routes"][0]
+        self.assertNotIn("policyUntil", preflight)
+        dated = dict(preflight, policyUntil="2030-01-01T00:00:00Z")
+        self.assertFalse(validator.is_valid({"routes": [dated]}))
+        self.assertFalse(validator.is_valid({"routes": [dict(preflight, sourceId="api-1")]}))
+        validator.validate({"routes": [dict(dated, sourceId="api-1")]})
         validator.validate(on)
         self.assertFalse(validator.is_valid({"routes": on["routes"] + [version]}))
         for field, value in [

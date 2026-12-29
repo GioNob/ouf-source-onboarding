@@ -6,6 +6,7 @@ refuses incomplete pagination and overlapping equivalent grants, and writes a
 0600 proposal request that can be submitted only through the governed
 authorization.permissions.propose MCP path. It never confirms or publishes.
 """
+from r4a_permission_validity import validity
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
@@ -54,11 +55,10 @@ def active_equivalent(grants, subject_id, capability_id, tenant_id, resource_typ
         if not equivalent(grant, subject_id, capability_id, tenant_id, resource_type):
             continue
         try:
-            start = parse_instant(grant["validFrom"])
-            end = parse_instant(grant["validUntil"])
+            current = validity(grant["validFrom"], grant["validUntil"], now)
         except (KeyError, ValueError, TypeError):
             raise ValueError("invalid existing grant validity") from None
-        if start <= now < end:
+        if current:
             matches.append(grant)
     return matches
 
@@ -77,8 +77,7 @@ def build_change(subject_id, capability_id, tenant_id, grant_id, valid_from, val
         raise ValueError("invalid reason")
     if not resource_type or len(resource_type) > 128:
         raise ValueError("invalid resourceType")
-    if valid_until <= valid_from:
-        raise ValueError("validUntil must be after validFrom")
+    validity(zulu(valid_from), zulu(valid_until))
     grant = {
         "grantId": grant_id,
         "capabilityId": capability_id,

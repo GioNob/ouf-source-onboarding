@@ -12,8 +12,7 @@
       "tokenFile": "/run/credentials/onboarding/ouf.ingestion.lot-preflight.write",
       "scope": "ouf.ingestion.lot-preflight.write",
       "gatewayCertificateSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "fetchScope": "ouf.object-storage.content.read",
-      "policyUntil": "2030-01-01T00:00:00Z"
+      "fetchScope": "ouf.object-storage.content.read"
     },
     {
       "tenant": "ente-esempio",
