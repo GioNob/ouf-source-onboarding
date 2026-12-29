@@ -57,7 +57,7 @@ async function open(replies,store=new Map(),start='2026-12-01T10:00:00Z') {
     setTimeout:(run,ms)=>timers.push({run,ms})
   });
   await tick();
-  return {dom,calls,timers,store,advance:async ms=>{ now+=ms; await timers.shift().run(); }};
+  return {dom,calls,timers,store,advance:async ms=>{ now+=ms; await timers.shift().run(); await tick(); }};
 }
 
 test('ora italiana, limiti, eccezioni, conferma e conflitto',async()=>{

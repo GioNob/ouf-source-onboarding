@@ -360,7 +360,7 @@
     return {kind,semanticId,semanticVersion,revisionId,publicationSetId};
   }
   // Debounce local edits. Once sent, follow the original card by GET only.
-  let accessTimer;
+  let accessTimer, pendingAccess;
   function queueAccess(card,rows) {
     const item=cards.get(card.challenge_id);
     if (!item || item.card!==card || busy) return;
@@ -393,6 +393,8 @@
 
   // Only persist intent and retry limits. Authority, CSRF and attestation come from the server.
   async function reconcileAccess(id,pending,item) {
+    const view=ThsSession.epoch;
+    pendingAccess={id,pending,item};
     const slot=accessSlot(id);
     const save=()=>sessionStorage.setItem(slot,JSON.stringify(pending));
     function suspend(outcome,detail) {
@@ -431,7 +433,7 @@
       const options=post?{method:'POST',headers,body:pending.body}:{cache:'no-store',headers:{Accept:'application/json'}};
       let response,data;
       try {
-        response=await ThsSession.fetch(path,{...options,signal,credentials:'same-origin'});
+        response=await (post ? ThsSession.fetch : ThsSession.read || ThsSession.fetch)(path,{...options,signal,credentials:'same-origin'});
         if (ThsSession.temporary(response.status)) return suspend('temporary',response);
         if (!post && actorOf(response)!==pending.actor) return suspend('refused');
         const stale=kind==='resume' && response.status===412;
@@ -443,6 +445,7 @@
         data=await response.json();
         if (stale && data?.code==='THS_REVIEW_STALE_CARD') return {data,stale};
       } catch (error) {
+        if (view!==ThsSession.epoch) return;
         const interrupted=['TypeError','AbortError','TimeoutError','NetworkError'].includes(error?.name);
         return suspend(interrupted || post && response?.ok?'interrupted':'refused');
       }
@@ -525,7 +528,10 @@
       status(matches?'Verifica riuscita. Esamina le differenze e conferma quando sei pronto.':
         'Le scelte sono cambiate. Verifica la nuova scheda e conferma di nuovo.');
       if (focus && focus!=='approve') $(focus)?.focus();
-    } catch { suspend('refused'); }
+    } catch { if (view===ThsSession.epoch) suspend('refused'); }
+    finally {
+      if (!busy) { pendingAccess=null; ThsSession.idle?.(); }
+    }
   }
 
   // One journal per challenge. Keep the immutable request separate from later edits.
@@ -598,7 +604,8 @@
   const stoppedMeaning = data => data?.state==='STALE' && typeof data.message==='string' ? data.message : null;
   // A missing or unreadable reply cannot establish the outcome of a command.
   async function meaningRequest(item,job,path,options) {
-    const response=await ThsSession.fetch(path,{...options,credentials:'same-origin'});
+    const request=options.method ? ThsSession.fetch : ThsSession.read || ThsSession.fetch;
+    const response=await request(path,{...options,credentials:'same-origin'});
     if (response.status===403) return stopMeaning(item,job);
     if (meaningTemporary(response)) return waitMeaning(item,job,response);
     let data;
@@ -824,6 +831,7 @@
   }
   async function runMeaning(item,job) {
     if (item && (cards.get(job.id)!==item || item.job!==job)) return;
+    const view=ThsSession.epoch;
     job.started ??= Date.now();
     if (job.due>Date.now()) return scheduleMeaning(item,job,job.due);
     let lastResponse;
@@ -986,7 +994,7 @@
       }
       job.body=null;
       return runMeaning(item,job);
-    } catch { return waitMeaning(item,job,lastResponse); }
+    } catch { if (view===ThsSession.epoch) return waitMeaning(item,job,lastResponse); }
   }
 
   const meaningReasons = {
@@ -1127,6 +1135,8 @@
     REVOKED:'Non hai più il permesso di continuare. Le operazioni sono sospese.'
   })[reason] || 'Non posso verificare tutti i significati. Ho fermato la proposta per evitare di pubblicare dati sbagliati.';
 
+  // Keep the search in memory only. Reattach after a fresh card AND plan for the same person.
+  let pendingSearch;
   function termActions(card,summary) {
     const id=card.challenge_id, url='api/'+id+'/term-plan';
     const root=element('section','',summary);
@@ -1139,7 +1149,8 @@
     const group=element('div','',root);
     const tools=[];
     let plan, sending=false, timer, failures=0;
-    const here=()=>cards.get(id)?.card===card;
+    const view=ThsSession.epoch;
+    const here=()=>view===ThsSession.epoch && cards.get(id)?.card===card;
     const focus=e=>{ e.tabIndex=-1; e.focus(); };
     function button(parent,title,action) {
       const b=element('button',title,parent);
@@ -1154,8 +1165,14 @@
       return input;
     }
     function later(ms,action) {
-      clearTimeout(timer);
-      timer=setTimeout(()=>{ if (here()) action(); },ms);
+      if (ThsSession.resumption) {
+        timer?.cancel();
+        timer=ThsSession.resumption(()=>{ if (here()) return action(); },{busy:()=>sending});
+        timer.schedule(Date.now()+ms);
+      } else {
+        clearTimeout(timer);
+        timer=setTimeout(()=>{ if (here()) action(); },ms);
+      }
     }
     async function request(path='',payload,results) {
       if (!here() || sending) return;
@@ -1168,20 +1185,26 @@
         options.method='POST';
         options.headers['Content-Type']='application/json';
         options.headers[item.csrfHeader]=item.csrfToken;
-        options.body=JSON.stringify({contract:'ouf.csv.term-plan.v1',requestId:crypto.randomUUID(),expectedVersion:plan.version,...payload});
+        options.body=JSON.stringify({contract:'ouf.csv.term-plan.v1',requestId:results ? pendingSearch.requestId : crypto.randomUUID(),expectedVersion:plan.version,...payload});
       }
       let response,data;
       try {
-        response=await ThsSession.fetch(url+path,{...options,owner:'terms:'+id,observation:!!results});
+        const init={...options,owner:'terms:'+id,observation:!!results};
+        response=results && ThsSession.observation
+          ? await ThsSession.observation(url+path,'search', {...init,current:here,onPause(){
+              help.textContent='Il catalogo non risponde. Riprovo automaticamente la ricerca.';
+            }})
+          : await (payload ? ThsSession.fetch : ThsSession.read || ThsSession.fetch)(url+path,init);
         data=await response.json();
       } catch { /* Reconcile with the server, including a lost decision response. */ }
-      finally { sending=false; root.removeAttribute('aria-busy'); }
+      finally { sending=false; root.removeAttribute('aria-busy'); timer?.drain?.(); }
       if (!here()) return;
       if (!response || ThsSession.temporary(response.status) || response.ok && !data) {
         const delay=[5,15,60,300,900][Math.min(4,failures++)];
         help.textContent='Il servizio non risponde. Ricontrollo la proposta salvata appena possibile.';
         return later(1000*Math.max(Number(response?.headers?.get('Retry-After'))||0,Math.min(900,delay*(1+Math.random()*.2))),()=>results?request(path,payload,results):request());
       }
+      if (results) pendingSearch=null;
       if (!response.ok || data?.contract!=='ouf.csv.term-plan.v1') {
         notice.textContent=termProblem(response.status===401?'LOGIN_REQUIRED':response.status===403?'REVOKED':data?.code);
         if (data?.code==='CSV_TERM_PLAN_CHANGED') {
@@ -1195,13 +1218,27 @@
         return;
       }
       failures=0;
-      if (results) return results(data.results);
+      if (results) {
+        if (!Array.isArray(data.results?.items) || typeof data.results.mayBeIncomplete!=='boolean') {
+          notice.textContent='Risultati non verificabili. Riprova la ricerca.';
+          return;
+        }
+        help.textContent='';
+        return results(data.results);
+      }
       // A late decision belongs to the old card. Follow its owner-provided replacement
       // before offering edits. Loading the detached result itself must not loop.
       if (data.detached && data.originalChallenge===id && plan?.state==='PUBLISHING')
         return location.reload();
       plan=data;
       draw();
+      if (!payload && pendingSearch) {
+        const saved=pendingSearch;
+        pendingSearch=null;
+        if (saved.actor && saved.actor===item.actor && saved.id===id && saved.version===plan.version &&
+            saved.hash===card.configuration_hash && plan.canEdit && plan.canSearch && !plan.reason)
+          tools.find(t=>t.ordinal===saved.ordinal)?.resume(saved);
+      }
       if (payload && !path) {
         for(const t of tools) t.editor.replaceChildren();
         focus(help);
@@ -1313,16 +1350,17 @@
     function attach(parent,column) {
       const area=element('div','',parent), editor=element('div','',parent);
       const ordinal=column.ordinal;
-      function edit(kind) {
+      function edit(kind,saved) {
         editor.replaceChildren();
         const old=plan.columns?.find(c=>c.ordinal===ordinal && c.kind===kind);
         if (kind==='SEARCH') {
-          const query=field(editor,'Parole da cercare nel catalogo','',256);
+          const query=field(editor,'Parole da cercare nel catalogo',saved?.query || '',256);
           query.focus();
           element('p','La ricerca riguarda i significati pubblicati per questo tipo di dati. Non scrivere valori riservati.',editor);
-          const show=items=>{
+          const show=({items,mayBeIncomplete})=>{
             results.replaceChildren();
-            if (!items?.length) element('p','Non ho trovato un significato adatto. Prova con altre parole.',results);
+            if (mayBeIncomplete) element('p','Potrebbero essercene altri: aggiungi una parola per restringere la ricerca',results);
+            if (!items?.length && !mayBeIncomplete) element('p','Non ho trovato un significato adatto. Prova con altre parole.',results);
             else element('p','Se scegli un significato, controllo che sia adatto alla colonna. Non creo bozze e non pubblico dati.',results);
             if (plan.columns?.length && plan.state!=='CANCELLED') element('p','Concludi o interrompi la proposta in corso prima di usare un altro significato.',results);
             for (const term of items || []) {
@@ -1332,8 +1370,16 @@
             }
             focus(results);
           };
-          button(editor,'Cerca nel catalogo',()=>query.value.trim()?request('',{query:query.value.trim()},show):query.focus());
+          const search=()=>{
+            if (!query.value.trim()) return query.focus();
+            pendingSearch=saved || {id,ordinal,query:query.value.trim(),version:plan.version,
+              hash:card.configuration_hash,actor:cards.get(id).actor,requestId:crypto.randomUUID()};
+            saved=null;
+            return request('',{query:pendingSearch.query},show);
+          };
+          button(editor,'Cerca nel catalogo',search);
           const results=element('div','',editor);
+          if (saved) search();
           return;
         }
         let source;
@@ -1410,7 +1456,7 @@
           button(area,'Proponi un elenco',()=>edit('ENUM'));
         }
       }
-      tools.push({editor,update});
+      tools.push({editor,update,ordinal,resume:saved=>edit('SEARCH',saved)});
       update();
     }
     Promise.resolve().then(()=>request());
@@ -2306,16 +2352,21 @@
     if (!book.message && !book.reading) readValues(card,book);
   }
   async function readValues(card,book) {
+    const view=ThsSession.epoch;
     const from=Math.min(...book.wanted);
     const current=[...cards.values()].find(item=>item.card.csvPractice && valueBook(item.card)===book)?.card || card;
     book.reading=true;
     showValues(book);
     let response, data;
     try {
-      response=await ThsSession.fetch(`api/${encodeURIComponent(current.challenge_id)}/values?from=${from}`,
-        {credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json'}});
+      response=await (ThsSession.read || ThsSession.fetch)(`api/${encodeURIComponent(current.challenge_id)}/values?from=${from}`,
+        {credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json'},onPause(){
+          book.message='I valori per ora non si possono leggere. Riprovo da solo.';
+          showValues(book);
+        }});
       data=await response.json();
     } catch { /* A lost reply is only a delay. */ }
+    if (view!==ThsSession.epoch) return;
     book.reading=false;
     const status=response?.status;
     if (response?.ok && data?.columns?.some(column=>column.ordinal===from)) {
@@ -2323,6 +2374,7 @@
         book.columns.set(column.ordinal,column);
         book.wanted.delete(column.ordinal);
       }
+      book.message='';
       book.attempts=0;
       showValues(book);
       if (book.wanted.size) return readValues(card,book);
@@ -2462,17 +2514,17 @@
       }
     }
     show();
-    readRows(book,view);
+    return readRows(book,view);
   }
   const rowProblems={401:'Accedi di nuovo per vedere le righe.',404:'Non puoi vedere le righe di questa scheda.',
     409:'Il file nel deposito non è più quello della pratica: le righe non si possono mostrare.',
     410:'Il file non è più nel deposito: le righe non si possono mostrare.',
     412:'La scheda è cambiata. Aggiorna lo stato per rivedere le righe.'};
   // One reading of the owner. Waits are for these data only: the rest of the page goes on.
-  async function askRows(path) {
+  async function askRows(path,onPause) {
     let response, data;
     try {
-      response=await ThsSession.fetch(path,{credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json, text/csv'}});
+      response=await (ThsSession.read || ThsSession.fetch)(path,{onPause,credentials:'same-origin',cache:'no-store',redirect:'error',headers:{Accept:'application/json, text/csv'}});
       data=response.ok && path.endsWith('/list') ? await response.blob() : await response.json();
     } catch { /* A lost reply is only a delay. */ }
     const code=response?.status;
@@ -2483,7 +2535,11 @@
       message:rowProblems[code] || 'Non riesco a leggere le righe del file.',again:false};
   }
   async function readRows(book,view) {
-    const answer=await askRows(view.source);
+    const answer=await askRows(view.source,()=>{
+      if (book.view!==view) return;
+      book.message='Le righe per ora non si possono leggere. Riprovo da solo.';
+      view.show();
+    });
     if (book.view!==view) return; // Another card has taken the place of this one.
     if (answer.data) {
       Object.assign(book,{data:answer.data,message:'',again:false,attempts:0});
@@ -2655,7 +2711,9 @@
         if (!/^[1-9][0-9]{0,8}$/.test(value)) { result.textContent='Scrivi il numero di una riga.'; return; }
         go.disabled=true;
         result.textContent='Cerco la riga…';
-        const answer=await askRows(view.source+'?line='+value);
+        const answer=await askRows(view.source+'?line='+value,()=>{
+          result.textContent='Ricerca in pausa. Riprovo da solo.';
+        });
         go.disabled=false;
         if (book.view!==view) return;
         const item=answer.data?.item;
@@ -2677,7 +2735,10 @@
       button.onclick=async()=>{
         button.disabled=true;
         told.textContent='Preparo l’elenco…';
-        const answer=await askRows(view.source+'/list');
+        const answer=await askRows(view.source+'/list',()=>{
+          told.textContent='Scaricamento in pausa. Riprovo da solo.';
+        });
+        if (book.view!==view) return;
         button.disabled=false;
         told.textContent=answer.data ? 'Elenco scaricato.' : answer.wait ? 'Per ora non riesco a preparare l’elenco. Riprova fra poco.' : answer.message;
         if (!answer.data) return;
@@ -2728,7 +2789,7 @@
       if (book.sending) return;
       ThsSession.turn?.('reading');
       section.replaceChildren();
-      rowsView(book,section,{source,answer:send});
+      const ready=rowsView(book,section,{source,answer:send});
       const show=book.view.show;
       book.view.show=()=>{
         if (book.data) {
@@ -2743,6 +2804,7 @@
         show();
       };
       book.view.moved=moved;
+      return ready;
     }
     function told({fileName,entered,answerable}) {
       name.textContent=meaningText(fileName) || 'Righe del file';
@@ -2785,6 +2847,8 @@
           body:book.request.body});
       } catch { /* Reload the owner state before allowing another answer. */ }
       book.sending=false;
+      if (!book.view) return;
+      ThsSession.idle?.();
       if (response?.ok || response?.status===412) {
         book.request=null;
         book.conflict=!response.ok;
@@ -2816,7 +2880,12 @@
       else if (checking) status('La proposta è cambiata ed è in controllo. Aprirò la scheda appena è pronta.');
       return false;
     };
-    ThsSession.monitor?.(mount);
+    ThsSession.monitor?.(mount,{busy:()=>book.sending,suspend(){
+      name.textContent='';
+      section.replaceChildren();
+      clearTimeout(book.timer);
+      book.view=null;
+    }});
     mount();
   }
 
@@ -3330,7 +3399,7 @@
     } catch (error) {
       try { await load(id); status(error.message + ' Scheda riletta.', true); }
       catch (readError) { status(error.message + ' ' + readError.message + ' Aggiorna lo stato prima di riprovare.', true); }
-    } finally { busy = false; controls(); }
+    } finally { busy = false; controls(); ThsSession.idle?.(); }
   }
   async function ownerError(response, message = 'Operazione non completata') {
     const failure = await response.json().catch(() => null);
@@ -3908,7 +3977,7 @@
     }
     followLoading(item);
   }
-  ThsSession.foreground?.(()=>{
+  if (!ThsSession.monitor) ThsSession.foreground?.(()=>{
     const item=cards.get(ids[0]);
     if (item?.waitTerms) return checkTerms(item);
     const job=item?.job;
@@ -4061,7 +4130,7 @@
         status(staleError(error) ? closedReview(error) : error.message, true);
       }
     }
-    finally { busy = false; controls(); }
+    finally { busy = false; controls(); ThsSession.idle?.(); }
   }
   async function decide(action,personal=false) {
     const items = selected(); if (busy || !items.length) return;
@@ -4232,7 +4301,7 @@
           : 'La verifica dei termini è cambiata. Leggi i motivi nella scheda e torna alla chat per proseguire.',true);
       else if (items.some(item=>item.card.csvPractice)) status("Non è stato possibile verificare l’esito. Aggiorna lo stato prima di ripetere la decisione.",true);
       else status(`${error.message} Decisioni già confermate in questa operazione: ${completed}. Aggiorna lo stato; nessun invio viene ripetuto automaticamente.`, true);
-    } finally { busy = false; controls(); }
+    } finally { busy = false; controls(); ThsSession.idle?.(); }
   }
   $('title').textContent = semantic ? 'Rivedi e pubblica la semantica' : 'Rivedi e attiva la fonte';
   $('approve').textContent = semantic ? 'Approva le proposte selezionate' : 'Approva la configurazione';
@@ -4278,14 +4347,34 @@
     document.querySelector('.note').hidden = true;
   } else if (!['onboarding', 'semantic'].includes(flow) || ids.length > (semantic ? 21 : 1) || new Set(ids).size !== ids.length || !ids.every(id => uuid.test(id))) { ThsSession.turn?.('unknown'); status('Apri il collegamento di revisione fornito dalla chat.', true); }
   else {
-    ThsSession.monitor?.(()=>{
+    ThsSession.monitor?.(async()=>{
+      // A polling result alone cannot authorize previously cached values or rows.
+      if (pendingAccess && !pendingAccess.pending.stopped) {
+        const {id,pending,item}=pendingAccess;
+        await ThsSession.waitUntil(pending.due);
+        return reconcileAccess(id,pending,item);
+      }
       const item=cards.get(ids[0]);
-      if (item?.waitTerms) return checkTerms(item);
-      if (item?.editing && !item.stopped) return;
-      if (item?.card.csvPractice && item.card.progress?.next?.action==='POLL' && !item.paused && !item.stopped)
-        return readLoading(item);
-      return refresh();
-    });
+      if (item?.editing && item.job && !item.stopped) {
+        const job=item.job;
+        await ThsSession.waitUntil(job.due);
+        job.read ??= job.id;
+        job.recheck=true;
+        return runMeaning(item,job);
+      }
+      for (const id of ids) await load(id);
+      controls();
+    },{busy:()=>busy && !pendingAccess,suspend(status){
+      if (status) pendingSearch=null;
+      clearTimeout(accessTimer);
+      clearTimeout(meaningTimer);
+      clearTimeout(termTimer);
+      clearTimeout(loadingTimer);
+      for (const book of valueBooks.values()) clearTimeout(book.timer);
+      for (const book of rowBooks.values()) { clearTimeout(book.timer); book.view=null; }
+      valueBooks.clear();
+      rowBooks.clear();
+    }});
     refresh();
   }
 })();

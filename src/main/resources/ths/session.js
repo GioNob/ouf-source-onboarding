@@ -77,14 +77,6 @@ const ThsSession = (() => {
   function turn(...args) {
     if (denied || expired && args[0]!=='login') return;
     current=args;
-    if (checkAfterSend && stateFor(args[0])!=='sent') {
-      checkAfterSend=false;
-      checking=true;
-      render();
-      // Let the sending handler release its local busy flag before reading.
-      Promise.resolve().then(checkReaders);
-      return;
-    }
     render();
   }
   function render(tick=false) {
@@ -127,7 +119,7 @@ const ThsSession = (() => {
     const [mode,text,id] = Object.hasOwn(turns,key) ? turns[key] :
       [2,'Aggiorna lo stato prima di decidere di nuovo.'];
     const existing=document.getElementById?.('refresh');
-    update.hidden=expired || !readers.length || !!existing && !existing.hidden && !existing.disabled;
+    update.hidden=expired || !readers.length || !suspended && !!existing && !existing.hidden && !existing.disabled;
     const label=state==='verify'?'Esito da verificare':state==='sent'?'Richiesta inviata':labels[mode];
     const elapsed=since===undefined?'':' · da '+Math.floor((Date.now()-since)/1000)+' s';
     const line = label+' · '+(detail || text)+elapsed+(mode===3?' Puoi chiudere la pagina.':'');
@@ -163,33 +155,118 @@ const ThsSession = (() => {
       .sort((a,b)=>priority(b)-priority(a))[0];
     turn(...(active || ['reading']));
   }
-  const readers=[], wakes=new Set();
-  let checking=false, checkAfterSend=false;
-  async function refresh() {
-    if (denied) return location.reload?.();
-    if (expired) return;
-    for (const wake of wakes) wake();
-    if (checking || !readers.length) return;
-    if (state==='sent') { checkAfterSend=true; return; }
-    checking=true;
+  // A return invalidates the old view synchronously, including in the page cache.
+  // Independent panels erase their own DOM and can reopen one at a time.
+  const readers=[], waits=new Set(), activeReads=new Set();
+  let writing=0, checking=false, epoch=0, verified=false, suspended, deferred;
+  function stale() {
+    return Object.assign(new Error('Verifica superata.'),{name:'ViewChangedError'});
+  }
+  function invalidate(scope) {
+    if (!scope) {
+      epoch++;
+      verified=false;
+      deferred?.resolve();
+      deferred=null;
+    }
+    for (const wait of waits) if (!scope || scope===wait.scope) wait.cancel();
+    for (const read of activeReads) if (!scope || scope===read.scope) read.cancel();
+  }
+  function refresh() {
+    if (denied) return;
+    if (expired || !readers.length) return;
+    invalidate();
+    sections.clear();
+    current=['reading'];
+    checking=!readers.every(r=>r.independent);
+    if (checking) {
+      suspended=document.querySelector?.('main');
+      if (suspended) {
+        suspended.hidden=suspended.inert=true;
+        suspended.style?.setProperty?.('display','none','important');
+      }
+    }
+    for (const reader of readers) reader.suspend?.();
     render();
-    return checkReaders();
+    return checkReaders(epoch);
   }
-  async function checkReaders() {
-    try {
-      if (expired) return;
-      const results=await Promise.allSettled(readers.map(async reader=>reader()));
-      if (results.some(result=>result.status==='rejected')) turn('unknown');
-    } catch { turn('unknown'); }
-    finally { checking=false; render(); }
+  // An owner still finishing a command releases the queued check in its finally.
+  function idle() {
+    for (const wait of waits) wait.drain();
+    if (deferred && !writing && !readers.some(r=>r.busy?.())) {
+      const job=deferred;
+      deferred=null;
+      job.resolve();
+    }
   }
-  // The barrier is synchronous, including on return from the browser's page cache.
-  function monitor(reader) {
-    readers.push(reader);
+  async function checkReaders(version) {
+    while ((checking && writing) || readers.some(r=>r.busy?.())) {
+      await new Promise(resolve=>{ deferred={resolve}; });
+      if (version!==epoch) return;
+    }
+    const results=await Promise.allSettled(readers.map(async r=>r.reader()));
+    if (version!==epoch || expired || denied) return;
+    checking=false;
+    if (results.some(result=>result.status==='rejected') || suspended && !verified) turn('unknown');
+    if (suspended && verified && !['unknown','retry'].includes(current[0])) {
+      suspended.hidden=suspended.inert=false;
+      suspended.style?.removeProperty?.('display');
+      suspended=null;
+    }
+    render();
+  }
+  function monitor(reader,options={}) {
+    readers.push({reader,...options});
     if (readers.length!==1) return;
     if (update) render();
     foreground(refresh);
     globalThis.addEventListener?.('pageshow',event=>{ if (event.persisted) refresh(); });
+  }
+
+  // WAITING owns the sole timer. READY remains queued until the consumer is free.
+  // RUNNING owns the callback through completion. Cancellation is terminal.
+  function resumption(run,{busy=()=>false,scope,onCancel}={}) {
+    let phase='IDLE', timer, minimum=0;
+    const job={schedule,ready,drain,cancel,scope,get phase(){return phase;}};
+    function cancel() {
+      if (phase==='CANCELLED') return;
+      globalThis.clearTimeout?.(timer);
+      waits.delete(job);
+      phase='CANCELLED';
+      onCancel?.();
+    }
+    function ready() {
+      if (phase!=='WAITING' || Date.now()<minimum) return;
+      globalThis.clearTimeout?.(timer);
+      phase='READY';
+      return drain();
+    }
+    function drain() {
+      if (phase!=='READY' || busy()) return;
+      phase='RUNNING';
+      waits.delete(job);
+      const finish=()=>{ if (phase==='RUNNING') phase='IDLE'; };
+      try {
+        const result=run();
+        if (result?.then) return result.finally(finish);
+        finish();
+        return result;
+      } catch (error) { finish(); throw error; }
+    }
+    function schedule(due,after=0) {
+      if (phase==='CANCELLED') return;
+      globalThis.clearTimeout?.(timer);
+      waits.add(job);
+      phase='WAITING';
+      minimum=after;
+      const delay=Math.max(due,minimum)-Date.now();
+      timer=setTimeout(()=>{
+        if (phase!=='WAITING') return;
+        if (Date.now()<minimum || delay>2147483647) return schedule(due,minimum);
+        return ready();
+      },Math.min(2147483647,Math.max(0,delay)));
+    }
+    return job;
   }
   // Continuous observation of an accepted operation. Only the owner's GET is repeated.
   // A successful GET may still describe pending work. Store only its timing, never a decision.
@@ -221,7 +298,7 @@ const ThsSession = (() => {
     let job,timer;
     try { job=JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab only. */ }
     return function follow(waiting,detail) {
-      clearTimeout(timer);
+      timer?.cancel();
       if (!waiting) {
         job=null;
         try { sessionStorage.removeItem(key); } catch { /* Tab only. */ }
@@ -234,7 +311,8 @@ const ThsSession = (() => {
       job.alertOpen=job.attempt>=128 || job.due>=job.start+86400000;
       try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* Tab only. */ }
       turn('checking',job.alertOpen?'Attesa prolungata. Continuo a controllare ogni 15 minuti.':detail);
-      timer=setTimeout(refresh,delay);
+      timer=resumption(refresh);
+      timer.schedule(job.due);
     };
   }
   function foreground(read) {
@@ -329,83 +407,113 @@ const ThsSession = (() => {
 
   const {temporary,interrupted}=ThsTransport;
 
-  // Page reads only. A single timer per attempt, also when the tab becomes visible.
   const readersInFlight=new Map(), readBudgets=new Map();
-  async function read(url,{afterWrite=false,...options}={}) {
-    if (options.method && options.method!=='GET') throw new Error('Lettura non valida');
-    if (readersInFlight.has(url)) {
-      const result=await readersInFlight.get(url);
-      // A read started before the decision cannot confirm its outcome.
-      if (afterWrite && !expired && result.ok) return read(url,options);
-      return result.clone();
+  function read(url,options={}) {
+    if (options.method && options.method!=='GET') return Promise.reject(new Error('Lettura non valida'));
+    return sharedRead(url,url,options);
+  }
+  // Only for explicitly read-only POSTs. Never put the body, query text or CSRF in storage.
+  function observation(url,key,options) {
+    return sharedRead(url,url+':'+key,{...options,observation:true});
+  }
+  async function sharedRead(url,name,{afterWrite=false,...options}) {
+    const version=epoch;
+    const previous=readersInFlight.get(name);
+    if (previous?.version===version) {
+      // The newest consumer of the same preview owns its cursor and its pause notice.
+      if (options.observation) previous.options=options;
+      const result=await previous.task;
+      if (version!==epoch) throw stale();
+      if (afterWrite && !previous.afterWrite && !expired && !denied && result.ok)
+        return sharedRead(url,name,{...options,afterWrite:true});
+      const copy=result.clone();
+      return guardBody(copy,()=>version===epoch && !denied && !expired,false,options.observation);
     }
-    const task=readWithBackoff(url,options);
-    readersInFlight.set(url,task);
-    try { return await task; }
-    finally { readersInFlight.delete(url); }
+    const entry={version,afterWrite,options};
+    const settings=options.observation ? {...options,
+      current:()=>entry.options.current?.()!==false,
+      onPause:()=>entry.options.onPause?.()} : options;
+    entry.task=readWithBackoff(url,name,settings,version);
+    readersInFlight.set(name,entry);
+    try { return await entry.task; }
+    finally { if (readersInFlight.get(name)===entry) readersInFlight.delete(name); }
   }
   function retryTime(hint) {
-    const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
-    return after>Date.now()+31*86400000 ? Date.now()+86400000 : after;
+    if (!hint) return 0;
+    return /^\d+$/.test(hint)?Math.min(Number.MAX_SAFE_INTEGER,Date.now()+1000*Number(hint)):Date.parse(hint)||0;
   }
-  async function readWithBackoff(url,{onPause,reconcileAfter,...options}) {
-    const key='ouf-ths-read-v1:'+location.pathname+':'+url;
+  function pause(due,minimum,scope) {
+    return new Promise((resolve,reject)=>{
+      function finish(error) {
+        document.removeEventListener?.('visibilitychange',wake);
+        if (error) reject(error); else resolve();
+      }
+      const job=resumption(()=>finish(),{scope,onCancel:()=>finish(stale())});
+      function wake() {
+        if (document.visibilityState!=='visible' || Date.now()<minimum) return;
+        job.ready();
+      }
+      document.addEventListener?.('visibilitychange',wake);
+      job.schedule(due,minimum);
+    });
+  }
+  async function readWithBackoff(url,name,{onPause,reconcileAfter,notBefore=0,...options},version) {
+    const key='ouf-ths-read-v1:'+location.pathname+':'+name;
+    const scope=options.accessScope || options.owner;
     let job=readBudgets.get(key);
     try { job ??= JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage can be disabled. */ }
     job ??= {start:Date.now(),attempt:0,due:0,after:0};
     readBudgets.set(key,job);
     const save=()=>{ try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* In-memory budget. */ } };
-    // After an ambiguous command, apply its minimum wait to the GET, including on reload.
-    if (reconcileAfter!==undefined) {
-      job.after=Math.max(job.after,retryTime(reconcileAfter));
-      job.due=Math.max(job.due,job.after,Date.now()+Math.ceil(backoff(0)));
+    const minimum=Math.max(notBefore,options.observation?0:commandDeadline(scope));
+    if (reconcileAfter!==undefined || minimum>Date.now()) {
+      const due=Math.max(retryTime(reconcileAfter),minimum);
+      if (due>job.after || !job.due) {
+        job.after=Math.max(job.after||0,due);
+        job.due=Math.max(job.due,job.after,reconcileAfter!==undefined?Date.now()+Math.ceil(backoff(0)):0);
+      }
       save();
     }
-    while (!expired && !denied) {
+    while (!expired && !denied && version===epoch) {
       if (job.due>Date.now()) {
         const description=turns[current[0]]?.[1];
         if (onPause) onPause();
         else if (job.alertOpen) turn('retry','Attesa prolungata. Continuo a controllare ogni 15 minuti.');
         else turn('retry',current[0]==='retry' ? current[1] : [description,turns.retry[1]].filter(Boolean).join(' '));
-        await new Promise(resolve=>{
-          const timer=setTimeout(()=>wake(true),Math.min(2147483647,job.due-Date.now()));
-          function wake(timerFired){
-            if (timerFired!==true && (document.visibilityState!=='visible' || Date.now()<job.after || job.alertOpen && Date.now()<job.due)) return;
-            wakes.delete(wake);
-            clearTimeout(timer);
-            document.removeEventListener?.('visibilitychange',wake);
-            resolve();
-          }
-          wakes.add(wake);
-          document.addEventListener?.('visibilitychange',wake);
-        });
+        await pause(job.due,job.alertOpen?job.due:job.after,scope);
       }
-      if (expired) break;
+      if (expired || denied || version!==epoch || options.current && !options.current()) throw stale();
+      const deadline=options.observation?0:commandDeadline(scope);
+      if (deadline>Date.now()) {
+        job.due=job.after=Math.max(deadline,job.after||0);
+        save();
+        continue;
+      }
       if (Date.now()<job.after) continue;
       job.attempt++;
       save();
       let response;
       try {
-        response=await request(url,{...options,signal:AbortSignal.timeout(30000)},true);
-        // A transport failure can arrive after the headers. Keep the same read budget until EOF.
+        response=await request(url,{...options,signal:globalThis.AbortSignal?.timeout(30000)},true);
+        // Keep the budget until EOF, including failures after the headers.
         if (response.ok && response.body) await response.clone().arrayBuffer();
       } catch (error) {
         if (!interrupted(error)) throw error;
         response=undefined;
       }
+      if (version!==epoch && !accessDenied(response?.status)) throw stale();
       if (response && (!temporary(response.status) || response.headers?.get?.('X-OUF-Startup')==='invalid'
           || response.headers?.get?.('X-OUF-Retryable')==='false')) {
         readBudgets.delete(key);
         try { sessionStorage.removeItem(key); } catch { /* No storage. */ }
         return response;
       }
-      job.after=retryTime(response?.headers.get('Retry-After'));
+      job.after=retryTime(response?.headers?.get('Retry-After'));
       job.alertOpen=job.attempt>=128 || Date.now()>=job.start+86400000;
       job.due=Math.max(job.after,Date.now()+(job.alertOpen?900000:Math.ceil(backoff(job.attempt-1))));
       save();
     }
-    if (!onPause) turn('unknown');
-    throw new Error('Lettura sospesa. Lo stato resta da verificare.');
+    throw stale();
   }
   // A denied page is never reactivated by a late response. Only a fresh navigation
   // can mount it again. Independent recovery panels have their own permission.
@@ -425,7 +533,9 @@ const ThsSession = (() => {
     root.style.setProperty('display','none','important');
   }
   function deny(status,scope) {
-    if (status===403 && scope) {
+    if (status!==401 && scope) {
+      scopeVersions.set(scope,{});
+      invalidate(scope);
       if (scope.roots) {
         for (const root of scope.roots) root.hidden=root.inert=true;
         for (const content of scope.contents) content.replaceChildren();
@@ -435,8 +545,10 @@ const ThsSession = (() => {
     }
     const main=document.querySelector?.('main');
     if (!main || denied) return;
-    conceal(main);
     denied=true;
+    invalidate();
+    for (const reader of readers) reader.suspend?.(status);
+    conceal(main);
     actor=null;
     bindings.clear();
     sections.clear();
@@ -454,45 +566,108 @@ const ThsSession = (() => {
   // the failure succeeds. Never let a cached/in-flight response clear this fence.
   const uncertain=new Map();
   let waiting;
+  const deadlines=new Map();
+  function commandDeadline(scope,hint) {
+    const key='ouf-ths-command-v1:'+location.pathname+':'+(scope?.id || (typeof scope==='string'?scope:'page'));
+    let due=deadlines.get(key);
+    try { due ??= Number(sessionStorage.getItem(key)); } catch { /* Tab only. */ }
+    due=Math.max(Number.isFinite(due)?due:0,retryTime(hint));
+    if (due>Date.now()) {
+      deadlines.set(key,due);
+      try { sessionStorage.setItem(key,String(due)); } catch { /* Tab only. */ }
+      return due;
+    }
+    if (due) {
+      deadlines.delete(key);
+      try { sessionStorage.removeItem(key); } catch { /* Tab only. */ }
+    }
+    return 0;
+  }
+  async function reconcilePage() {
+    const due=commandDeadline(null);
+    if (due) {
+      turn('retry','Attendo di verificare la richiesta.');
+      await pause(due,due,null);
+    }
+    if (!denied && !expired) location.reload();
+  }
+  const accessDenied=status=>[401,403,404].includes(status);
+  const scopeVersions=new WeakMap();
+  // Headers can precede a return to the tab, with the body completing later.
+  function guardBody(response,valid,write,observation,scope) {
+    for (const method of ['json','text','blob','arrayBuffer']) if (response[method]) {
+      const consume=response[method].bind(response);
+      response[method]=async()=>{
+        try {
+          const data=await consume();
+          if (!valid()) throw stale();
+          if (!write && !observation && response.ok && !response.redirected) verified=true;
+          return data;
+        } catch(error) {
+          if (write) uncertain.set(scope,{});
+          throw error;
+        }
+      };
+    }
+    return response;
+  }
   async function request(url, options={}, managed=false) {
-    const {accessScope,owner,observation=false,...init}=options;
-    options=init;
+    const {accessScope,owner,observation=false,current,...init}=options;
     const scope=accessScope || owner || null;
-    const write=options.method && options.method!=='GET' && !observation;
+    const version=epoch, local=scopeVersions.get(accessScope);
+    const valid=()=>version===epoch && local===scopeVersions.get(accessScope) && !denied && !expired;
+    const write=init.method && init.method!=='GET' && !observation;
     const fence=uncertain.get(scope);
-    if (denied || expired || write && fence) throw new Error('Rileggi lo stato prima di confermare.');
+    if (!valid() || write && fence) throw new Error('Rileggi lo stato prima di confermare.');
+    let pendingRead;
+    if (write) writing++;
     try {
-      const response=await exchange(url,options,managed);
-      if (denied || expired) throw new Error('Accesso interrotto.');
-      if ([401,403].includes(response.status)) {
-        // Keep only actor-bound form edits in memory until we know if a login is needed.
+      let response;
+      if (!managed && !write && !observation) {
+        const due=commandDeadline(scope);
+        if (due) await pause(due,due,scope);
+        if (!valid()) throw stale();
+      }
+      if (write) response=await exchange(url,init,managed);
+      else {
+        const cancelled=new Promise((_,reject)=>{
+          pendingRead={scope,cancel:()=>reject(stale())};
+          activeReads.add(pendingRead);
+        });
+        response=await Promise.race([exchange(url,init,managed),cancelled]);
+      }
+      if (write && temporary(response.status)) {
+        uncertain.set(scope,{});
+        commandDeadline(scope,response.headers?.get?.('Retry-After'));
+      }
+      if (!valid()) throw stale();
+      if (accessDenied(response.status)) {
         const fields=response.status===401 ? draft() : null;
         deny(response.status,accessScope);
         if (response.status===401 && response.clone) {
           const problem=await response.clone().json().catch(()=>null);
           if (problem?.code==='THS_SESSION_EXPIRED') expiredNotice(fields);
         }
+        return response;
       }
-      if (write && temporary(response.status)) uncertain.set(scope,{});
-      if (write && response.ok && response.json) {
-        const json=response.json.bind(response);
-        response.json=async()=>{
-          try { return await json(); }
-          catch(error) { uncertain.set(scope,{}); throw error; }
-        };
-      }
-      if (!write && !observation && fence && response.ok && !response.redirected) {
-        if (response.body) {
+      if (!write && !observation && response.ok && !response.redirected) {
+        if (fence && response.body) {
           if (response.headers.get('Content-Type')?.includes('json')) await response.clone().json();
           else await response.clone().arrayBuffer();
         }
-        if (denied || expired) throw new Error('Accesso interrotto.');
-        if (uncertain.get(scope)===fence) uncertain.delete(scope);
+        if (!valid()) throw stale();
+        if (fence && uncertain.get(scope)===fence) uncertain.delete(scope);
+        const binding=response.headers?.get?.('X-OUF-Review-Actor');
+        actor=/^[a-f0-9]{64}$/.test(binding) ? binding : null;
       }
-      return response;
+      return guardBody(response,valid,write,observation,scope);
     } catch (error) {
       if (write) uncertain.set(scope,{});
+      if (!valid()) throw stale();
       throw error;
+    } finally {
+      activeReads.delete(pendingRead);
+      if (write) { writing--; idle(); }
     }
   }
   async function exchange(url, options, managed) {
@@ -511,18 +686,21 @@ const ThsSession = (() => {
         return response;
       }
       if (!waiting.textContent) waiting.textContent = 'In attesa del servizio. La lettura riprenderà automaticamente.';
-      await new Promise(resolve => setTimeout(resolve, 10000 + Math.random() * 5000));
+      const due=retryTime(response.headers?.get?.('Retry-After'));
+      await pause(Math.max(due,Date.now()+10000+Math.random()*5000),due);
       options?.signal?.throwIfAborted();
       response = await fetch(url, options);
     }
     waiting?.remove();
     waiting = null;
-    if (response.ok && (!options?.method || options.method === 'GET')) {
-      const binding = response.headers.get('X-OUF-Review-Actor');
-      actor = /^[a-f0-9]{64}$/.test(binding) ? binding : null;
-    }
     return response;
   }
   turn('reading');
-  return {fetch: request, read, get denied(){return denied || expired;}, temporary, interrupted, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, pollDelay, refresh, get state(){return state;}};
+  return {
+    fetch:request, read, observation, reconcilePage, resumption, idle,
+    waitUntil:due=>due>Date.now()?pause(due,due):undefined,
+    get epoch(){return epoch;}, get denied(){return denied || expired;}, get state(){return state;},
+    temporary, interrupted, bind, turn, turns, publication, foreground, backoff,
+    command, limit, limited, monitor, observe, pollDelay, refresh
+  };
 })();

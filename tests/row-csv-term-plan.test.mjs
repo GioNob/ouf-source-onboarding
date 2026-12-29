@@ -38,7 +38,7 @@ async function page({count=2,short=false,override={},results=[]}={}) {
         assert.equal(options.headers.check,'fixture');
         calls.push({url,body});
       }
-      return {ok:true,status:200,json:async()=>({...plan,results})};
+      return {ok:true,status:200,json:async()=>({...plan,results:{items:results,mayBeIncomplete:false}})};
     }}
   });
   vm.runInContext(source.slice(source.indexOf('  function termType('),source.indexOf('  function meaningView('))+

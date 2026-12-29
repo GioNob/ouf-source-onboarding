@@ -184,18 +184,16 @@
     ThsSession.turn(job.attempt?'retry':body?'saving':'reading');
     const key = body ? slot : slot + '-read';
     el('edit').inert = el('confirm').inert = true;
-    if (job.next > Date.now()) {
-      say('Il servizio è in attesa. La pagina riprova da sola.');
-      setTimeout(() => send(path,body,done,job),job.next-Date.now());
-      return;
-    }
-    job.attempt++;
-    sessionStorage.setItem(key, JSON.stringify(job));
+    if (body) sessionStorage.setItem(key,JSON.stringify(job));
     const options = {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)};
     if (body) Object.assign(options,{method:'POST',headers:{...csrf,'Content-Type':'application/json'},body:JSON.stringify(body)});
     let response, data;
     try {
-      response = await ThsSession.fetch('api/' + path,options);
+      response = body ? await ThsSession.fetch('api/' + path,options)
+        : await ThsSession.read('api/' + path,{...options,notBefore:job.next,onPause(){
+            ThsSession.turn('retry');
+            say('Il servizio è in attesa. La pagina riprova da sola.');
+          }});
       if (response.ok && !body) data = await response.json();
     } catch (error) {
       if (!(error instanceof TypeError) && error.name !== 'TimeoutError') {
@@ -204,15 +202,13 @@
         return;
       }
       if (body) return reconcile(job);
-      response = null;
+      return ThsSession.turn('unknown');
     }
-    if (!response || ThsSession.temporary(response.status)) {
-      const hint = response?.headers.get('Retry-After');
-      job.alertOpen=job.attempt>=128 || Date.now()>=job.start+86400000;
-      const delay = job.alertOpen?900000:ThsSession.backoff(job.attempt-1);
-      job.next = Math.ceil(Math.max(Date.now()+delay, /^\d+$/.test(hint) ? Date.now()+1000*Number(hint) : Date.parse(hint)||0));
+    if (body && ThsSession.temporary(response.status)) {
+      job.next = Date.now()+Math.ceil(ThsSession.backoff(0));
       sessionStorage.setItem(key,JSON.stringify(job));
-      return body?reconcile(job):send(path,null,done,job);
+      reconcile(job);
+      return;
     }
     sessionStorage.removeItem(key);
     el('edit').inert = el('confirm').inert = false;
@@ -253,7 +249,8 @@
   }
   for (const id of ['review','reset','cancel','save']) ThsSession.command(el(id));
   ThsSession.monitor(()=>{
-    if (!readSlot(slot) && !readSlot(slot+'-read')) return reread();
+    const sent=readSlot(slot);
+    return sent?.body ? reconcile(sent) : reread();
   });
 
   function save(job) {

@@ -198,7 +198,7 @@ test('ogni pagina THS elimina il contenuto su diniego anche con una risposta tar
     const script=(name==='open-data.js'?asset('published-data.js')+'\n;':'')+asset(name);
     assert.ok(script.startsWith(asset('session.js').toString()),name);
     assert.doesNotMatch(script.slice(asset('session.js').toString().length),/(?<!ThsSession\.)\bfetch\s*\(|XMLHttpRequest|sendBeacon/,name);
-    for(const status of [401,403]) {
+    for(const status of [401,403,404]) {
       const main={textContent:'SENTINEL VALUE_001',replaceChildren(){this.textContent='';}};
       let finish;
       const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
@@ -226,9 +226,10 @@ test('una sezione in pausa non impedisce di verificare le altre',async()=>{
       return url==='discovery'?new Promise(()=>{}):new Response(null,{status:403});
     }
   });
-  session.read('discovery');
+  const interrupted=assert.rejects(session.read('discovery'),/superata/);
   session.monitor(()=>session.read('quarantine'));
   await session.refresh();
+  await interrupted;
   assert.deepEqual(calls,['discovery','quarantine']);
 });
 
@@ -266,4 +267,40 @@ test('letture estranee, anteprime e JSON illeggibile non confermano una scrittur
   answer=Response.json({status:'PENDING'});
   await session.read('state',{owner:'publication'});
   assert.ok((await send()).ok);
+});
+
+test('ritorno durante due letture · solo la risposta della verifica più recente riapre la vista',async()=>{
+  const main={hidden:false,textContent:'SENTINEL'},pending=[];
+  const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    location:{},AbortSignal,document:{querySelector:()=>main},
+    fetch:()=>new Promise(resolve=>pending.push(value=>resolve(Response.json(value))))
+  });
+  session.monitor(async()=>{main.textContent=await (await session.read('page')).json();session.turn('review');});
+  const old=session.refresh();
+  assert.ok(main.hidden && main.inert);
+  const fresh=session.refresh();
+  assert.equal(pending.length,2);
+  pending[1]('attuale');await fresh;
+  pending[0]('vecchia');await old;
+  assert.equal(main.textContent,'attuale');
+  assert.ok(!main.hidden && !main.inert);
+});
+
+test('ritorno dalla cache · la risposta precedente non vale neanche se erano arrivati gli header',async()=>{
+  let returnToPage, finish;
+  const main={hidden:false,textContent:'SENTINEL'};
+  const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    location:{},AbortSignal,document:{querySelector:()=>main},
+    addEventListener(name,fn){if(name==='pageshow')returnToPage=fn;},
+    fetch:async url=>url==='old'?{ok:true,json:()=>new Promise(resolve=>finish=resolve)}:Response.json('verificata')
+  });
+  const old=(await session.fetch('old')).json();
+  session.monitor(async()=>{main.textContent=await (await session.read('page')).json();session.turn('review');});
+  returnToPage({persisted:true});
+  assert.ok(main.hidden && main.inert);
+  finish('vecchia');
+  await assert.rejects(old,{name:'ViewChangedError'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(main.textContent,'verificata');
+  assert.ok(!main.hidden && !main.inert);
 });

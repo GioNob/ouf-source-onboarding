@@ -564,10 +564,12 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const transport=raw('transport.js'),session=raw('session.js'),page=raw('published-data.js');
   same(transport,'357e77503dd4c8f39ebcaff0c9bb472658c526c989cfb5bf3725c113f176f0b7',
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
-  same(session,'f7698d89e2f6826e6846c0b7bfea2e6e8086d194170a3e27660f7a52d0dff8d9',
-    '9b5eb432d1c83da7ce3cdadbf97a0f3a1a1bb9e78638648ff3a5b86a562ff120');
-  same(page,'e874abd47ccb0a934b01d71ee963dc59e4f2907c3e04a7227f4eaec8ac189d08',
-    '8164d4a3b60f9cf5bd71aff010c1b194f1fda30a46450ad18821d1670e5f298a');
+  same(session,'800dd061e11c676d49c5766e1912bca74cda8f718d19759d21f23b3ce14965d9',
+    '9864d20ae93fa2639f807c5ea2e764af349b75f4575783236d8e8767e62f6895');
+  same(page,'b2810d4fdd161ed0247340726fbf7739e8045707e611f51a7d09bb112ca498cc',
+    'e4a6d37dea6beed165b3e3f4f64cde3d94592bdc722d0a099b5b114730d8b085');
+  same(raw('open-data.js'),'6d656b2af4db176edb952ec1dd3d34f08c7f37ee1c3773d2f58aa049bc23b1de',
+    '559337aabd97b3df2d30039348ca1c66e2a3e84feb6446a302baf85533cce18e');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
@@ -790,4 +792,17 @@ test('una pagina vuota della bozza non conclude il file',async()=>{
   assert.equal(p.calls.at(-1).sent.cursor,'following');
   assert.match(p.text(),/Ultimo/);
   assert.equal(p.find('Pagina successiva'),undefined);
+});
+
+test('1050 righe · la prima esclusione arriva con la sua impronta dopo 21 pagine',async()=>{
+  const p=start(draft,{}, {previewPage:({cursor})=>{
+    const start=Number(cursor);
+    return {draftHash:'draft',header:['id','a'],nextCursor:start<1000?String(start+50):null,
+      items:Array.from({length:50},(_,i)=>({id:String(start+i).padStart(4,'0'),values:['Voce'],valueHash:'hash-'+(start+i)}))};
+  }});
+  await wait();
+  p.click('Lascia fuori');
+  for(let i=0;i<20;i++)await p.click('Pagina successiva');
+  await p.click('Aggiorna la bozza');
+  assert.deepEqual(p.calls.find(c=>c.url.endsWith('prepare')).sent.input.rows,[{id:'0000',valueHash:'hash-0',publish:false}]);
 });

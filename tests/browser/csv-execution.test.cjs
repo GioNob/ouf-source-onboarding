@@ -277,6 +277,10 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
           return response(200,{contract:'ouf.csv.term-plan.v1',state:'EDITING',version:0,columns:[],canEdit:true,canSearch:true,canPropose:true});
         return fetch(path,options);
       }},...browser};
+  if(browser.sharedSession) {
+    const source=require('./ths-asset.cjs')('session.js')+'\nThsSession';
+    context.ThsSession=require('node:vm').runInNewContext(source,{...context,fetch:context.ThsSession.fetch});
+  }
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
@@ -1232,6 +1236,34 @@ test('meanings retry '+name+' after rereading',async()=>{
   await confirmAgain(ui);
   assert.equal(posts(ui)[1].options.body,posts(ui)[0].options.body);
   assert.match(ui.fields.status.textContent,/salvate/);
+});
+
+for(const mayBeIncomplete of [true,false]) test('significati · 429, stessa ricerca e limite dichiarato '+mayBeIncomplete,async()=>{
+  const queries=[];
+  const ui=await page(()=>response(200,meaningData(2)),new Map(),1000,firstId,{
+    sharedSession:true,termPlan:(path,o)=>{
+      if(!o.method)return termView({state:'EDITING',canSearch:true,canEdit:true,columns:[]});
+      queries.push(JSON.parse(o.body));
+      return queries.length===1?response(429,{},'3600'):termView({results:{mayBeIncomplete,
+        items:Array.from({length:100},(_,i)=>({label:'Voce '+i,revisionId:firstId}))}});
+    }});
+  const find=text=>ui.nodes.findLast(n=>n.textContent===text);
+  find('Cerca con altre parole').onclick();
+  ui.nodes.findLast(n=>n.tag==='input').value='Capienza';
+  find('Cerca nel catalogo').onclick();await flush();
+  assert.deepEqual([...ui.timers.values()],[3600000]);
+  assert.doesNotMatch(JSON.stringify([...ui.storage]),/Capienza|fresh-token/);
+  if (mayBeIncomplete) {
+    await ui.context.ThsSession.refresh();
+    await flush();
+    assert.equal(queries.length,1);
+    assert.deepEqual([...ui.timers.values()],[3600000]);
+  }
+  await ui.tick();
+  assert.deepEqual(queries[0],queries[1]);
+  assert.deepEqual(queries.map(q=>q.query),['Capienza','Capienza']);
+  assert.ok(find('Usa Voce 99'));
+  assert.equal(!!find('Potrebbero essercene altri: aggiungi una parola per restringere la ricerca'),mayBeIncomplete);
 });
 for(const code of [400,413,422]) test('meanings allow correction without losing other choices '+code,async()=>{
   let attempts=0;

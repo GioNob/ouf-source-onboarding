@@ -58,12 +58,22 @@
     if (!after) return 0;
     return /^\d+$/.test(after)?Date.now()+1000*Number(after):Date.parse(after)||0;
   }
-  let resumeAt=0;
-  function waiting() {
-    if (Date.now()>=resumeAt) return false;
-    const seconds=Math.ceil((resumeAt-Date.now())/1000);
-    byId('status').textContent='Caricamento in pausa. Riprova tra '+seconds+' secondi.';
-    return true;
+  let revision=0;
+  const continuations=new Set();
+  // Reattach a paused continuation only when a fresh grid proves the same cursor.
+  const pausedGroups=new Map();
+  function release(advance) {
+    loading=false;
+    if (!advance) ThsSession.idle();
+  }
+  function continuation(run,delay,minimum) {
+    const job=ThsSession.resumption(()=>{
+      continuations.delete(job);
+      return run();
+    },{busy:()=>loading});
+    continuations.add(job);
+    job.schedule(Date.now()+delay,minimum);
+    return job;
   }
   function showGroup(cell,group,row,headings) {
     const title=child(cell,'h3',group.title);
@@ -74,11 +84,19 @@
     button.type='button';
     button.setAttribute('aria-label','Mostra altri elementi di '+group.title+' per la riga '+row);
     const seen=new Set([group.nextCursor]);
-    let next=group.nextCursor, failures=0, timer;
+    const view=revision;
+    let next=group.nextCursor, failures=0, retryGroup, after=0;
+    const key=()=>JSON.stringify([identity,group.path,next]);
+    const paused=pausedGroups.get(key());
+    if (paused) {
+      ({after,failures}=paused);
+      retryGroup=continuation(()=>loadGroup(paused.skipped),paused.due-Date.now(),after);
+    }
     button.onclick=()=>loadGroup(0);
     async function loadGroup(skipped) {
-      if (loading || !next || withdrawn || waiting()) return;
-      clearTimeout(timer);
+      if (view!==revision || loading || !next || withdrawn || Date.now()<after) return;
+      retryGroup?.cancel();
+      continuations.delete(retryGroup);
       loading=button.disabled=true;
       const status=byId('status');
       let failed=false,advance=false;
@@ -86,7 +104,9 @@
       try {
         const query=new URLSearchParams({practice,groupCursor:next});
         const response=await ThsSession.fetch('api/rows?'+query,{cache:'no-store',redirect:'error'});
+        if (view!==revision) return;
         if (response.status===422) {
+          pausedGroups.delete(key());
           status.textContent='Un elemento è troppo grande per la pagina. I dati restano pubblicati.';
           next=null;
           button.hidden=true;
@@ -96,16 +116,18 @@
         }
         if (!response.ok) {
           if (ThsSession.temporary(response.status)) {
-            resumeAt=waitUntil(response);
+            after=waitUntil(response);
             throw new Error();
           }
           return stop(response.status);
         }
         const data=await response.json();
+        if (view!==revision) return;
         if (withdrawn || data.identity!==identity || data.group?.path!==group.path ||
             !Array.isArray(data.group.objects) || seen.has(data.group.nextCursor))
           return stop(409);
         const first=showObjects(list,data.group.objects,data.headings);
+        pausedGroups.delete(key());
         failures=0;
         next=data.group.nextCursor;
         button.hidden=!next;
@@ -120,13 +142,19 @@
           first.focus();
           status.textContent=(skipped?'Lettura continuata dopo una pagina vuota. ':'')+'Altri elementi caricati per la riga '+row+'.';
         }
-      } catch {
+      } catch (error) {
+        if (view!==revision || ThsSession.denied) return;
         failed=true;
-        status.textContent='Caricamento in pausa. Riprovo automaticamente.';
-        timer=setTimeout(()=>button.onclick(),Math.max(resumeAt-Date.now(),ThsSession.backoff(failures++)));
+        status.textContent='Gruppo incompleto. Caricamento in pausa. Riprovo automaticamente.';
+        const delay=ThsSession.backoff(failures++);
+        pausedGroups.set(key(),{after,failures,skipped,due:Date.now()+delay});
+        retryGroup=continuation(()=>loadGroup(skipped),delay,after);
       } finally {
-        loading=button.disabled=false;
-        if (failed) button.focus();
+        if (view===revision) {
+          button.disabled=false;
+          if (failed) button.focus();
+          release(advance);
+        }
       }
       if (advance) return loadGroup(skipped+1);
     }
@@ -158,33 +186,48 @@
       th.setAttribute('aria-description', description);
     }
   }
-  let rowTimer, rowFailures=0;
-  ThsSession.monitor(()=>{ if (rowTimer && Date.now()>=resumeAt) return load(); });
-  function retry() {
-    if (withdrawn) return stop();
+  let rowRetry, rowFailures=0, resumeAt=0;
+  ThsSession.monitor(()=>{ if (practice && !withdrawn) return load(); },{
+    independent:true, suspend:stop
+  });
+  function retry(skipped=0) {
+    if (withdrawn || ThsSession.denied) return stop();
     ThsSession.publication('rows','retry');
-    rowTimer=setTimeout(load,Math.max(resumeAt-Date.now(),ThsSession.backoff(rowFailures++)));
+    rowRetry=continuation(()=>load(skipped),ThsSession.backoff(rowFailures++),resumeAt);
     byId('status').textContent = 'Caricamento in pausa. La pagina riprova da sola.';
     more.textContent = 'Riprova';
     more.hidden = false;
   }
   function stop(status) {
+    revision++;
+    if (status || withdrawn) pausedGroups.clear();
+    for (const job of continuations) job.cancel();
+    continuations.clear();
+    loading=more.disabled=false;
+    cursor=identity=verified=keys=undefined;
+    linkedPage=false;
+    visited.clear();
+    byId('held').hidden=true;
+    byId('held').replaceChildren();
     byId('linked').textContent = '';
     byId('held').textContent = '';
     rows.replaceChildren();
     head.replaceChildren();
     byId('grid').hidden = more.hidden = true;
-    if (rowTimer) clearTimeout(rowTimer);
-    rowTimer=null;
     ThsSession.publication('rows',withdrawn || visibility?.dataset?.enabled==='true'?null:'unknown');
     byId('title').textContent = 'I tuoi dati pubblicati';
     byId('status').textContent = withdrawn ? '' : messages[status] || messages[503];
   }
   async function load(skipped=0) {
     let advance=false;
-    if (more.disabled || loading || waiting()) return;
-    if (rowTimer) clearTimeout(rowTimer);
-    rowTimer=null;
+    const view=revision;
+    if (more.disabled || loading || withdrawn) return;
+    if (Date.now()<resumeAt) {
+      if (!continuations.has(rowRetry)) rowRetry=continuation(()=>load(skipped),0,resumeAt);
+      return;
+    }
+    rowRetry?.cancel();
+    continuations.delete(rowRetry);
     loading=more.disabled=true;
     ThsSession.publication('rows','loading');
     byId('status').textContent = skipped ? 'Pagina vuota. Continuo a cercare righe visibili…' : 'Caricamento in corso…';
@@ -193,6 +236,7 @@
       if (cursor) query.set('cursor', cursor);
       if (cursor && linkedPage) query.set('version','2');
       const response = await ThsSession.fetch('api/rows?' + query, {cache:'no-store', redirect:'error'});
+      if (view!==revision) return;
       if (response.status === 422) {
         more.hidden = true;
         cursor = undefined;
@@ -203,11 +247,12 @@
       if (!response.ok) {
         if (ThsSession.temporary(response.status)) {
           resumeAt=waitUntil(response);
-          return retry();
+          return retry(skipped);
         }
         return stop(response.status);
       }
       const data = await response.json();
+      if (view!==revision) return;
       if (withdrawn) return stop(); // The answer left before the withdrawal.
       if (data.nextCursor && visited.has(data.nextCursor)) return stop(409);
       if (!data.nextCursor && !rows.children.length && !data.rows.length && !data.count) return stop(404);
@@ -292,8 +337,8 @@
         + (skipped && data.rows.length ? '. Lettura continuata dopo una pagina vuota.' : '')
         + (!data.rows.length && cursor ? '. Nessuna riga visibile in questa pagina. Continua con Mostra altre righe.' : '')
         + (!cursor && shown<data.count ? '. Lettura incompleta. Riapri la pratica per aggiornare i dati.' : '');
-    } catch { retry(); }
-    finally { loading=false; more.disabled = more.hidden; }
+    } catch { if (view===revision) retry(skipped); }
+    finally { if (view===revision) { more.disabled=more.hidden; release(advance); } }
     if (advance) return load(skipped+1);
   }
   more.onclick = ()=>load();
@@ -631,7 +676,7 @@
   async function send(path,extra) {
     if (submitting) return;
     clearTimeout(timer);
-    clearTimeout(deliveryTimer);
+    deliveryTimer?.cancel();
     ++generation;
     submitting=true;
     ThsSession.publication('visibility','saving');
@@ -651,7 +696,7 @@
           message('Verifico lo stato alle '+when(job.due)+'. Nessun invio automatico.');
           submitting=false;
           // Re-read under the current identity before reconciling the exact saved command.
-          deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
+          reconcileAt(job.due);
           return;
         }
         job.attempts++;
@@ -706,7 +751,7 @@
               'Non ho potuto salvare la modifica. Verifica i tuoi permessi e le colonne scelte.');
           }
         } catch (error) {
-          if (!['TypeError','TimeoutError'].includes(error.name)) job.halted=true;
+          if (!['TypeError','TimeoutError','ViewChangedError'].includes(error.name)) job.halted=true;
           job.uncertain=true;
         }
         job.alertOpen=job.attempts>=128 || Date.now()>=job.started+86400000;
@@ -715,7 +760,7 @@
         if (job.uncertain) return refresh('Verifico la modifica senza ripetere la decisione.');
         submitting=false;
         message('Verifico lo stato alle '+when(job.due)+'. Nessun invio automatico.');
-        deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
+        reconcileAt(job.due);
       };
       await attempt();
     } catch {
@@ -724,8 +769,13 @@
       message('Non salvata. Questo browser non riesce a conservare la richiesta. Controlla lo stato prima di riprovare.');
     }
   }
+  function reconcileAt(due) {
+    deliveryTimer?.cancel();
+    deliveryTimer=ThsSession.resumption(()=>refresh());
+    deliveryTimer.schedule(due,due);
+  }
   async function refresh(feedback,again,opening=false) {
-    clearTimeout(deliveryTimer);
+    deliveryTimer?.cancel();
     const turn=++generation;
     function wait(transient=false,after=0) {
       if (transient) {
@@ -837,7 +887,7 @@
         }
         if(job.due>Date.now()) {
           ThsSession.publication('visibility','retry','Attendo di verificare la modifica.');
-          deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
+          reconcileAt(job.due);
           return;
         }
         message('La modifica non risulta registrata. Ricontrolla le scelte e conferma di nuovo per inviare la stessa richiesta.');
@@ -852,11 +902,18 @@
     }
   }
   ThsSession.monitor(()=>{
-    if (submitting) return;
+    if (!submitting) return refresh(null,true);
+  },{independent:true,suspend(){
+    ++generation;
     clearTimeout(timer);
+    deliveryTimer?.cancel();
     timer=null;
-    return refresh(null,true);
-  });
+    shown=leavingShown=read=null;
+    visibility.hidden=leaving.hidden=true;
+    panel.replaceChildren();
+    leavingBody.replaceChildren();
+    note.textContent=leavingNote.textContent='';
+  }});
   if (practice) load();
   refresh();
 })();

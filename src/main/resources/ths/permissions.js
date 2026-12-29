@@ -414,7 +414,7 @@
    state.deadline=deadline;
    const delay=Math.max(0,state.next-Date.now());
    if(!(Date.now()+delay<state.deadline))throw new Error('Verifica lo stato della proposta. Il tempo per riprovare è terminato.');
-   if(delay){ThsSession.turn('retry');message(waiting);await new Promise(resolve=>setTimeout(resolve,delay));}
+   if(delay){ThsSession.turn('retry');message(waiting);await (ThsSession.waitUntil ? ThsSession.waitUntil(state.next) : new Promise(resolve=>setTimeout(resolve,delay)));}
    if(Date.now()>=state.deadline)continue;
    state.attempt++;
    save();
@@ -467,6 +467,7 @@
   if(batch()&&action==='confirm')body.shownEntries=displayed.length;
   if(feedback)body.feedback=feedback;
   if(busy||card?.state!=='PENDING'||(action==='confirm'&&(!$('checked').checked||card.constraintViolations?.length)))return;
+  const view=ThsSession.epoch;
   ThsSession.turn('saving');busy=true;$('logout').disabled=true;controls(false);$('decision').setAttribute('aria-busy','true');
   message(action==='confirm'?'Pubblicazione in corso… Attendi l’esito.':feedback?'Invio della richiesta di modifiche…':'Rifiuto in corso… Attendi l’esito.');
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
@@ -482,19 +483,20 @@
    clearTimeout(slow);
    ThsSession.turn('unknown');
    message('Esito da verificare. Nessuna nuova conferma inviata.');
-   if(!ThsSession.denied) {
+   $('checked').checked=false;
+   if(!ThsSession.denied && view===ThsSession.epoch) {
     busy=false;
     await refresh();
-    $('checked').checked=false;
     if(!card || $('review').hidden)return;
     controls(card.state==='PENDING');
     if(card.state==='PENDING')message('Proposta ancora in attesa. Verifica le scelte prima di confermare di nuovo.');
    }
   }
-  finally{busy=false;$('logout').disabled=false;clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
+  finally{busy=false;ThsSession.idle?.();$('logout').disabled=false;clearTimeout(slow);$('decision').setAttribute('aria-busy','false');$('decision-status').focus();}
  }
  $('logout').onclick=async()=>{
   if(busy)return;
+  const view=ThsSession.epoch;
   busy=true;ThsSession.turn('saving','Chiudo la sessione.');
   $('logout').disabled=true;
   try{
@@ -505,7 +507,8 @@
   }catch{
    busy=false;ThsSession.turn('unknown');
    $('logout').disabled=false;
-   if(!ThsSession.denied)await refresh();
+   ThsSession.idle?.();
+   if(!ThsSession.denied && view===ThsSession.epoch)await refresh();
    $('status').textContent='Uscita non verificata. Controlla lo stato prima di riprovare.';
   }
  };
@@ -528,9 +531,9 @@
    }else await load();
   }
   catch(e){ThsSession.turn('unknown');message(e.message);$('review').hidden=true;}
-  finally{busy=false;}
+  finally{busy=false;ThsSession.idle?.();}
  }
- ThsSession.monitor?.(refresh);
+ ThsSession.monitor?.(refresh,{busy:()=>busy});
  refresh();
 })();
 

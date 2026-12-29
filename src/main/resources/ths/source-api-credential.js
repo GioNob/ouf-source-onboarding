@@ -5,6 +5,12 @@ const secret = document.getElementById('credential');
 const feedback = document.getElementById('source-credential-feedback');
 
 ThsSession.turn('choices','Compila il modulo e conferma il deposito.',secret);
+// The form and its authority are rendered by the owner on the HTML GET.
+ThsSession.monitor(ThsSession.reconcilePage,{suspend(){
+  secret.value='';
+  feedback.textContent='';
+  form.hidden=form.inert=true;
+}});
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const button = form.querySelector('button');
@@ -24,7 +30,8 @@ form.addEventListener('submit', async event => {
       body
     });
     if (response.ok || response.status === 409 || ThsTransport.temporary(response.status)) {
-      location.reload();
+      body.fill(0);
+      return await ThsSession.reconcilePage();
     } else {
       feedback.textContent = 'La credenziale non è stata salvata. Riapri il modulo per verificare lo stato.';
     }
