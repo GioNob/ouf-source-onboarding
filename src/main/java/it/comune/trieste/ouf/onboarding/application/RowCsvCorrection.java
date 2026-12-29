@@ -30,7 +30,8 @@ enum RowCsvCorrection {
 
   static String instruction(String code,String text,String fallback) {
     if (REQUIRED.equals(code)) return fromStored(text).message;
-    if (RowRefusal.correctable(code) || RowRefusal.PROOF_STALE.equals(code)) return RowRefusal.instruction(code);
+    if (RowCsvPractice.readerError(code) || RowRefusal.correctable(code) || RowRefusal.PROOF_STALE.equals(code))
+      return RowRefusal.instruction(code);
     return fallback;
   }
 }

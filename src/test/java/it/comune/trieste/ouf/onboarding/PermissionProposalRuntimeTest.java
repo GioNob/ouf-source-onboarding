@@ -482,7 +482,8 @@ class PermissionProposalRuntimeTest {
    try(var input=new org.springframework.core.io.ClassPathResource("catalogue/"+manifest).getInputStream()){
     for(var entry:json.readTree(input)){
      var descriptor=json.treeToValue(entry.get("descriptor"),CapabilityDescriptor.class);
-     if(!DISCOVERY_DESCRIPTORS.contains(descriptor)&&!BATCH_SEARCH.capabilityId().equals(descriptor.capabilityId()))
+      if(!DISCOVERY_DESCRIPTORS.contains(descriptor)&&!BATCH_SEARCH.capabilityId().equals(descriptor.capabilityId())
+          &&!"ouf.semantic.reject".equals(descriptor.capabilityId()))
       admin.register(entry.get("ownerRef").asText(),descriptor,actor(root));
     }
    }
@@ -493,7 +494,8 @@ class PermissionProposalRuntimeTest {
       select capability_id from ouf_authorization.capability_registration
       where registered_by='release:catalogue/r4a-semantic-human-capabilities.json'
         and owner_ref='semantic' and registered_at is not null order by capability_id
-      """).query(String.class).list()).containsExactly(DISCOVERY,DISCOVERY+".adopt",DISCOVERY+".candidates",DISCOVERY+".status",BATCH_SEARCH.capabilityId());
+      """).query(String.class).list()).containsExactly(DISCOVERY,DISCOVERY+".adopt",DISCOVERY+".candidates",DISCOVERY+".status",
+          "ouf.semantic.reject",BATCH_SEARCH.capabilityId());
   var readOnly=new TransactionTemplate(transactions);
   readOnly.setReadOnly(true);
   readOnly.executeWithoutResult(tx->release.run(null));

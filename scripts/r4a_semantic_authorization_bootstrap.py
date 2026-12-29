@@ -126,8 +126,8 @@ def main():
     entries = json.loads(CAPABILITIES.read_text())
     grants = json.loads(GRANTS.read_text())
     capability_ids = {x['descriptor']['capabilityId'] for x in entries}
-    if (len(entries) != 12 or len(grants) != 12 or len(capability_ids) != 12
-            or len({x['grantId'] for x in grants}) != 12
+    if (len(entries) != 13 or len(grants) != 13 or len(capability_ids) != 13
+            or len({x['grantId'] for x in grants}) != 13
             or capability_ids != {x['capabilityId'] for x in grants}
             or any(x.get('ownerRef') != 'semantic' or x['descriptor']['allowedActors'] != ['HUMAN']
                    for x in entries)):

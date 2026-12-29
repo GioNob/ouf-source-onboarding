@@ -441,7 +441,7 @@ public class RowModelApi {
     if (RowCsvPractice.readerError(code))
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),
-              "Verifica la versione delle prove, la copertura e la lettura scelta prima di ripresentare il piano.")));
+              RowCsvPractice.readerInstruction(code))));
     if (e instanceof RowCsvPractice.InvalidPlan plan) {
       String message=plan.instruction().orElseGet(()->switch(code) {
         case "CSV_RECORD_PROPERTY_REQUIRED" -> "Occorre ancora verificare che cosa rappresentano le righe e quali informazioni possono essere pubblicate.";

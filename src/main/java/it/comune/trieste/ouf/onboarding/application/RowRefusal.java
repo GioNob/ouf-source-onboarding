@@ -55,6 +55,7 @@ final class RowRefusal {
 
   /** What the person reads. */
   static String message(String code) {
+    if (RowCsvPractice.readerError(code)) return RowCsvPractice.readerInstruction(code);
     if (PROOF_STALE.equals(code)) return "Dopo il controllo delle colonne sono cambiati i permessi, il catalogo o le regole "
         +"di verifica. La proposta non è sbagliata. Il file e le tue scelte sono conservati. L’agente ripete il controllo "
         +"delle colonne e presenta di nuovo la stessa proposta. Nella nuova scheda potresti dover confermare di nuovo le scelte.";

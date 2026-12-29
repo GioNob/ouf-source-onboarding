@@ -15,9 +15,18 @@ CATALOGUE_HASH_52D = 'e6aa14b72a22b18966cb57af4f6da75279feb8069e1efbccba1cf48af2
 
 
 class SemanticBootstrapTest(unittest.TestCase):
-    def test_plan_accepts_twelve_matching_descriptors_and_grants(self):
-        self.assertEqual(len(verifier.EXPECTED_CAPS), 12)
-        self.assertEqual(len(verifier.EXPECTED_GRANTS), 12)
+    def test_reject_is_a_distinct_human_command(self):
+        reject = 'ouf.semantic.reject'
+        self.assertEqual([row for row in verifier.EXPECTED_CAPS if row['descriptor']['capabilityId'] == reject],
+                         [{'ownerRef': 'semantic', 'descriptor': {'capabilityId': reject, 'operation': 'COMMAND',
+                           'requiredScope': reject, 'allowedActors': ['HUMAN']}}])
+        self.assertEqual([row for row in verifier.EXPECTED_GRANTS if row['capabilityId'] == reject],
+                         [{'grantId': 'grant-semantic-reject-human-admin', 'capabilityId': reject}])
+        self.assertIn(reject, human_scopes.SCOPES)
+
+    def test_plan_accepts_thirteen_matching_descriptors_and_grants(self):
+        self.assertEqual(len(verifier.EXPECTED_CAPS), 13)
+        self.assertEqual(len(verifier.EXPECTED_GRANTS), 13)
         with patch.object(sys, 'argv', ['bootstrap', 'plan']), \
                 patch.object(bootstrap, 'actor_token', return_value='fixture'), \
                 patch.object(bootstrap.policy, 'active', return_value={'policyRef': 'fixture:1', 'policy': {}}), \
@@ -32,9 +41,9 @@ class SemanticBootstrapTest(unittest.TestCase):
         batch = 'ouf.semantic.search.batch'
         search, = (row for row in verifier.EXPECTED_CAPS
                    if row['descriptor']['capabilityId'] == 'ouf.semantic.search')
-        self.assertEqual(verifier.EXPECTED_CAPS[-1],
+        self.assertEqual(verifier.EXPECTED_CAPS[-2],
                          {**search, 'descriptor': {**search['descriptor'], 'capabilityId': batch}})
-        self.assertEqual(verifier.EXPECTED_GRANTS[-1],
+        self.assertEqual(verifier.EXPECTED_GRANTS[-2],
                          {'grantId': 'grant-semantic-search-batch-human-admin', 'capabilityId': batch})
 
     def test_discovery_descriptors_and_grants_match_the_mcp_contract(self):
@@ -78,22 +87,31 @@ class SemanticBootstrapTest(unittest.TestCase):
                  'addedGrantIds': [x['grantId'] for x in verifier.EXPECTED_GRANTS]}
         return old, active, state
 
-    def test_structural_verifier_rejects_eleven_entry_hash_for_twelve_entry_state(self):
+    def test_structural_verifier_rejects_eleven_entry_hash_for_current_state(self):
         old, active, state = self.current_bootstrap_fixture()
         with self.assertRaisesRegex(ValueError, '^STATE_MANIFEST_MISMATCH$'):
             verifier.verify(old, active, {**state, 'catalogueHash': CATALOGUE_HASH_52D})
 
     def test_structural_verifier_accepts_owner_null_normalization(self):
         old, active, state = self.current_bootstrap_fixture()
-        self.assertEqual(verifier.verify(old, active, state), (1, 13, 1, 13))
+        self.assertEqual(verifier.verify(old, active, state), (1, 14, 1, 14))
 
-        eleven = {**active, 'capabilities': active['capabilities'][:-1], 'grants': active['grants'][:-1]}
-        batch_delta = {**state, 'basePolicyRef': state['targetPolicyRef'], 'targetPolicyRef': 'ouf-lab-authorization:29',
+        twelve = {**active, 'capabilities': active['capabilities'][:-1], 'grants': active['grants'][:-1]}
+        reject_delta = {**state, 'basePolicyRef': state['targetPolicyRef'], 'targetPolicyRef': 'ouf-lab-authorization:29',
+                        'baselineCapabilitiesHash': bootstrap.policy.digest(twelve['capabilities']),
+                        'baselineGrantsHash': bootstrap.policy.digest(twelve['grants']),
+                        'addedCapabilityIds': ['ouf.semantic.reject'],
+                        'addedGrantIds': ['grant-semantic-reject-human-admin']}
+        self.assertEqual(verifier.verify(twelve, {**active, 'version': 29}, reject_delta), (13, 14, 13, 14))
+
+        eleven = {**twelve, 'capabilities': twelve['capabilities'][:-1], 'grants': twelve['grants'][:-1]}
+        batch_delta = {**state, 'catalogueHash': bootstrap.policy.digest([verifier.EXPECTED_CAPS[:-1], verifier.EXPECTED_GRANTS[:-1]]),
+                       'basePolicyRef': state['targetPolicyRef'], 'targetPolicyRef': 'ouf-lab-authorization:29',
                        'baselineCapabilitiesHash': bootstrap.policy.digest(eleven['capabilities']),
                        'baselineGrantsHash': bootstrap.policy.digest(eleven['grants']),
                        'addedCapabilityIds': ['ouf.semantic.search.batch'],
                        'addedGrantIds': ['grant-semantic-search-batch-human-admin']}
-        self.assertEqual(verifier.verify(eleven, {**active, 'version': 29}, batch_delta), (12, 13, 12, 13))
+        self.assertEqual(verifier.verify(eleven, {**twelve, 'version': 29}, batch_delta), (12, 13, 12, 13))
 
         legacy = {**eleven,
                   'capabilities': [row for row in eleven['capabilities']

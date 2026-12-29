@@ -44,15 +44,16 @@ def verify(old, active, state):
     after_grants = indexed(active['grants'], 'grantId')
     caps, grants = EXPECTED_CAPS, EXPECTED_GRANTS
     batch = 'ouf.semantic.search.batch'
+    reject = 'ouf.semantic.reject'
     if 'catalogueHash' not in state:
         # The original seven-capability bootstrap predates discovery and batch search.
         caps = [row for row in caps if row['descriptor']['requiredScope'] != 'ouf.semantic.discovery'
-                and row['descriptor']['capabilityId'] != batch]
+                and row['descriptor']['capabilityId'] not in (batch, reject)]
         legacy_ids = {row['descriptor']['capabilityId'] for row in caps}
         grants = [row for row in grants if row['capabilityId'] in legacy_ids]
     elif state['catalogueHash'] != lifecycle.digest([caps, grants]):
-        # Try the eleven-entry manifest first, then the ten-entry manifest from before adoption.
-        for excluded in ({batch}, {batch, 'ouf.semantic.discovery.adopt'}):
+        # Exact manifests before rejection, batch search and discovery adoption, respectively.
+        for excluded in ({reject}, {reject, batch}, {reject, batch, 'ouf.semantic.discovery.adopt'}):
             caps = [row for row in EXPECTED_CAPS if row['descriptor']['capabilityId'] not in excluded]
             grants = [row for row in EXPECTED_GRANTS if row['capabilityId'] not in excluded]
             if state['catalogueHash'] == lifecycle.digest([caps, grants]):

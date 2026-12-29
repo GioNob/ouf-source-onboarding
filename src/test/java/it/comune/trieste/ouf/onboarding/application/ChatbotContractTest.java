@@ -120,7 +120,7 @@ class ChatbotContractTest {
     assertEquals(observations(CSV),observations(CSV.replace("001,42,03/04/2026","007,89,04/05/2025")));
   }
 
-  private static ObjectNode typedBasis(RowCsvReaderProofs proofs) throws Exception {
+  static ObjectNode typedBasis(RowCsvReaderProofs proofs) throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var pin=pin(proofs.source(),proofs);
     basis.set("source",CodelistChatProjection.source(proofs.source()));
@@ -147,7 +147,7 @@ class ChatbotContractTest {
     return basis;
   }
 
-  private static ObjectNode typedOffers(ObjectNode basis) {
+  static ObjectNode typedOffers(ObjectNode basis) {
     var offers=RowCsvMeaningsTest.offers(basis);
     int i=offers.get("columns").size()-1;
     var option=offers.withObject("/columns/"+i+"/options/0");

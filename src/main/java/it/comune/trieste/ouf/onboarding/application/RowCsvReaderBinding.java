@@ -39,7 +39,16 @@ final class RowCsvReaderBinding {
     return "";
   }
 
+  // A missing private pin must never turn a declared reader proof into an untyped compilation.
+  static void requireUntyped(JsonNode model) {
+    for (var entry:model.path("evidence")) {
+      var id=entry.path("id").asText();
+      require(!MARKER.equals(id) && !id.startsWith("reader-"),MISMATCH);
+    }
+  }
+
   static void restore(ObjectNode basis,JsonNode source,RowCsvReaderProofs proofs) {
+    if (proofs==null) requireUntyped(basis);
     require(CodelistChatProjection.source(source).equals(basis.get("source")),MISMATCH);
     for (var item:basis.path("evidence")) {
       String id=item.path("id").asText();

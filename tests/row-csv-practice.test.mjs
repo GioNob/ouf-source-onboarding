@@ -113,6 +113,26 @@ test('V16 · la THS mostra coperture e ambiguità senza esempi di codici',()=>{
   for(const item of v.evidence.observations) if(item.original) assert(!text.includes(item.original));
 });
 
+test('THS spiega la lettura e il confronto anche senza conteggi',()=>{
+  const code=readFileSync(new URL('../src/main/resources/ths/workflow-review.js',import.meta.url),'utf8');
+  const block=code.slice(code.indexOf('  function comparisonLines('),code.indexOf('  function meaningProblem('))+
+    code.slice(code.indexOf('  const dateForms='),code.indexOf('  function accessColumns('));
+  const output=[], context={element(tag,label){output.push(label);return {};},
+    card:{rowModel:{source:{projection:{header:['Data']}}},readerProofs:{columns:[
+      {ordinal:0,reader:'DATE_DMY_V1',requiresConfirmation:true}]}}};
+  vm.runInNewContext(block+
+    `explainOption({reader:'VALUE_MAP_V2',counts:{}},{});
+     explainOption({reader:'VALUE_MAP_V2'},{});
+     explainOption({reader:'VALUE_MAP_V2',counts:{rows:{},distinct:{}}},{});
+     explainOption({reader:'INTEGER_V1'},{},null,{reader:'INTEGER_V1',partial:true});
+     readerCoverage(card,{field:'Data',reader:'DATE_DMY_V1'},{});`,context);
+  assert.equal(output.filter(line=>line.includes('Se scegli questa proposta')).length,3);
+  assert.match(output.join(' '),/illeggibili/);
+  assert.match(output.join(' '),/giorno\/mese\/anno/);
+  assert.match(output.join(' '),/due modi/);
+  assert.doesNotMatch(output.join(' '),/undefined|NaN|null|Nessun valore|0 su/);
+});
+
 test('pin is a distinct private SERVICE read',()=>{
   const item=read('catalogue/row-model-v2-capabilities.json').find(x=>x.descriptor.requiredScope==='ouf.onboarding.row-model.pin.read');
   assert.deepEqual(item?.descriptor.allowedActors,['SERVICE']);

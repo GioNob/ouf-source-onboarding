@@ -205,7 +205,8 @@ final class RowCsv {
         var header=parser.getHeaderNames();
         var unreadable=new ArrayList<RowCsvRows.Code>();
         int rows=0;
-        long expectedRows=observed.required("rowCount").asLong();
+        require(observed.path("rowCount").isInt() && observed.get("rowCount").intValue()>0,"CSV_COUNTS");
+        int expectedRows=observed.get("rowCount").intValue();
         for (var row:parser) {
           rows=parser.count();
           require(rows<=expectedRows && CsvLimits.readable(rows,cells.size()),"CSV_COUNTS");
@@ -236,7 +237,8 @@ final class RowCsv {
           var expected=stats.required(field);
           long missing=rows;
           for (var n:freq) missing-=n.asLong();
-          require(expected.required("nullCount").asLong()==missing && expected.required("distinctCount").asLong()==freq.size()
+          require(expected.path("nullCount").isInt() && expected.get("nullCount").intValue()==missing
+              && expected.path("distinctCount").isInt() && expected.get("distinctCount").intValue()==freq.size()
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
         // Keep the source frequencies and row hashes above intact. Only the projected cells are bounded.

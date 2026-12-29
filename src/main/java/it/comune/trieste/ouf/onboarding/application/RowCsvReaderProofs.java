@@ -275,13 +275,14 @@ record RowCsvReaderProofs(ObjectNode source,ObjectNode full,ObjectNode transport
         && source.path("unitProfileRef").equals(p.get("unitProfileRef")),MISMATCH);
     require("table:0".equals(SourceUnitProfiles.Reference.parse(p.path("unitProfileRef")).unitRef()),INVALID);
     int rows=count(p,"rowCount",CsvLimits.ROWS);
-    require(rows>0 && rows==source.at("/observed/rowCount").intValue(),MISMATCH);
+    require(rows>0 && p.get("rowCount").equals(source.at("/observed/rowCount")),MISMATCH);
     var s=p.deepCopy();
     int i=0;
     for (var c:s.path("columns")) {
       require(c.isObject() && c.size()==(rule==null?4:5)+contract.readers().size() && count(c,"ordinal",511)==i,INVALID);
       int missing=count(c,"nullCount",rows), n=count(c,"nonNullCount",rows);
-      require(missing==source.at("/observed/columns").path(header.get(i++).textValue()).path("nullCount").asInt(-1),MISMATCH);
+      var stats=source.at("/observed/columns").path(header.get(i++).textValue());
+      require(c.get("nullCount").equals(stats.get("nullCount")),MISMATCH);
       int valid=0;
       for (var reader:contract.readers()) valid+=check(c.path(reader.name()),n,reader);
       require(missing+count(c,"blankCount",rows)+n==rows && valid<=n,INVALID);

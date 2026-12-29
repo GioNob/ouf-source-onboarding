@@ -185,20 +185,34 @@ final class RowModel {
     }
   }
 
+  // Only for the owner's complete source. A missing measurement is never a measured zero.
+  static Set<String> csvCounts(JsonNode src) {
+    var p = src.path("projection");
+    var obs = src.path("observed");
+    var header = strings(p.path("header"));
+    require(!header.isEmpty() && header.size() == p.path("columns").size()
+        && header.size() == obs.path("columns").size(),"CSV_HEADER");
+    var rows = obs.path("rowCount");
+    require(rows.isInt() && rows.intValue()>0,"CSV_COUNTS");
+    for (var f : header) {
+      var stats = obs.path("columns").path(f);
+      require(stats.isObject() && p.path("columns").has(f),"CSV_HEADER");
+      var missing = stats.path("nullCount");
+      var distinct = stats.path("distinctCount");
+      require(missing.isInt() && missing.intValue()>=0 && missing.intValue()<=rows.intValue()
+          && distinct.isInt() && distinct.intValue()>=0,"CSV_COUNTS");
+      int remaining = rows.intValue() - missing.intValue();
+      require(distinct.intValue()<=remaining && (remaining==0)==(distinct.intValue()==0),"CSV_COUNTS");
+    }
+    return header;
+  }
+
   static SourceApiSchemaV2.Layout csv(JsonNode src) {
     var p = src.get("projection");
-    var obs = src.get("observed");
     var layout = new SourceApiSchemaV2.Layout();
     layout.contexts.put("",Set.of());
     require(!p.get("delimiter").equals(p.get("quote")),"CSV_DIALECT");
-    var header = strings(p.get("header"));
-    require(header.size() == p.get("columns").size() && header.size() == obs.get("columns").size(),"CSV_HEADER");
-    for (var f : header) {
-      var stats = obs.get("columns").get(f);
-      require(stats != null && p.get("columns").has(f),"CSV_HEADER");
-      long remaining = obs.get("rowCount").longValue() - stats.get("nullCount").longValue();
-      long distinct = stats.get("distinctCount").longValue();
-      require(distinct <= remaining && (remaining == 0) == (distinct == 0),"CSV_COUNTS");
+    for (var f : csvCounts(src)) {
       layout.mandatory.add(f);
       layout.columns.put(f,(ObjectNode)p.get("columns").get(f));
       layout.contexts.put(f,Set.of());

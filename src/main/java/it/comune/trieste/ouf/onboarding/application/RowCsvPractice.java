@@ -157,6 +157,18 @@ public class RowCsvPractice {
 
   @jakarta.annotation.PostConstruct void checkLotLimits() { lotLimits(); }
 
+  public static String readerInstruction(String code) {
+    return switch (code) {
+      case RowCsvReaderProofs.INVALID -> "Le prove di lettura non hanno il formato o i conteggi previsti. Verifica la versione del contratto.";
+      case RowCsvReaderProofs.MISMATCH -> "Il profilo della tabella o le prove di lettura non corrispondono alla pratica. Rileggi la pratica e verifica le colonne.";
+      case RowCsvReaderProofs.BINDING -> "La lettura proposta non corrisponde alla colonna, al tipo o alla copertura verificata. Ricontrolla la proposta.";
+      case RowCsvReaderProofs.IDENTITY -> "La colonna che identifica le righe deve conservare il testo originale.";
+      case RowCsvReaderProofs.ZERO -> "La lettura come numero eliminerebbe gli zeri iniziali. Conserva il testo.";
+      case RowCsvReaderProofs.LIMIT -> "La tabella o i numeri superano i limiti della lettura proposta.";
+      default -> "La lettura richiesta non è abilitata per questa pratica. Verifica la versione del contratto.";
+    };
+  }
+
   public static boolean readerError(String code) {
     return code!=null && RowCsvReaderProofs.ERRORS.contains(code);
   }
@@ -1650,7 +1662,8 @@ public class RowCsvPractice {
     RowCsv.Frozen frozen;
     try {
       require(cmd.choices().of(next).equals(cmd.choices()),RowCsvChoices.INVALID);
-      frozen=RowCsv.freeze(next,storage.getObject().get(before.staging()),cmd.choices(),warnings);
+      frozen=RowCsv.freeze(next,storage.getObject().get(before.staging()),cmd.choices(),warnings,
+          before.proofs()!=null,before.proofs()==null?null:before.proofs().rule());
     } catch (IllegalArgumentException invalid) {
       if (!RowCsvChoices.INVALID.equals(invalid.getMessage())) throw invalid;
       throw new DomainFailure(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,RowCsvChoices.INVALID,RowCsvChoices.INVALID);
@@ -2609,7 +2622,11 @@ public class RowCsvPractice {
   private String configuration(Head h) { return configuration(h,h.terms()); }
 
   private String configuration(Head h,ObjectNode terms) {
+    // The pinned owner profile covers confirmations that do not need another storage read.
+    require(h.source().equals(h.model().get("source")),RowCsvReaderProofs.MISMATCH);
+    RowModel.csvCounts(h.source());
     if (h.proofs()!=null) RowDraft.readers(h.model(),h.proofs());
+    else RowCsvReaderBinding.requireUntyped(h.model());
     var config=JSON.createObjectNode().put("batchId",h.batch()).put("receiptRef",h.receipt().toString());
     config.set("pin",h.pin());
     config.set("model",h.model());
@@ -3377,7 +3394,8 @@ public class RowCsvPractice {
         } catch (IllegalArgumentException invalid) {
           throw RowCsvMeanings.rejected(plan.basis(),composed,invalid.getMessage());
         }
-        evidence=hash(RowCsv.freeze(next,storage.getObject().get(before.staging()),before.choices(),warnings).columns());
+        evidence=hash(RowCsv.freeze(next,storage.getObject().get(before.staging()),before.choices(),warnings,
+            before.proofs()!=null,before.proofs()==null?null:before.proofs().rule()).columns());
       }
     }
     var revision=next;

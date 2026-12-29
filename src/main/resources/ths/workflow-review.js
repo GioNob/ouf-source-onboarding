@@ -941,10 +941,12 @@
   function meaningText(value) {
     return typeof value==='string' && !/(?:\b[A-Za-z][\w+.-]*:\S|[A-Z]{2,}_[A-Z_0-9]+|\b[a-f0-9]{32,}\b)/u.test(value) ? value : '';
   }
-  // Only counts reach this page, never cell values. An absent field means that no comparison is foreseen.
-  function comparisonLines({counts}) {
-    if (counts===undefined) return [];
-    if (!counts) return ['Se scegli questa proposta, ouf confronta i valori della colonna con l’elenco prima di proseguire.'];
+  // A proposal can name a vocabulary before the owner has compared the column.
+  function comparisonLines({counts,vocabulary,reader}) {
+    if (counts===undefined && !vocabulary && (reader?.id || reader)!=='VALUE_MAP_V2') return [];
+    const measured=part=>Number.isSafeInteger(part?.total) && Number.isSafeInteger(part.positive ?? part.matched);
+    if (!measured(counts?.rows) || !measured(counts.distinct))
+      return ['Se scegli questa proposta, ouf confronta i valori della colonna con l’elenco prima di proseguire.'];
     const {rows,distinct}=counts, classes=Object.hasOwn(rows,'positive');
     const known=c=>classes?c.positive:c.matched;
     const doubt=classes?rows.doubt:0, other=classes?rows.negative:rows.unmatched, different=known(distinct);
@@ -1475,6 +1477,7 @@
         const summary=card.codelists?.find(item=>item.field===leaf.field);
         if (!summary) return 'Ricevuta mancante. Richiedi una nuova verifica.';
         const {distinct,rows}=summary;
+        if (!distinct || !rows) return 'Confronto con il vocabolario. I conteggi non sono disponibili. Richiedi una nuova verifica.';
         if (['ouf.codelist.rule.v2','ouf.codelist.rule.v3'].includes(leaf.codelist.contract)) return jointReading(rule,rows,distinct);
         const match=rule.match;
         const criterion=({NOTATION:'notazione',NOTATION_LEVEL:'notazione al livello '+match.level,
@@ -1629,9 +1632,10 @@
   const countedDates=proof=>proof ? Object.keys(dateForms).filter(reader=>Object.hasOwn(proof,reader)) : [];
   // The owner decides whether a few unreadable cells leave the reader in place: the page only reads its answer.
   const applies=(proof,reader)=>proof?.nonNullCount>0 && Object.hasOwn(proof,reader) &&
-    (!proof[reader].invalidCount || proof.partial===true && proof[reader].validCount>0);
+    (proof[reader].invalidCount===0 || proof.partial===true && proof[reader].validCount>0);
   const completeDate=proof=>countedDates(proof).find(reader=>applies(proof,reader));
-  const doubtfulDates=(proof,reader)=>completeDate(proof)===reader && proof?.[reader]?.ambiguousCount>0;
+  const doubtfulDates=(proof,reader)=>Object.hasOwn(dateForms,reader) &&
+    (proof?.reader===reader && proof.requiresConfirmation===true || completeDate(proof)===reader && proof?.[reader]?.ambiguousCount>0);
   function partialDates(proof) {
     if (completeDate(proof)) return [];
     return countedDates(proof).filter(reader=>proof[reader].validCount).map(reader=>{
@@ -1644,7 +1648,7 @@
   // Mostly numbers. Leading zeros and oversized numbers make a code, not a number with mistakes.
   function partialIntegers(rule,proof) {
     const counts=proof?.INTEGER_V1;
-    if (!counts || applies(proof,'INTEGER_V1') || counts.validCount*2<=proof.nonNullCount || counts.leadingZeroCount || counts.overLimitCount) return '';
+    if (!Number.isSafeInteger(counts?.validCount) || !Number.isSafeInteger(counts.invalidCount) || applies(proof,'INTEGER_V1') || counts.validCount*2<=proof.nonNullCount || counts.leadingZeroCount || counts.overLimitCount) return '';
     const {validCount,invalidCount}=counts;
     return validCount+' valori su '+proof.nonNullCount+' sono numeri interi, '+invalidCount+' no. '+
       'Per leggere la colonna come numero intero, '+(!rule || rule.minReadablePerMille===1000 ? 'ogni valore deve essere un numero intero.' :
@@ -1653,7 +1657,10 @@
 
   // Unreadable cells and cells already empty in the file are two different numbers.
   function unreadableCells(proof,reader) {
-    if (proof?.partial!==true || !applies(proof,reader)) return '';
+    if (proof?.partial!==true) return '';
+    if (proof.reader===reader && !Number.isSafeInteger(proof.nonNullCount))
+      return ' Le celle illeggibili resteranno vuote nel dato. Il file originale resta conservato.';
+    if (!applies(proof,reader)) return '';
     const {validCount,invalidCount}=proof[reader], empty=proof.nullCount+proof.blankCount;
     return ' '+validCount+' valori su '+proof.nonNullCount+' sono leggibili. '+
       (invalidCount===1?'1 non lo è: resterà vuoto':invalidCount+' non lo sono: resteranno vuoti')+
@@ -1675,6 +1682,14 @@
     const index=model.source.projection.header.indexOf(leaf.field);
     const column=readerProof(card,index);
     if (!column) return;
+    if (!Number.isSafeInteger(column.nonNullCount)) {
+      const reading=leaf.reader==='INTEGER_V1'?'numero intero':
+        Object.hasOwn(dateForms,leaf.reader)?'data '+dateForms[leaf.reader]:'testo';
+      element('p','Lettura proposta come '+reading+'. I conteggi di verifica non sono disponibili.',parent);
+      if (doubtfulDates(column,leaf.reader))
+        element('p',dateQuestion,parent).className='warnings';
+      return;
+    }
     const n=column.nonNullCount, integer=column.INTEGER_V1, date=completeDate(column), partial=partialDates(column);
     const messages=['CSV testuale', 'Valori significativi '+n, 'Celle vuote '+column.nullCount, 'Celle di soli spazi '+column.blankCount];
     const typed=leaf.reader==='INTEGER_V1' || Object.hasOwn(dateForms,leaf.reader);

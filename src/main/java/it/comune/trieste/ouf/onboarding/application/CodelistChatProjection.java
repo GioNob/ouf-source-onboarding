@@ -95,8 +95,9 @@ public final class CodelistChatProjection {
       out.put("retryable",true);
       out.put("retryAfter",seconds);
     }
-    if (body!=null && body.get("next") instanceof Map<?,?>) {
-      var next=SourceApiNext.blocked((String)out.get("code"),"AGENT",List.of(),"Controlla la richiesta in ouf.");
+    if (RowCsvPractice.readerError(code) || body!=null && body.get("next") instanceof Map<?,?>) {
+      var next=SourceApiNext.blocked((String)out.get("code"),"AGENT",List.of(),
+          RowCsvPractice.readerError(code)?RowCsvPractice.readerInstruction(code):"Controlla la richiesta in ouf.");
       if ("CSV_SERVICE_WAIT".equals(code) || "ONB_CONFIGURATION_WAIT".equals(code))
         next=SourceApiNext.step("POLL",code,"Un servizio è in attesa. La richiesta è conservata.");
       out.put("next",next);

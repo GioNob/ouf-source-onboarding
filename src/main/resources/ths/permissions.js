@@ -35,6 +35,7 @@
    'ouf.semantic.approval.request':'Chiedere l’approvazione dei significati',
    'ouf.semantic.review':'Esaminare i significati proposti',
    'ouf.semantic.approve':'Approvare i significati proposti',
+   'ouf.semantic.reject':'Rifiutare i significati proposti o chiedere modifiche',
    'ouf.semantic.publish':'Pubblicare i significati approvati',
    'ouf.onboarding.ths-links.semantic-review':'Ottenere il collegamento alla revisione dei significati',
    'urban.object.search':'Cercare oggetti nei dati',

@@ -44,7 +44,9 @@ final class RowCsvCompiler {
   }
 
   private static void marker(Approval a) {
-    if (a.proofHash()!=null) {
+    if (a.proofHash()==null) {
+      RowCsvReaderBinding.requireUntyped(a.model);
+    } else {
       var marker=RowModel.index(a.model.path("evidence"),"id").get(RowCsvReaderBinding.MARKER);
       require(marker!=null && a.proofHash().equals(marker.path("detail").textValue()),RowCsvReaderProofs.MISMATCH);
     }
