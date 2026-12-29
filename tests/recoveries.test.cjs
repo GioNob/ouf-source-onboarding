@@ -117,8 +117,10 @@ test('sessione THS completa: un 503 non blocca le azioni degli altri moduli e il
     createElement:tag=>new Element(tag),
     querySelectorAll:()=>Object.values(elements).flatMap(root=>root.all).filter(n=>n.tag==='button')
   };
-  let online=false;
+  let online=false, now=Date.now();
+  class Clock extends Date { constructor(...a){super(...(a.length?a:[now]));} static now(){return now;} }
   const context=vm.createContext({
+    Date:Clock,
     document,location:{pathname:'/recoveries/'},AbortSignal,
     setTimeout(fn,ms){timers.push({fn,ms});return fn;},clearTimeout(){},
     async fetch(url) {
@@ -136,6 +138,7 @@ test('sessione THS completa: un 503 non blocca le azioni degli altri moduli e il
   assert.equal(vm.runInContext('ThsSession.state',context),'person');
   assert.equal(elements.quarantine.all.find(n=>n.tag==='button').disabled,false);
   online=true;
+  now+=60000;
   timers[0].fn();
   for(let i=0;i<8;i++) await tick();
   assert.match(elements.discovery.text,/Nessuna scelta/);
