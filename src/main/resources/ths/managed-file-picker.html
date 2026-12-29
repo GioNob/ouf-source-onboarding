@@ -3,10 +3,10 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OUF · Importa file</title><script src="picker.js" defer></script></head>
 <body>
 <main>
-  <h1>Importa un file in OUF</h1>
-  <p>Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
+  <h1 id="title">Importa un file in OUF</h1>
+  <p id="instructions">Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
   <form id="upload">
-    <label for="file">Scegli file</label> <input id="file" type="file" accept="{{extensions}}" data-formats='{{formats}}' required>
+    <label id="fileLabel" for="file">Scegli file</label> <input id="file" type="file" accept="{{extensions}}" data-formats='{{formats}}' required>
     <fieldset id="excel" hidden>
       <legend>Quale tabella vuoi caricare?</legend>
       <label for="sheet">Foglio</label> <select id="sheet"></select>

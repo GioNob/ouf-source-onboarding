@@ -133,6 +133,7 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
       var published=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json"))).get("pin");
       when(semantic.readerCatalog(eq(tenant),anyBoolean()))
           .thenReturn(new RowSemantic.Release(published.get("catalog"),published.get("generation")));
+      ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
       var unit=ChatUnitFixture.reference(files,asset,profile,tenant,"author","table:0");
       var open=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("assetId",asset.toString())
           .put("commandKey",UUID.randomUUID().toString()).put("readerProofsContract",RowCsvReaderProofs.V3)

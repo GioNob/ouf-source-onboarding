@@ -78,13 +78,7 @@ public class ManagedFilePickerPage {
   @GetMapping("/trusted-human/managed-files/")
   public ResponseEntity<byte[]> page(HttpServletRequest request) throws IOException {
     requireSession(request);
-    return asset("managed-file-picker.html", MediaType.TEXT_HTML);
-  }
-
-  @GetMapping("/trusted-human/managed-files/picker.js")
-  public ResponseEntity<byte[]> script(HttpServletRequest request) throws IOException {
-    requireSession(request);
-    return asset("managed-file-picker.js", MediaType.valueOf("text/javascript"));
+    return asset("managed-file-picker.html", MediaType.TEXT_HTML, inspector, json);
   }
 
   @GetMapping("/trusted-human/managed-files/session")
@@ -137,9 +131,7 @@ public class ManagedFilePickerPage {
     if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
       try (var source=request.getInputStream()) {
         byte[] bytes=verifiedBody(source,request.getContentLengthLong(),format,inspector);
-        var names=inspector.csvHeader(bytes);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of(
-            "columns",names,"headerConfirmationRequired",!ManagedFileContentInspector.clearCsvHeader(names)));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("columns",inspector.csvHeader(bytes)));
       }
     }
     if (!format.excel()) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
@@ -155,7 +147,7 @@ public class ManagedFilePickerPage {
   }
 
   /** Browser session adapter; invokes the one existing Gateway upload API. */
-  @PostMapping(path="/trusted-human/managed-files/upload",params="!preview")
+  @PostMapping(path="/trusted-human/managed-files/upload",params={"!preview","!profileId"})
   public ResponseEntity<Map<String,String>> upload(HttpServletRequest request,
       @RequestHeader("X-Content-SHA256") String hash,
       @RequestParam(value="handoff",required=false) UUID handoff) throws IOException {
@@ -167,6 +159,8 @@ public class ManagedFilePickerPage {
     inspector.checkSize(format, declaredSize);
     if (declaredSize == 0 || !hash.matches("sha256:[0-9a-f]{64}"))
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "UPLOAD_METADATA_INVALID");
+    if (ManagedFileContentInspector.CSV.equals(format.mediaType()) && !hash.equals(request.getHeader("X-Confirmed-CSV")))
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
     if (handoff != null) handoffs.checkUpload(handoff, principal.tenantId(), principal.subjectId());
     var auth = SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof OAuth2AuthenticationToken session))
@@ -192,12 +186,9 @@ public class ManagedFilePickerPage {
     }
     java.util.List<String> csvHeader=null;
     if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
-      var header=inspector.csvHeader(verified);
-      var confirmation=request.getHeader("X-Confirmed-CSV");
-      if (confirmation!=null && !hash.equals(confirmation)
-          || confirmation==null && !ManagedFileContentInspector.clearCsvHeader(header))
+      if (!hash.equals(ExcelTables.digest(verified)))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
-      if (confirmation!=null) csvHeader=header;
+      csvHeader=inspector.csvHeader(verified);
     }
     String direct = request.getHeader("X-Upload-Receipt");
     if (direct != null) {
@@ -298,7 +289,7 @@ public class ManagedFilePickerPage {
     return bytes;
   }
 
-  private ResponseEntity<byte[]> asset(String name, MediaType type) throws IOException {
+  static ResponseEntity<byte[]> asset(String name, MediaType type, ManagedFileContentInspector inspector, ObjectMapper json) throws IOException {
     byte[] body = ThsAssets.read(name);
     if (type.equals(MediaType.TEXT_HTML)) {
       // Extensions and MIME values come exclusively from the closed format registry.

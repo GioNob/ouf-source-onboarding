@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.CURRENT_RIGHTS_UNAVAILABLE;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.RIGHTS_EVIDENCE_INVALID;
@@ -920,6 +922,7 @@ class AnalysisMandatePostgresTest {
           '[]', 'object://sample/fixture', '[]')
         """).param("profile", id(file.profileId())).param("asset", id(file.assetId())).param("format", format)
         .param("metadata", metadata).param("columns", columns).update();
+    if (csv) confirmCsv(files,id(file.assetId()),id(file.profileId()),file.tenant(),file.subject());
     var reference=csv
         ? it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.reference(files,id(file.assetId()),id(file.profileId()),file.tenant(),file.subject(),unit)
         : it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.sheet(files,id(file.assetId()),id(file.profileId()),unit);

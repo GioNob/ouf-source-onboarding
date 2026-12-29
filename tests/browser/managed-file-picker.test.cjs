@@ -29,7 +29,7 @@ async function submit(name, formats, size = 3, search = "", preview = {columns:[
   await onSubmit({preventDefault() {}});
   if (turn==='preview') {
     assert.equal(calls.length,2);
-    assert.deepEqual(elements.csvHeader.nodes.map(n=>n.textContent),['IP','MAC']);
+    assert.deepEqual(elements.csvHeader.nodes.map(n=>n.textContent),preview.columns);
     assert.equal(elements.send.textContent,'Conferma e carica');
     await onSubmit({preventDefault() {}});
     assert.equal(calls.at(-1).options.headers['X-Confirmed-CSV'],calls.at(-1).options.headers['X-Content-SHA256']);
@@ -50,12 +50,12 @@ for (const [name, formats, type] of [
   });
 }
 
-test('CSV con intestazione chiara si carica al primo invio senza simulare la conferma', async () => {
-  const {calls} = await submit('dati.csv', {csv}, 3, '', {columns:['id','nome'],headerConfirmationRequired:false});
-  assert.equal(calls.length, 3);
+test('anche id e nome richiedono la conferma esplicita sullo stesso file', async () => {
+  const {calls} = await submit('dati.csv', {csv}, 3, '', {columns:['id','nome']});
+  assert.equal(calls.length, 4);
   assert.match(calls[1].path, /preview/);
-  assert.equal(calls[2].path, '/trusted-human/managed-files/upload');
-  assert.equal(Object.hasOwn(calls[2].options.headers,'X-Confirmed-CSV'), false);
+  assert.equal(calls[3].path, '/trusted-human/managed-files/upload');
+  assert.match(calls[3].options.headers['X-Confirmed-CSV'], /^sha256:[0-9a-f]{64}$/);
 });
 
 // The Gateway removes X-OUF-* and Authorization from every browser request to the THS pages.

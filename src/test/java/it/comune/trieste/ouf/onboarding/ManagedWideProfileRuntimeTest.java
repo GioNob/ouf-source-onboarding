@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -25,7 +27,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-@SpringBootTest(properties={"ouf.onboarding.preview.max-response-bytes=786432","ouf.onboarding.row-model.codelist-v1-enabled=true"})
+@SpringBootTest(properties={"ouf.authorization.ths.public-origin=https://ouf.example","ouf.onboarding.preview.max-response-bytes=786432","ouf.onboarding.row-model.codelist-v1-enabled=true"})
 @AutoConfigureMockMvc(addFilters=false)
 class ManagedWideProfileRuntimeTest {
   private static final String PREVIEW="/api/internal/v1/onboarding/managed-file-mcp/preview";
@@ -49,6 +51,7 @@ class ManagedWideProfileRuntimeTest {
       UUID asset=(UUID)service.registerOwned(null,"object://staging/types.csv",hashes.ofBytes(csv),"text/csv",
           csv.length,subject,"retention://30d",tenant).get("asset_id");
       UUID profile=(UUID)service.profile(asset,csv,"profile://samples/types").get("profile_id");
+      confirmCsv(service,asset,profile,tenant,subject);
       var principal=new PrincipalContext(subject,tenant,PrincipalContext.ActorType.HUMAN,"mcp","1","issuer","aud",Set.of(PREVIEW_CAP));
       var receipts=mock(PermissionDelegationVerifier.class);
       byte[] raw=json.writeValueAsBytes(Map.of("Arguments",Map.of("assetId",asset,"profileId",profile)));
@@ -68,6 +71,68 @@ class ManagedWideProfileRuntimeTest {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource(delimiter='|',value={"id,nome|true","a,b|true","campo_0,campo_1|true","Mario,Rossi|false"})
+  void delegatedCsvWaitsForItsOwnerAndResumesOnTheSameJob(String first,boolean personConfirms) throws Exception {
+    String tenant="tenant-a",subject="human:owner",media="text/csv";
+    var bytes=(first+"\nAnna,Bianchi\n").getBytes(StandardCharsets.UTF_8);
+    var storage=mock(ManagedFileStagingStore.class);
+    when(storage.put(any(),eq((long)bytes.length),eq(media))).thenReturn("object://managed-files/"+UUID.randomUUID());
+    var principal=new PrincipalContext(subject,tenant,PrincipalContext.ActorType.HUMAN,"mcp","1","issuer","aud",
+        Set.of(PREVIEW_CAP,"ouf.managed-source.file.upload","ouf.managed-source.file.profile"));
+    var request=new org.springframework.mock.web.MockHttpServletRequest("POST",PREVIEW.replace("/preview","/upload"));
+    request.setContentType(media);
+    request.setContent(bytes);
+    when(previewReceipts.verifyManagedUpload(null,request.getRequestURI(),media)).thenReturn(
+        new PermissionDelegationVerifier.DelegatedUpload(principal,"once","file_123",hashes.ofBytes(bytes),bytes.length,media));
+    var upload=new it.comune.trieste.ouf.onboarding.api.ManagedFileDelegatedUploadApi(previewReceipts,files,storage,
+        new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    var receipt=upload.upload(request).getBody();
+    assertThat(receipt).containsOnlyKeys("assetId","status","workflowState","reasonCode","allowedActions");
+    var asset=(UUID)receipt.get("assetId");
+    String profilePath=PREVIEW.replace("/preview","/profile");
+    when(previewReceipts.verifyManagedFile(eq("fixture"),eq(profilePath),eq("ouf.managed-source.file.profile"),any()))
+        .thenReturn(new PermissionDelegationVerifier.Delegated(principal,"profile"));
+    var accepted=http.perform(post(profilePath).contentType(MediaType.APPLICATION_JSON)
+        .header("X-OUF-Managed-File-Receipt","fixture").content(json.writeValueAsBytes(Map.of("Arguments",Map.of("assetId",asset)))))
+        .andExpect(status().isAccepted()).andReturn().getResponse();
+    UUID job=UUID.fromString(json.readTree(accepted.getContentAsByteArray()).get("jobId").asText());
+    var claim=files.claimProfile("worker",java.time.Duration.ofSeconds(90),java.time.Instant.now()).orElseThrow();
+    UUID profile=(UUID)files.completeProfile(job,"worker",((Number)claim.get("generation")).longValue(),bytes,
+        "profile://samples/attachment").get("resultRef");
+    var selector=Map.of("assetId",asset,"jobId",job);
+    for (var args:List.<Map<String,?>>of(selector,Map.of("assetId",asset,"profileId",profile),
+        Map.of("assetId",asset,"profileId",profile,"view","COLUMNS"),Map.of("profileId",profile,"view","UNITS"),
+        Map.of("profileId",profile,"view","UNIT","unitRef","table:0"))) {
+      var pending=bounded(preview(tenant,subject,args));
+      assertThat(pending.findValues("name")).isEmpty();
+      assertThat(pending.toString()).doesNotContain("Mario","Rossi","Anna","Bianchi","schemaHash","fingerprint");
+      assertThat(pending.at("/next/action").asText()).isEqualTo("WAIT_FOR_HUMAN");
+      assertThat(pending.at("/next/human/reviewUrl").asText()).isEqualTo(
+          "https://ouf.example/trusted-human/managed-files/?assetId="+asset+"&profileId="+profile);
+    }
+    var shown=files.csvHeader(asset,profile,tenant,subject);
+    assertThat(shown.columns()).containsExactly(first.split(","));
+    assertThat(shown.confirmed()).isFalse();
+    assertThatThrownBy(()->files.confirmCsvHeader(asset,profile,tenant,"other",shown.fingerprint())).hasMessageContaining("scope");
+    assertThatThrownBy(()->files.confirmCsvHeader(asset,profile,"other",subject,shown.fingerprint())).hasMessageContaining("scope");
+    assertThatThrownBy(()->files.confirmCsvHeader(asset,profile,tenant,subject,"sha256:"+"0".repeat(64)))
+        .hasMessageContaining("Header confirmation failed");
+    assertThat(files.csvHeader(asset,profile,tenant,subject).confirmed()).isFalse();
+    var reversed=hashes.of(List.of(asset,profile,tenant,subject,hashes.ofBytes(bytes),shown.columns().reversed()));
+    assertThatThrownBy(()->files.confirmCsvHeader(asset,profile,tenant,subject,reversed))
+        .hasMessageContaining("Header confirmation failed");
+    if (!personConfirms) return; // A person who sees data leaves this file pending.
+    confirmCsv(files,asset,profile,tenant,subject);
+    files.confirmCsvHeader(asset,profile,tenant,subject,shown.fingerprint());
+    var resumed=bounded(preview(tenant,subject,selector));
+    assertThat(resumed.path("profileId").asText()).isEqualTo(profile.toString());
+    assertThat(resumed.findValuesAsText("name")).containsExactly(first.split(","));
+    assertThat(resumed.path("schemaHash").asText()).startsWith("sha256:");
+    assertThat(resumed.toString()).doesNotContain("Anna","Bianchi","headerConfirmationRequired","WAIT_FOR_HUMAN");
+    verify(storage,times(1)).put(any(),eq((long)bytes.length),eq(media));
+  }
+
   @Test void d158_profileValuesRemainPrivateAfterPersistence()throws Exception{
     var json=new com.fasterxml.jackson.databind.ObjectMapper();
     String tenant="tenant-a",subject="human:profile-owner";
@@ -79,6 +144,7 @@ class ManagedWideProfileRuntimeTest {
     var claim=files.claimProfile("d084-worker",java.time.Duration.ofSeconds(90),java.time.Instant.now()).orElseThrow();
     var completed=files.completeProfile(job,"d084-worker",((Number)claim.get("generation")).longValue(),bytes,"profile://samples/d084");
     UUID profile=(UUID)completed.get("resultRef");
+    confirmCsv(files,asset,profile,tenant,subject);
     assertThat(completed).containsEntry("status","SUCCEEDED");
 
     var principal=new it.comune.trieste.ouf.authorization.PrincipalContext(subject,tenant,
@@ -136,6 +202,7 @@ class ManagedWideProfileRuntimeTest {
     UUID asset=(UUID)files.registerOwned(null,"object://staging/d084-wide.csv",hashes.ofBytes(bytes),"text/csv",
         bytes.length,subject,"retention://30d",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,bytes,"profile://samples/d084-wide").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,subject);
     var full=bounded(preview(tenant,subject,Map.of("assetId",asset,"profileId",profile)));
     assertThat(full.path("columns").size()).isEqualTo(5);
     assertThat(full.path("allowedActions").toString()).doesNotContain("READ_DISTINCT_VALUES");
@@ -177,6 +244,7 @@ class ManagedWideProfileRuntimeTest {
     var claim=files.claimProfile("escaped-worker",java.time.Duration.ofSeconds(90),java.time.Instant.now()).orElseThrow();
     UUID profile=(UUID)files.completeProfile(job,"escaped-worker",((Number)claim.get("generation")).longValue(),csv,
         "profile://samples/escaped").get("resultRef");
+    confirmCsv(files,asset,profile,tenant,subject);
     var profileBody=bounded(preview(tenant,subject,Map.of("assetId",asset,"profileId",profile)));
     var jobBody=bounded(preview(tenant,subject,Map.of("assetId",asset,"jobId",job)));
     var pageBody=bounded(preview(tenant,subject,Map.of("view","COLUMNS","assetId",asset,"profileId",profile,"limit",1)));
@@ -248,6 +316,7 @@ class ManagedWideProfileRuntimeTest {
     byte[] csv=ManagedWideProfileTest.csv(1024,3,"value");
     UUID asset=(UUID)files.registerOwned(null,"object://staging/wide.csv",hashes.ofBytes(csv),"text/csv",csv.length,"human:wide","retention://30d","tenant-wide").get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"profile://samples/wide").get("profile_id");
+    confirmCsv(files,asset,profile,"tenant-wide","human:wide");
     var names=new LinkedHashSet<String>();String schemaHash=null;
     for(int offset=0;offset<1024;offset+=128) {
       var page=files.previewColumns(asset,profile,"tenant-wide","human:wide",null,offset,128,null);

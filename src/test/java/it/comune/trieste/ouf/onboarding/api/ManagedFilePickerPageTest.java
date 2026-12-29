@@ -117,10 +117,10 @@ class ManagedFilePickerPageTest {
 
   // The Gateway removes X-OUF-* from the browser request: the name travels outside the reserved headers.
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.CsvSource(delimiter='|',value={
-      "id,label|false","CODICE;Nome;Data|false","a,b,c|false","campo_0;campo_1|false",
-      "Mario,Rossi|true","id,123|true","1;2|true","via Roma;Trieste|true"})
-  void onlyClearCsvHeadersAvoidAnExtraConfirmation(String first,boolean required) throws Exception {
+  @org.junit.jupiter.params.provider.ValueSource(strings={
+      "id,label","CODICE;Nome;Data","a,b,c","campo_0;campo_1","column_0,column_1",
+      "Mario,Rossi","id,123","1;2","via Roma;Trieste"})
+  void everyCsvShowsTheFirstRowForConfirmation(String first) throws Exception {
     var page=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
         false,null,mock(TrustedActorResolver.class),new ObjectMapper(),null,inspector);
     var request=new MockHttpServletRequest("POST","/trusted-human/managed-files/upload");
@@ -130,7 +130,11 @@ class ManagedFilePickerPageTest {
         TestAuthorization.principal("persona","HUMAN",java.util.Set.of("ouf.managed-source.file.upload")));
     request.setContent((first+"\n"+first+"\n").getBytes(StandardCharsets.UTF_8));
     assertThat(page.preview(request,null,null,null).getBody()).isEqualTo(java.util.Map.of(
-        "columns",java.util.List.of(first.split("[;,]")),"headerConfirmationRequired",required));
+        "columns",java.util.List.of(first.split("[;,]"))));
+    String digest=it.comune.trieste.ouf.onboarding.application.ExcelTables.digest(request.getContentAsByteArray());
+    assertThatThrownBy(()->page.upload(request,digest,null)).hasMessageContaining("ONB_HEADER_NOT_CONFIRMED");
+    request.addHeader("X-Confirmed-CSV","sha256:"+"0".repeat(64));
+    assertThatThrownBy(()->page.upload(request,digest,null)).hasMessageContaining("ONB_HEADER_NOT_CONFIRMED");
   }
 
   @Test void uploadCarriesTheFileNameToTheGateway() throws Exception {
@@ -157,7 +161,8 @@ class ManagedFilePickerPageTest {
       when(clients.loadAuthorizedClient("ouf-ths","persona")).thenReturn(new OAuth2AuthorizedClient(registration,"persona",
           new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,"human",Instant.now(),Instant.now().plusSeconds(60))));
       var page=new ManagedFilePickerPage("http://127.0.0.1:"+gateway.getAddress().getPort()+"/api/managed-sources/v1/files",
-          false,clients,mock(TrustedActorResolver.class),new ObjectMapper(),null,inspector);
+          false,clients,mock(TrustedActorResolver.class),new ObjectMapper(),
+          mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class),inspector);
       for (String name:new String[]{"Societ%C3%A0%2C%20elenco.csv",null,"non ammesso"}) {
         var request=new MockHttpServletRequest("POST","/trusted-human/managed-files/upload");
         request.setAttribute("ouf.permissionThsSession",true);
@@ -165,14 +170,56 @@ class ManagedFilePickerPageTest {
             TestAuthorization.principal("persona","HUMAN",java.util.Set.of("ouf.managed-source.file.upload")));
         request.setContentType("text/csv");
         request.setContent(csv);
+        String digest=it.comune.trieste.ouf.onboarding.application.ExcelTables.digest(csv);
+        request.addHeader("X-Confirmed-CSV",digest);
         if (name!=null) request.addHeader("X-File-Name",name);
-        assertThat(page.upload(request,"sha256:"+"0".repeat(64),null).getStatusCode().value()).isEqualTo(201);
+        assertThat(page.upload(request,digest,null).getStatusCode().value()).isEqualTo(201);
       }
       assertThat(names).containsExactly("Societ%C3%A0%2C%20elenco.csv","null","null");
     } finally {
       gateway.stop(0);
       SecurityContextHolder.clearContext();
     }
+  }
+
+  @Test void attachedCsvNeedsAnAuthenticatedOwnerAndOneExplicitConfirmation() throws Exception {
+    var files=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileService.class);
+    var actors=mock(TrustedActorResolver.class);
+    var json=new ObjectMapper();
+    var attached=new ManagedCsvHeaderPage(files,actors,inspector,json);
+    var picker=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
+        false,null,actors,json,null,inspector);
+    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(picker,attached).build();
+    var asset=java.util.UUID.randomUUID();
+    var profile=java.util.UUID.randomUUID();
+    var url="/trusted-human/managed-files/";
+    var selection="?assetId="+asset+"&profileId="+profile;
+    var request=new MockHttpServletRequest("GET",url);
+    var fingerprint="sha256:"+"a".repeat(64);
+    assertThatThrownBy(()->attached.header(asset,profile,request)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->attached.confirm(asset,profile,fingerprint,request)).isInstanceOf(SecurityException.class);
+    verifyNoInteractions(files);
+    var person=TestAuthorization.principal("owner","HUMAN",java.util.Set.of("ouf.managed-source.file.upload","ouf.managed-source.preview"));
+    var csrf=new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","_csrf","fixture");
+    var attrs=java.util.Map.<String,Object>of("ouf.permissionThsSession",true,ServletAuthorization.TRUSTED_PRINCIPAL,person,
+        org.springframework.security.web.csrf.CsrfToken.class.getName(),csrf);
+    when(files.csvHeader(asset,profile,"tenant-a","owner")).thenReturn(
+        new it.comune.trieste.ouf.onboarding.application.ManagedFileService.CsvHeader(java.util.List.of("Mario","Rossi"),fingerprint,false));
+    SecurityContextHolder.getContext().setAuthentication(mock(OAuth2AuthenticationToken.class));
+    try {
+      var read=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url+"session"+selection)
+          .with(r->{attrs.forEach(r::setAttribute);return r;})).andReturn().getResponse();
+      assertThat(read.getStatus()).isEqualTo(200);
+      assertThat(read.getHeader("Cache-Control")).contains("no-store");
+      var shown=json.readTree(read.getContentAsByteArray());
+      assertThat(shown.at("/header/columns")).isEqualTo(json.valueToTree(java.util.List.of("Mario","Rossi")));
+      verify(files,never()).confirmCsvHeader(any(),any(),any(),any(),any());
+      var result=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(url+"upload"+selection)
+          .with(r->{attrs.forEach(r::setAttribute);return r;}).header("X-CSRF","fixture").header("X-Confirmed-CSV",shown.at("/header/fingerprint").asText()))
+          .andReturn().getResponse();
+      assertThat(result.getStatus()).isEqualTo(200);
+      verify(files).confirmCsvHeader(asset,profile,"tenant-a","owner",fingerprint);
+    } finally { SecurityContextHolder.clearContext(); }
   }
 
   @Test void streamsChunkedRequestWhenContentLengthIsUnknown() throws Exception {

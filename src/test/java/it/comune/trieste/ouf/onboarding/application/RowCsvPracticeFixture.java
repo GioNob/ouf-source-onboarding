@@ -101,10 +101,9 @@ abstract class RowCsvPracticeFixture {
       when(semantic.catalog(tenant)).thenReturn(release);
       db.sql("""
           insert into ouf_onboarding.managed_file_asset
-            (asset_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id,status,confirmed_header_hash)
-          values (:a,:ref,:h,'text/csv',:n,'author','retention://fixture',:t,'PROFILED',:header)
-          """).param("a",asset).param("ref",ref).param("h",digest).param("n",bytes.length).param("t",tenant)
-          .param("header",new CanonicalHash(JSON).of(header)).update();
+            (asset_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id,status)
+          values (:a,:ref,:h,'text/csv',:n,'author','retention://fixture',:t,'PROFILED')
+          """).param("a",asset).param("ref",ref).param("h",digest).param("n",bytes.length).param("t",tenant).update();
       var columns=JSON.createArrayNode();
       for (String field:header) columns.addObject().put("name",field).put("dataType","STRING").put("nullable",false);
       db.sql("""
@@ -113,6 +112,7 @@ abstract class RowCsvPracticeFixture {
           values(:p,:a,1,'CSV',cast(:m as jsonb),cast(:columns as jsonb),'[]','object://sample/fixture','[]')
           """).param("p",profile).param("a",asset)
           .param("m",canonical(JSON.createObjectNode().put("rows",rows).put("delimiter",";"))).param("columns",canonical(columns)).update();
+      ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
       var unit=ChatUnitFixture.reference(files,asset,profile,tenant,"author","table:0");
       open=vector.get("create").deepCopy();
       open.put("assetId",asset.toString()).put("commandKey",UUID.randomUUID().toString());

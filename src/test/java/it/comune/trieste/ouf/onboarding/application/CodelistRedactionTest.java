@@ -75,6 +75,7 @@ class CodelistRedactionTest {
         Flyway.configure().dataSource(ds).schemas("ouf_onboarding").load().migrate();
         ReflectionTestUtils.setField(files,"codelistEnabled",true);
         UUID id=(UUID)files.profile(asset,csv,"profile://protected").get("profile_id");
+        ChatUnitFixture.confirmCsv(files,asset,id,"tenant","owner");
         ReflectionTestUtils.setField(files,"codelistEnabled",false);
         // The predecessor reads these columns directly, without using the marker.
         assertTrue(db.sql("""

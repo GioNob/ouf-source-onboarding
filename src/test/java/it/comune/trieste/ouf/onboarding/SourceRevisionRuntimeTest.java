@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -420,6 +422,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     UUID asset=(UUID)files.registerOwned(source,"object://fixture/"+UUID.randomUUID(),hashes.ofBytes(bytes),"text/csv",
         bytes.length,human.subject(),"retention://fixture",tenant).get("asset_id");
     UUID id=profile?(UUID)files.profile(asset,bytes,"sample://fixture").get("profile_id"):UUID.randomUUID();
+    if (profile) confirmCsv(files,asset,id,tenant,human.subject());
     return new SourceRevisionService.AssetRef(asset,id);
   }
   @SuppressWarnings("unchecked") private static Map<String,Object> section(Map<String,Object> map,String key){

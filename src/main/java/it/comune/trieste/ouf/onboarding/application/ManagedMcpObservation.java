@@ -53,6 +53,35 @@ public final class ManagedMcpObservation {
     return with(ManagedPreviewPaging.chat(body),state,reason,Action.READ_AGAIN);
   }
 
+  /** Construct the link only from an owner observation, never from a client-supplied URL. */
+  public static Map<String,Object> headerStep(Map<String,Object> page,ManagedFileChatHandoff handoffs) {
+    if (!Boolean.TRUE.equals(page.get("headerConfirmationRequired"))) return page;
+    var origin=page.get("origin") instanceof Map<?,?> file ? file : Map.of();
+    if (!"CSV".equals(page.get("format")) && !"text/csv".equals(origin.get("mediaType"))) return page;
+    var asset=(java.util.UUID)page.getOrDefault("assetId",origin.get("assetId"));
+    var profile=(java.util.UUID)page.get("profileId");
+    var wait=handoffs.headerWait(asset,profile);
+    var next=wait.next();
+    // Pending is a receipt, not a discovery page. Keep the owner decision visible even
+    // when the consumer replaces next. Do not advertise ready units or columns.
+    var out=new LinkedHashMap<String,Object>();
+    for (String key:List.of("workflowState","jobId","status","resultRef","profileVersion"))
+      if (page.containsKey(key)) out.put(key,page.get(key));
+    out.put("assetId",asset);
+    out.put("profileId",profile);
+    out.put("format","CSV");
+    out.put("headerConfirmationRequired",true);
+    out.put("actor",next.get("actor"));
+    out.put("userMessage",next.get("userMessage"));
+    out.put("reviewUrl",wait.reviewUrl());
+    out.put("waitUntil",wait.until().toString());
+    boolean expired="BLOCKED".equals(next.get("action"));
+    out.put("reasonCode",expired?Reason.WAIT_DEADLINE_EXPIRED:Reason.HUMAN_DECISION_PENDING);
+    out.put("allowedActions",expired?List.of(Action.READ_AGAIN):List.of(Action.WAIT_HUMAN_REVIEW,Action.READ_AGAIN));
+    out.put("next",next);
+    return out;
+  }
+
   public static Map<String,Object> handoff(Map<String,Object> body) {
     body=CodelistChatProjection.receipt(body);
     State state = State.valueOf((String) body.get("status"));

@@ -10,6 +10,13 @@ import java.util.*;
 public final class ChatUnitFixture {
   private ChatUnitFixture() {}
 
+  /** The person sees the ordered names in THS and confirms this exact file and profile. */
+  public static void confirmCsv(ManagedFileService files,UUID asset,UUID profile,String tenant,String subject) {
+    var shown=files.csvHeader(asset,profile,tenant,subject);
+    org.junit.jupiter.api.Assertions.assertFalse(shown.columns().isEmpty());
+    files.confirmCsvHeader(asset,profile,tenant,subject,shown.fingerprint());
+  }
+
   public static SourceUnitProfiles.Reference reference(ManagedFileService files, UUID asset, UUID profile,
       String tenant, String subject, String unit) {
     var actor=new PrincipalContext(subject,tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",

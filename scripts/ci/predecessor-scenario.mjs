@@ -176,6 +176,31 @@ async function profile(fixture, sourceId, content = csv) {
   throw new Error('Profile did not finish within the CI deadline');
 }
 
+async function confirmCsv(fixture, {assetId, profileId}, columns) {
+  const read = () => command(fixture, 'preview', caps.preview, {assetId, profileId}, randomUUID());
+  const pending = await read();
+  assert.equal(pending.headerConfirmationRequired, true);
+  assert.equal(Object.hasOwn(pending, 'columns'), false);
+  assert.equal(pending.actor, 'HUMAN_THS');
+  assert.equal(pending.reviewUrl, pending.next.human.reviewUrl);
+  assert.equal(Object.hasOwn(pending, 'schemaHash'), false);
+  assert.equal(pending.next.action, 'WAIT_FOR_HUMAN');
+  assert.equal(pending.next.tool, 'ouf.wait');
+  assert.deepEqual(pending.next.arguments, {assetId, profileId});
+  const target = new URL(pending.next.human.reviewUrl);
+  assert.equal(target.origin, 'https://ths.example.invalid');
+  assert.equal(target.pathname, '/trusted-human/managed-files/');
+  const Cookie = await browserSession(fixture, target, 'picker.js');
+  const {header, csrfHeader, csrfToken} = await json(target.pathname + 'session' + target.search, {headers: {Cookie}});
+  assert.equal(header.confirmed, false);
+  assert.deepEqual(header.columns, columns);
+  await json(target.pathname + 'upload' + target.search, {method: 'POST',
+    headers: {Cookie, [csrfHeader]: csrfToken, 'X-Confirmed-CSV': header.fingerprint}});
+  const confirmed = await read();
+  assert.deepEqual(confirmed.columns.map(column => column.name), columns);
+  assert.match(confirmed.schemaHash, /^sha256:[0-9a-f]{64}$/);
+}
+
 function createDraft(fixture, file, label, key) {
   return command(fixture, 'create', caps.create, {...file, name: 'CI ' + file.sourceId, owner: 'CI',
     targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['name'],
@@ -251,7 +276,7 @@ export async function browserSession(fixture, target, script) {
     const html = await page.text();
     if (url.pathname === ths + 'source-api/notices' && url.pathname !== target.pathname) {
       const resume = target.pathname + target.search;
-      assert.ok(html.includes(`href="${resume}"`), 'THS notices must link to the original challenge');
+      assert.ok(html.includes(`href="${resume.replaceAll('&', '&amp;')}"`), 'THS notices must link to the original challenge');
       url = new URL(resume, app);
       continue;
     }
@@ -307,12 +332,14 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
   assert.equal(changes.changesRequested, true);
   assert.equal(Object.hasOwn(changes, 'reviewFeedback'), false);
   assert.ok(!JSON.stringify(changes).includes(feedback[0].comment));
+  await confirmCsv(fixture, file, ['name','unused']);
   const child = await createDraft(fixture, file, 'RESTRICTED', 'create-child');
   const row = await version(fixture, child);
   assert.equal(row.state, 'DRAFT');
   assert.equal(row.version, 2);
   assert.equal(row.parent_version_id, parent.onboardingVersionId);
   const typedFile = await profile(fixture, 'value-types');
+  await confirmCsv(fixture, typedFile, ['name','unused']);
   const result = await command(fixture, 'preview', caps.preview,
     {assetId: typedFile.assetId, profileId: typedFile.profileId}, 'candidate-profile-read');
   // V82 still stores the values for the predecessor. Even with codelists disabled MCP sees only schema.
@@ -340,6 +367,7 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
 
 export async function approveRowProvenance(fixture) {
   const file = await profile(fixture, 'row-provenance', rowCsv);
+  await confirmCsv(fixture, file, ['name','origin']);
   const draft = await command(fixture, 'create', caps.create, {...file, name: 'CI ROW provenance', owner: 'CI',
     targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['name'],
     fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'RESTRICTED',

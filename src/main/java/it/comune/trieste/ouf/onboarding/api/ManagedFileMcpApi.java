@@ -72,11 +72,14 @@ public class ManagedFileMcpApi {
     var delegated=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),cap,raw);
     JsonNode args=arguments(raw,"assetId");
     UUID asset=UUID.fromString(args.get("assetId").asText());
-    files.requireOwner(asset,delegated.principal().subjectId());
+    files.requireTenantOwner(asset,delegated.principal().tenantId(),delegated.principal().subjectId());
     var job=files.requestMcpProfile(asset,delegated.idempotencyKey(),null);
     return ResponseEntity.accepted().body(ManagedMcpObservation.profile(Map.of("jobId",job.get("jobId"),"status",job.get("status"))));
   }
   @PostMapping("/preview") public Map<String,Object> preview(@RequestBody byte[] raw,HttpServletRequest request){
+    return ManagedMcpObservation.headerStep(observe(raw,request),handoffs);
+  }
+  private Map<String,Object> observe(byte[] raw,HttpServletRequest request){
     var caller=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),"ouf.managed-source.preview",raw);
     String owner=caller.principal().subjectId();
     String tenant=caller.principal().tenantId();

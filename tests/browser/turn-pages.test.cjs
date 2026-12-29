@@ -30,9 +30,9 @@ const pages={
 };
 
 // No browser, sockets or services. Run each shipped script against the same controlled DOM and clock.
-async function surface(name,search) {
+async function surface(name,search,initialAnswer) {
   const [query,fixture,write]=pages[name], nodes={},listeners={},timers=new Map(),storage=new Map(),calls=[];
-  let now=100000,clock,answer=()=>fixture;
+  let now=100000,clock,answer=initialAnswer??(()=>fixture);
   class Element {
     constructor(tag) {
       // A browser exposes the style property names through read-only numeric indices.
@@ -83,7 +83,7 @@ async function surface(name,search) {
     async fetch(path,options={}){
       const csvPreview=name==='managed-file-picker' && path.includes('upload?preview=1');
       calls.push({path,csvPreview,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
-      const result=csvPreview?{columns:['id'],headerConfirmationRequired:false}:path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
+      const result=csvPreview?{columns:['id']}:path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
         path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
       return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     }};
@@ -167,6 +167,45 @@ for(const name of Object.keys(pages)) test(name+' · stato × comando, tastiera,
   assert.equal(p.calls.filter(c=>c.method!=='GET'&&!c.path.endsWith('/preview')).length,0);
 });
 
+async function showCsvBeforeConfirmation(p) {
+  assert.equal(p.dispatch('submit',p.get('upload')),true);
+  for(let i=0;i<30 && p.write().textContent!=='Conferma e carica';i++) await tick();
+  assert.equal(p.write().textContent,'Conferma e carica');
+  assert.equal(p.get('csvHeader').children[0].textContent,'id');
+  assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,0);
+}
+
+test('allegato in chat · un solo gesto, nessun invio del file e rilettura dopo risposta persa',async()=>{
+  const search='?assetId='+id+'&profileId='+id;
+  const fingerprint='sha256:'+'1'.repeat(64);
+  let confirmed=false;
+  const p=await surface('managed-file-picker',search,(path,options)=>{
+    if (options.method==='POST') {
+      assert.equal(path,'/trusted-human/managed-files/upload'+search);
+      assert.equal(options.body,undefined);
+      assert.equal(options.headers['X-Confirmed-CSV'],fingerprint);
+      assert.equal(options.headers[csrf.csrfHeader],csrf.csrfToken);
+      confirmed=true;
+      throw new TypeError('risposta persa');
+    }
+    assert.equal(path,'/trusted-human/managed-files/session'+search);
+    return {...csrf,header:{confirmed,columns:['Mario','Rossi'],fingerprint}};
+  });
+  assert.equal(p.calls.length,1);
+  assert.equal(p.get('file').disabled,true);
+  assert.deepEqual(p.get('csvHeader').children.map(n=>n.textContent),['Mario','Rossi']);
+  assert.equal(p.session.state,'person');
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,0);
+  assert.equal(p.dispatch('submit',p.get('upload')),true);
+  assert.equal(p.dispatch('submit',p.get('upload')),false);
+  await tick();
+  assert.equal(confirmed,true);
+  assert.equal(p.session.state,'finished');
+  assert.equal(p.get('csvHeader').children.length,0);
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.at(-1).method,'GET');
+});
+
 for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta persa',async()=>{
   const p=await surface(name);
   p.valid();
@@ -179,6 +218,7 @@ for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta per
   const action=['file-expiry','certificate-settings'].includes(name)?p.get('save'):p.write();
   const form={'managed-file-picker':'upload','ingestion-run-recovery':'#decision form',r2f:'decision'}[name];
   const send=()=>form?p.dispatch('submit',p.get(form)):p.dispatch('click',action);
+  if(name==='managed-file-picker') await showCsvBeforeConfirmation(p);
   const start=p.calls.length;
   let reject;
   p.answer((path,options)=>options.method==='POST' ? new Promise((_,fail)=>reject=fail) : pages[name][1]);
@@ -222,6 +262,7 @@ test('la ricevuta del caricamento torna dopo la perdita della risposta',async()=
     if (options.method==='POST') { staged=true; throw new TypeError('risposta persa'); }
     return {...csrf,uploadStatus:staged?'STAGED':'PENDING'};
   });
+  await showCsvBeforeConfirmation(p);
   p.dispatch('submit',p.get('upload'));
   for(let i=0;i<30 && p.session.state!=='finished';i++)await tick();
   assert.equal(p.get('status').textContent,'File caricato.');
@@ -244,6 +285,7 @@ test('anche un file scelto senza link di chat ha una ricevuta verificabile',asyn
     if (options.method==='POST') { receipt=options.headers['X-Upload-Receipt']; throw new TypeError('risposta persa'); }
     return receipt && path.endsWith('?receipt='+receipt) ? {...csrf,uploadStatus:'STAGED',assetId:id} : csrf;
   });
+  await showCsvBeforeConfirmation(p);
   p.dispatch('submit',p.get('upload'));
   for(let i=0;i<30 && !receipt;i++)await tick();
   await tick();

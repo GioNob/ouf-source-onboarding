@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -49,10 +51,6 @@ class ManagedOnboardingReviewRuntimeTest {
   @BeforeEach void clean(){db.sql("truncate ouf_onboarding.source,ouf_onboarding.managed_file_asset restart identity cascade").update();when(policy.authorizeActive(any(),any(),anyString(),anyString(),any()).allowed()).thenReturn(true);}
   @MockitoBean UdpIdentityActivationVerifier finalUdp;
   private record Governed(PrincipalContext mapper,ManagedOnboardingReviewService.Prepare command,Map<String,Object> review){}
-  private void confirm(UUID asset,String... names) {
-    assertThat(db.sql("update ouf_onboarding.managed_file_asset set confirmed_header_hash=:h where asset_id=:id and status='STAGED'")
-        .param("id",asset).param("h",hashes.of(List.of(names))).update()).isOne();
-  }
 
   private Governed governed(ManagedFileExecutionProposal.SemanticBinding adopted){
     return governed(adopted,false);
@@ -68,8 +66,8 @@ class ManagedOnboardingReviewRuntimeTest {
     byte[] csv=content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/edicole.csv",hashes.ofBytes(csv),"text/csv",
         csv.length,human.subject(),"retention://test",tenant).get("asset_id");
-    if(withProvenance) confirm(asset,content.lines().findFirst().orElseThrow().split(","));
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/edicole-sample.json").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,human.subject());
     var retained=files.fileProfile(asset,profile);
     var preview=files.previewProfile(asset,profile,tenant,human.subject());
     assertThat(((Map<?,?>)retained.get("metadata")).get("maxCellChars"))
@@ -242,6 +240,7 @@ class ManagedOnboardingReviewRuntimeTest {
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/bound.csv",hashes.ofBytes(csv),"text/csv",csv.length,
         human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/bound-sample").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,human.subject());
     var binding=new ManagedFileExecutionProposal.SemanticBinding(cls,"1",UUID.randomUUID().toString(),UUID.randomUUID().toString());
     when(registryReader.resolve(cls,binding.revisionId(),binding.publicationSetId())).thenReturn(Map.of("semantic_id",cls,
         "semantic_version","1","publication_set_id",binding.publicationSetId(),"revision_id",binding.revisionId(),"artifact_type","CLASS"));
@@ -310,8 +309,8 @@ class ManagedOnboardingReviewRuntimeTest {
         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/poi.csv",hashes.ofBytes(csv),"text/csv",csv.length,
         human.subject(),"retention://test",tenant).get("asset_id");
-    confirm(asset,columns.toArray(String[]::new));
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/poi-sample.json").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,human.subject());
     var fields=new ArrayList<Map<String,Object>>();
     var bindings=new ArrayList<ManagedFileExecutionProposal.SemanticBinding>();
     bindings.add(new ManagedFileExecutionProposal.SemanticBinding(cls,"1",UUID.randomUUID().toString(),set));
@@ -471,6 +470,7 @@ class ManagedOnboardingReviewRuntimeTest {
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/wide-publication.csv",hashes.ofBytes(csv),"text/csv",
         csv.length,human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/wide-sample.json").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,human.subject());
     var fields=new ArrayList<ManagedFileService.FieldDecision>();
     var properties=new ArrayList<Map<String,Object>>();
     var signals=new ArrayList<Map<String,Object>>();
@@ -608,6 +608,7 @@ class ManagedOnboardingReviewRuntimeTest {
     byte[] csv="name\nEdicola\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/typed.csv",hashes.ofBytes(csv),"text/csv",csv.length,human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/sample").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,human.subject());
     var comp=Map.<String,Object>of("kind","STRUCTURED","targetPropertyIri",property,"dataAccessLabel","RESTRICTED","typeRef",type+"@"+set,
         "components",List.of(Map.of("component","name","fieldName","name","reader","TEXT_NFC_TRIM_V1"),
             Map.of("component","locations","items",List.of())));
@@ -673,6 +674,7 @@ class ManagedOnboardingReviewRuntimeTest {
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/codes.csv",hashes.ofBytes(csv),"text/csv",
         csv.length,human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/codes-sample").get("profile_id");
+    confirmCsv(files,asset,profile,tenant,human.subject());
     var fields=List.of(new ManagedFileService.FieldDecision("code","INCLUDE","RESTRICTED",property,"VALUE_MAP_V1",
         null,null,null,Map.of("valueMapRef",ref)));
     // Verify the map before the later property read can fail with a transient response.

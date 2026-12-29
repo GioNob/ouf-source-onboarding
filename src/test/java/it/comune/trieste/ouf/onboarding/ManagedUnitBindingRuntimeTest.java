@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.domain.*;
@@ -75,6 +77,7 @@ class ManagedUnitBindingRuntimeTest {
         values(:p,:a,1,'CSV','{"delimiter":",","encoding":"UTF-8","headerRow":1,"rows":1,"columns":1}',
         '[{"name":"id","dataType":"LONG","nullable":false,"distinctValues":1}]','["id"]','object://samples/f1','[{"id":"1"}]')
         """).param("a",asset).param("p",profile).update();
+    confirmCsv(files,asset,profile,TENANT,SUBJECT);
     var pin=ChatUnitFixture.reference(files,asset,profile,TENANT,SUBJECT,"table:0");
     var internal=files.unitView(asset,profile,TENANT,SUBJECT,"UNIT","table:0",0,1,null);
     assertCode(()->files.resolve(asset,profile,null,new SourceUnitProfiles.Reference(profile,1,"table:0",

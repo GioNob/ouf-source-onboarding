@@ -364,11 +364,66 @@ class ChatbotContractTest {
       }
       if ("csv".equals(key)) {
         var pending=paging.chatProfile(retained,null,"tenant","subject",false);
-        example("csv-header-pending",preview(pending,State.PROFILE_AVAILABLE,Reason.PROFILE_READY));
+        example("csv-header-pending",headerStep(preview(pending,State.PROFILE_AVAILABLE,Reason.PROFILE_READY),headerWait(Instant.parse(NOW))));
       }
     }
     var ref=new SourceUnitProfiles.Reference(profile,1,unit.ref(),(String)header.get("schemaHash"));
     return JSON.valueToTree(units.resolveChat(ref).asMap());
+  }
+
+  private ManagedFileChatHandoff headerWait(Instant now) {
+    var db=org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class);
+    org.mockito.Mockito.when(db.queryForObject(org.mockito.ArgumentMatchers.anyString(),
+        org.mockito.ArgumentMatchers.eq(java.sql.Timestamp.class),org.mockito.ArgumentMatchers.any(UUID.class),
+        org.mockito.ArgumentMatchers.any(UUID.class))).thenReturn(java.sql.Timestamp.from(Instant.parse(NOW)));
+    return new ManagedFileChatHandoff(null,db,null,"https://ouf.example",900,86400,Clock.fixed(now,ZoneOffset.UTC));
+  }
+
+  @Test void firstRowNeverReachesChatBeforeTheDecision() throws Exception {
+    var asset=id("attachment");
+    var profile=id("attachment-profile");
+    for (String first:List.of("Mario,Rossi","id,nome","a,b","campo_0,campo_1")) {
+      var parsed=new ManagedFileProfiler().profile((first+"\nAnna,Bianchi\n").getBytes(UTF_8),"text/csv");
+      Map<String,Object> file=JSON.convertValue(Map.of("format","CSV","version",1,"metadata",parsed.metadata(),
+          "candidate_keys",parsed.candidateKeys(),"inferred_schema",parsed.columns(),"redacted_sample",parsed.sample()),
+          new TypeReference<>(){});
+      file.put("asset_id",asset);
+      file.put("profile_id",profile);
+      var retained=new ManagedFileService(null,JSON,hashes,null,null,null,null,paging,null,null,null) {
+        @Override public Map<String,Object> fileProfile(UUID a,UUID b) { return file; }
+      }.preview(asset,profile);
+      var job=Map.<String,Object>of("status","SUCCEEDED","jobId",id("attachment-job"),"resultRef",profile);
+      var units=new SourceUnitProfiles(file,hashes);
+      var table=units.find("table:0");
+      for (var body:List.of(profile(paging.chatProfile(retained,job,"t","u",false)),
+          preview(paging.chatProfile(retained,null,"t","u",false),State.PROFILE_AVAILABLE,Reason.PROFILE_READY),
+          preview(paging.chatColumns(retained,"t","u",null,0,1,false),State.PROFILE_COLUMNS,Reason.COLUMN_PAGE),
+          preview(CodelistChatProjection.page(units.inventory("text/csv",0,1),false),State.PROFILE_COLUMNS,Reason.COLUMN_PAGE),
+          preview(CodelistChatProjection.page(paging.unit(units.chatHeader(table,"text/csv"),table,Map.of(),"t","u",0,1,null),false),
+              State.PROFILE_COLUMNS,Reason.COLUMN_PAGE))) {
+        var wire=JSON.valueToTree(headerStep(body,headerWait(Instant.parse(NOW))));
+        assertEquals(UNTIL,wire.at("/next/deadline").asText());
+        assertEquals(UNTIL,wire.path("waitUntil").asText());
+        assertEquals("HUMAN_THS",wire.path("actor").asText());
+        assertEquals(wire.at("/next/human/reviewUrl"),wire.path("reviewUrl"));
+        assertTrue(wire.path("userMessage").asText().startsWith("Tocca a te"));
+        assertFalse(wire.has("unitSummary") || wire.has("columns") || wire.has("units"));
+        assertEquals("ouf.wait",wire.at("/next/tool").asText());
+        assertEquals(profile.toString(),wire.at("/next/arguments/profileId").asText());
+        var expired=JSON.valueToTree(headerStep(body,headerWait(Instant.parse(UNTIL))));
+        assertEquals("BLOCKED",expired.at("/next/action").asText());
+        assertFalse(expired.at("/next").has("tool"));
+        assertEquals(wire.path("reviewUrl"),expired.path("reviewUrl"));
+        assertEquals(wire.path("waitUntil"),expired.path("waitUntil"));
+        assertTrue(wire.path("headerConfirmationRequired").asBoolean());
+        assertTrue(wire.findValues("name").isEmpty());
+        assertFalse(wire.has("schemaHash"));
+        for (String token:List.of("Mario","Rossi","Anna","Bianchi","fingerprint")) assertFalse(wire.toString().contains(token));
+        assertEquals("HUMAN_THS",wire.at("/next/actor").asText());
+        assertEquals("https://ouf.example/trusted-human/managed-files/?assetId="+asset+"&profileId="+profile,
+            wire.at("/next/human/reviewUrl").asText());
+      }
+    }
   }
 
   private void page(String name,Map<String,Object> part) throws Exception {

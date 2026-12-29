@@ -519,7 +519,8 @@ public class ManagedFileService {
   @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false} || ${ouf.onboarding.row-model.codelist-v3-enabled:false}}")
   private boolean codelistEnabled;
 
-  // An explicit choice always binds the exact ordered header, even for familiar labels.
+  // A row is never a schema declaration by itself. Only the exact ordered header
+  // shown by THS, for the same immutable bytes and owner, can be used as names.
   void confirmHeader(UUID asset,String tenant,String subject,String digest,List<String> csv) {
     requireTenantOwner(asset,tenant,subject);
     List<String> header=csv;
@@ -533,31 +534,69 @@ public class ManagedFileService {
           order by n
           """).param("asset",asset).param("digest",digest).query(String.class).list();
     }
+    saveHeader(asset,tenant,subject,digest,header,csv==null,"STAGED");
+  }
+
+  private void saveHeader(UUID asset,String tenant,String subject,String digest,List<String> header,boolean excel,String status) {
     if (header.isEmpty() || db.sql("""
         update ouf_onboarding.managed_file_asset set confirmed_header_hash=:header
         where asset_id=:asset and tenant_id=:tenant and uploaded_by=:subject and media_type='text/csv'
-          and status='STAGED' and (:excel or content_hash=:digest)
+          and status=:status and (:excel or content_hash=:digest)
           and (confirmed_header_hash is null or confirmed_header_hash=:header)
-        """).param("asset",asset).param("subject",subject).param("tenant",tenant).param("excel",csv==null)
+        """).param("asset",asset).param("subject",subject).param("tenant",tenant).param("excel",excel).param("status",status)
         .param("digest",digest).param("header",hashes.of(header)).update()!=1)
       throw conflict("ONB_HEADER_NOT_CONFIRMED","Header confirmation failed");
   }
 
+  public record CsvHeader(List<String> columns,String fingerprint,boolean confirmed) {}
+
+  // THS only. Profiling verified the bytes. Read the entire immutable header, never a page or a sample.
+  public CsvHeader csvHeader(UUID asset,UUID profile,String tenant,String subject) {
+    return profiledHeader(asset,profile,tenant,subject,null);
+  }
+
+  public void confirmCsvHeader(UUID asset,UUID profile,String tenant,String subject,String fingerprint) {
+    if (fingerprint==null) throw conflict("ONB_HEADER_NOT_CONFIRMED","Missing header confirmation");
+    profiledHeader(asset,profile,tenant,subject,fingerprint);
+  }
+
+  private CsvHeader profiledHeader(UUID asset,UUID profile,String tenant,String subject,String decision) {
+    requireTenantOwner(asset,tenant,subject);
+    UploadedFileExpiry.requireAvailable(db,asset);
+    var row=db.sql("""
+        select a.content_hash,a.confirmed_header_hash,p.inferred_schema::text as inferred_schema
+        from ouf_onboarding.managed_file_asset a join ouf_onboarding.file_profile p using(asset_id)
+        where a.asset_id=:asset and p.profile_id=:profile and a.tenant_id=:tenant and a.uploaded_by=:subject
+          and a.status='PROFILED' and a.media_type='text/csv' and p.format='CSV'
+          and not exists(select from ouf_onboarding.excel_table e where e.asset_id=a.asset_id)
+        """).param("asset",asset).param("profile",profile).param("tenant",tenant).param("subject",subject)
+        .query().listOfRows().stream().findFirst().orElseThrow(()->SourceUnitProfiles.error(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND"));
+    var names=csvNames(jsonRow(row,"inferred_schema"));
+    String digest=(String)row.get("content_hash");
+    String fingerprint=hashes.of(List.of(asset,profile,tenant,subject,digest,names));
+    var prior=row.get("confirmed_header_hash");
+    if (names.isEmpty() || names.stream().anyMatch(Objects::isNull)
+        || prior!=null && !prior.equals(hashes.of(names)) || decision!=null && !fingerprint.equals(decision))
+      throw conflict("ONB_HEADER_NOT_CONFIRMED","Header confirmation failed");
+    if (decision!=null) saveHeader(asset,tenant,subject,digest,names,false,"PROFILED");
+    return new CsvHeader(names,fingerprint,prior!=null || decision!=null);
+  }
+
+  private static List<String> csvNames(Map<String,Object> file) {
+    return ManagedReviewSnapshot.list(file.get("inferred_schema")).stream()
+        .map(c->(String)ManagedReviewSnapshot.object(c).get("name")).toList();
+  }
+
   boolean confirmed(UUID asset,Object header) {
-    var names=json.convertValue(header,new com.fasterxml.jackson.core.type.TypeReference<List<String>>(){});
     return db.sql("""
         select exists(select from ouf_onboarding.managed_file_asset a
-          where a.asset_id=:asset and a.media_type='text/csv' and
-            (a.confirmed_header_hash=:header or (a.confirmed_header_hash is null and :clear
-             and not exists(select from ouf_onboarding.excel_table e where e.asset_id=a.asset_id))))
-        """).param("asset",asset).param("header",hashes.of(header))
-        .param("clear",ManagedFileContentInspector.clearCsvHeader(names)).query(Boolean.class).single();
+          where a.asset_id=:asset and a.confirmed_header_hash=:header and a.media_type='text/csv')
+        """).param("asset",asset).param("header",hashes.of(header)).query(Boolean.class).single();
   }
 
   private boolean schemaNames(UUID asset,Map<String,Object> file) {
     return switch(String.valueOf(file.get("format"))) {
-      case "CSV" -> confirmed(asset,ManagedReviewSnapshot.list(file.get("inferred_schema")).stream()
-          .map(c->ManagedReviewSnapshot.object(c).get("name")).toList());
+      case "CSV" -> confirmed(asset,csvNames(file));
       case "GEOPACKAGE","SHAPEFILE","ACCESS" -> true;
       default -> false; // includes old workbooks with arbitrary headerRows
     };

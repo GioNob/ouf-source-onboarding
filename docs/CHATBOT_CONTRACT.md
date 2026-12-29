@@ -21,7 +21,11 @@ Gli [esempi JSON](../src/test/resources/contract/chatbot/) fissano forme, nomi, 
 
 Seguire `offset`, `hasMore`, `nextOffset` nella stessa vista, versione e unità. Confrontare le impronte di tutte le pagine della stessa vista e controllare il numero totale delle colonne prima di usare lo schema.
 
-Con `headerConfirmationRequired=true` sospendere l'analisi dei nomi e passare per THS. Non usare la prima riga o i tipi per indovinarli. Richiedere uno schema positivo con nomi e impronta prima di procedere. Vedere `csv-header-pending` e `xlsx-*`. Dopo selezione e conferma Excel il risultato è un nuovo CSV gestito, con intestazione confermata, `TABLE`, `table:0` e riferimenti propri. Usare tutta la catena `xlsx-confirmed-*`, inclusa la nuova sorgente.
+Con `headerConfirmationRequired=true` sospendere l'analisi dei nomi e passare per THS. Non usare la prima riga o i tipi per indovinarli. Richiedere uno schema positivo con nomi e impronta prima di procedere. Vedere `csv-header-pending` e `xlsx-*`.
+
+Per ogni CSV la persona conferma in THS la prima riga in ordine. Per un allegato già profilato, con `headerConfirmationRequired=true` mostrare `userMessage` e `reviewUrl` alla persona indicata da `actor`. Sospendere la scoperta delle colonne. Per la ripresa automatica il MCP deve riconoscere questa attesa prima delle regole sul profilo e firmare un `waitRef` per rileggere `source.file.preview` con `assetId` e `profileId`. Il selettore in `next.arguments` non è una credenziale per `ouf.wait`. La finestra automatica termina a `waitUntil`, calcolato dalla creazione del profilo con `wait-max-seconds`. La rilettura dello stesso profilo dopo la conferma restituisce i nomi e l’impronta pubblica senza ripetere caricamento o profilazione.
+
+Dopo selezione e conferma Excel il risultato è un nuovo CSV gestito, con intestazione confermata, `TABLE`, `table:0` e riferimenti propri. Usare tutta la catena `xlsx-confirmed-*`, inclusa la nuova sorgente.
 
 ## Destinazione, apertura e pin CSV
 

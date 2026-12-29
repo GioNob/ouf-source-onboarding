@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 import static org.assertj.core.api.Assertions.*;
@@ -79,6 +81,7 @@ class LocalMandatePostgresTest {
           '[{"name":"id","dataType":"LONG","nullable":false,"distinctValues":1}]',
           '["id"]','object://samples/fixture','[{"id":"1"}]')
         """).param(profile).param(asset).update();
+    confirmCsv(files,asset,profile,tenant,subject);
   }
 
   @Test void explicitConfirmationCannotBeReplacedByRecognisingTheColumnName() {

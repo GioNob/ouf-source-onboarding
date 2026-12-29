@@ -110,6 +110,7 @@ class RowCsvPersistenceTest {
           (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample)
         values(:p,:a,1,'CSV',cast(:m as jsonb),cast(:columns as jsonb),'[]','object://sample/fixture','[]')
         """).param("p",profile).param("a",asset).param("m",canonical(meta)).param("columns",canonical(columns)).update();
+    ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
     var unit=ChatUnitFixture.reference(files,asset,profile,tenant,"author","table:0");
     open=vector.get("create").deepCopy();
     open.put("assetId",asset.toString()).put("commandKey",UUID.randomUUID().toString());
