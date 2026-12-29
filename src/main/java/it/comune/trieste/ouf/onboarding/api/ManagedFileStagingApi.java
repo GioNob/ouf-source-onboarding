@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
+import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileStagingStore;
@@ -50,7 +51,8 @@ public class ManagedFileStagingApi {
     var format=inspector.uploadFormat(request.getContentType());
     inspector.checkSize(format,request.getContentLengthLong());
     Path staged=Files.createTempFile("ouf-managed-intake-",".upload");
-    try (var reader=format.excel()?inspector.excel().reserve():null) {
+    try (var reader=format.excel()?inspector.excel().reserve():null;
+         var spatial=format.spatial()?SpatialTables.reserve():null) {
       MessageDigest digest=MessageDigest.getInstance("SHA-256");
       long size=0;
       try(var target=Files.newOutputStream(staged);InputStream source=request.getInputStream()) {
@@ -93,6 +95,32 @@ public class ManagedFileStagingApi {
         return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
       }
       if(request.getHeader(CHOICE)!=null || request.getHeader(NAMES)!=null)throw ExcelTables.Failure.CHOICE.error();
+      if(format.spatial()){
+        var table=spatial.read(original,format.extension());
+        byte[] bytes=table.bytes();
+        var output=inspector.requireFormat(ManagedFileContentInspector.GPKG);
+        inspector.verify(output,bytes);
+        String ref=storage.put(new java.io.ByteArrayInputStream(bytes),bytes.length,output.mediaType());
+        Map<String,Object> asset;
+        try {
+          asset=files.registerSpatial(ref,original,table,actor.subject(),principal.tenantId(),fileName);
+        } catch(RuntimeException failure){
+          var committed=files.reconcileSpatial(ref,table.origin(),actor.subject(),principal.tenantId());
+          if(committed.isEmpty()){
+            storage.delete(ref);
+            throw failure;
+          }
+          asset=committed.get();
+        }
+        var result=new java.util.LinkedHashMap<>(asset);
+        var notes=table.origin().layers().stream().flatMap(layer->layer.warnings().stream()).distinct().toList();
+        if(!notes.isEmpty()){
+          long count=table.origin().layers().stream().mapToLong(layer->layer.issues().size()).sum();
+          result.put("spatialNotice",(count==0?"":"Righe isolate: "+count+". ")+
+              String.join(" ",notes.stream().limit(10).toList()));
+        }
+        return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(result);
+      }
       inspector.verify(format,original);
       String ref;
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}

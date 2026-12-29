@@ -52,19 +52,7 @@ public class ManagedFileProfiler {
   }
   public Profile profile(byte[] bytes,String mediaType,ReadOptions options){if(options!=null&&options.declared()&&!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mediaType))throw new IllegalArgumentException("read options unsupported");if(ManagedFileContentInspector.GPKG.equals(mediaType))return geopackage.profile(bytes);if(bytes.length==0||bytes.length>(ManagedFileContentInspector.CSV.equals(mediaType)?limits.maxBytes():ManagedFileContentInspector.MAX_BYTES))throw new IllegalArgumentException("file size outside profiling limits");return switch(mediaType){case "application/zip"->shapefile(bytes);case "application/x-msaccess","application/vnd.ms-access"->access(bytes);case "text/csv"->csv.profile(bytes);case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"->options==null?xlsx.profile(bytes):xlsx.profile(bytes,options);default->throw new IllegalArgumentException("unsupported media type");};}
   private Profile shapefile(byte[] bytes){
-    try(var reader=new it.comune.trieste.ouf.managed.ShapefileReader(bytes)){
-      var layers=new ArrayList<Map<String,Object>>();
-      var distinct=new LinkedHashMap<String,Map<String,List<String>>>();
-      for(var layer:reader.layers()){
-        var rows=layer.rows().stream().map(row->layer.columns().stream().map(h->h.equals(layer.geometryColumn())?"[GEOMETRY]":Objects.toString(row.get(h),"")).toList()).toList();
-        var tabular=build("SHAPEFILE",Map.of(),layer.columns(),rows);
-        distinct.put(layer.name(),withoutGeometry(tabular,layer.geometryColumn()));
-        var columns=tabular.columns().stream().map(c->c.name().equals(layer.geometryColumn())?new ColumnProfile(c.name(),"GEOMETRY",false,0):c).toList();
-        var item=new LinkedHashMap<String,Object>();item.put("layer",layer.name());item.put("sourceCrs",layer.crs());item.put("srsId",Integer.parseInt(layer.crs().substring(5)));item.put("encoding",layer.encoding());item.put("geometryColumn",layer.geometryColumn());item.put("columns",columns);
-        item.put("candidateKeys",tabular.candidateKeys().stream().filter(k->!k.equals(layer.geometryColumn())).toList());item.put("sample",tabular.sample());item.put("featureCount",rows.size());layers.add(item);
-      }
-      return new Profile("SHAPEFILE",Map.of("layers",layers,"layerSelection","REQUIRED","dimensions",2,"reader","geotools-35.0"),List.of(),List.of(),List.of(),distinct);
-    }
+    return geopackage.profile(SpatialTables.derive(bytes,"zip").bytes());
   }
   private Profile access(byte[] bytes){
     try(var reader=new it.comune.trieste.ouf.managed.AccessReader(bytes)){

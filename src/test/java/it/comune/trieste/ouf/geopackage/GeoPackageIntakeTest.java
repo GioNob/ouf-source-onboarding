@@ -152,6 +152,16 @@ class GeoPackageIntakeTest {
         .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(415));
   }
 
+  @Test void compatibleTwoDimensionalPackageIsUnchangedEvenWithARejectedSibling() throws Exception {
+    byte[] source=database("CREATE TABLE t(fid INTEGER PRIMARY KEY,geom POINT)",
+        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326),('broken','features',4326)",
+        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','POINT',4326,0,0)",
+        "INSERT INTO t VALUES(9,"+POINT+")");
+    var table=it.comune.trieste.ouf.onboarding.application.SpatialTables.derive(source,"gpkg");
+    assertThat(table.bytes()).isEqualTo(source);
+    assertThat(table.changed()).isFalse();
+  }
+
   @Test void nativePointZmUsesTheSameTwoDimensionalPathAndQuarantine() throws Exception {
     byte[] blob=ByteBuffer.allocate(45).order(ByteOrder.LITTLE_ENDIAN)
         .put((byte)'G').put((byte)'P').put((byte)0).put((byte)1).putInt(4326)

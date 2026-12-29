@@ -20,6 +20,7 @@ public final class ManagedFileContentInspector {
   public static final String CSV = "text/csv";
   public static final String XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   public static final String GPKG = "application/geopackage+sqlite3";
+  public static final String ZIP = "application/zip";
   /** For every format but CSV, whose ceiling is in {@link CsvLimits}. */
   public static final int MAX_BYTES = 10 << 20;
   /** The largest file of any format. */
@@ -27,8 +28,9 @@ public final class ManagedFileContentInspector {
   private static final String PREFIX = "ouf.onboarding.files.";
   private static final byte[] SQLITE = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
   private static final byte[] OLE = HexFormat.of().parseHex("d0cf11e0a1b11ae1");
-  private static final Map<String,String> EXTENSIONS = Map.of(CSV, "csv", XLSX, "xlsx", ExcelTables.XLS, "xls", GPKG, "gpkg");
+  private static final Map<String,String> EXTENSIONS = Map.of(CSV, "csv", XLSX, "xlsx", ExcelTables.XLS, "xls", GPKG, "gpkg", ZIP, "zip");
   public record Format(String mediaType, int maxBytes) {
+    public boolean spatial() { return ZIP.equals(mediaType) || GPKG.equals(mediaType); }
     public boolean excel() { return XLSX.equals(mediaType) || ExcelTables.XLS.equals(mediaType); }
     public String extension() { return EXTENSIONS.get(mediaType); }
   }
@@ -96,6 +98,7 @@ public final class ManagedFileContentInspector {
   public Format uploadFormat(String header) {
     var format = requireFormat(header,true);
     if (format.excel()) requireFormat(CSV);
+    if (ZIP.equals(format.mediaType())) requireFormat(GPKG);
     return format;
   }
 
@@ -126,6 +129,7 @@ public final class ManagedFileContentInspector {
         catch (IllegalArgumentException refused) { throw CsvLimits.failure(refused); }
       }
       case XLSX -> XlsxArchive.verify(bytes, xlsx);
+      case ZIP -> checkSize(requireFormat(GPKG),SpatialTables.derive(bytes,"zip").bytes().length);
       case GPKG -> {
         if (!GeoPackageReader.hasHeader(bytes)) throw XlsxArchive.mismatch();
       }

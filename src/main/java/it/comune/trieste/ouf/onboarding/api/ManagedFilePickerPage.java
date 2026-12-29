@@ -165,10 +165,10 @@ public class ManagedFilePickerPage {
     var client = clients.loadAuthorizedClient(session.getAuthorizedClientRegistrationId(), session.getName());
     if (client == null || !"ouf-ths".equals(client.getClientRegistration().getRegistrationId()))
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "THS_SESSION_REQUIRED");
-    if (format.excel() && !FORWARD.tryAcquire()) return busy(null);
+    if ((format.excel() || format.spatial()) && !FORWARD.tryAcquire()) return busy(null,format);
     try {
       return forward(request,hash,handoff,principal,format,client,choice,declaredSize);
-    } finally { if (format.excel()) FORWARD.release(); }
+    } finally { if (format.excel() || format.spatial()) FORWARD.release(); }
   }
 
   private ResponseEntity<Map<String,String>> forward(HttpServletRequest request,String hash,UUID handoff,
@@ -189,7 +189,7 @@ public class ManagedFilePickerPage {
     try {
       connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(5000);
-      connection.setReadTimeout(format.excel() ? 60000 : 30000);
+      connection.setReadTimeout(format.excel() || format.spatial() ? 60000 : 30000);
       connection.setRequestMethod("POST");
       connection.setDoOutput(true);
       connection.setFixedLengthStreamingMode(verified.length);
@@ -204,9 +204,26 @@ public class ManagedFilePickerPage {
         target.write(verified);
       }
       int code = connection.getResponseCode();
-      if (format.excel() && code==429 && readerBusy(connection.getErrorStream())) {
+      if(format.spatial() && code==422){
+        try(var body=connection.getErrorStream()){
+          if(body!=null){
+            byte[] data=body.readNBytes(4097);
+            if(data.length<=4096){
+              var problem=json.readTree(data);
+              String reason=problem.path("code").asText();
+              if(reason.matches("ONB_SHP_[A-Z_]{1,60}")){
+                if(direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
+                var error=it.comune.trieste.ouf.onboarding.application.SpatialTables.failure(reason.substring(8));
+                return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
+                    .body(Map.of("code",reason,"detail",error.getMessage()));
+              }
+            }
+          }
+        }
+      }
+      if ((format.excel() || format.spatial()) && code==429 && readerBusy(connection.getErrorStream())) {
         if (direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
-        return busy(connection.getHeaderField("Retry-After"));
+        return busy(connection.getHeaderField("Retry-After"),format);
       }
       if (code != 201)
         throw new ResponseStatusException(HttpStatus.valueOf(code >= 400 && code < 600 ? code : 502), "GATEWAY_UPLOAD_REJECTED");
@@ -216,12 +233,19 @@ public class ManagedFilePickerPage {
         var result = json.readTree(bounded);
         if (format.excel() && !ManagedFileContentInspector.CSV.equals(result.path("media_type").asText()))
           throw new IOException("Gateway upload result missing Excel derivation");
+        if(format.spatial() && !ManagedFileContentInspector.GPKG.equals(result.path("media_type").asText()))
+          throw new IOException("Gateway upload result missing GeoPackage");
         var id = result.path("asset_id").asText();
         if (!id.matches("[0-9a-f-]{36}")) throw new IOException("Gateway upload result missing asset ID");
         if (handoff != null) handoffs.complete(handoff, UUID.fromString(id), principal.tenantId(), principal.subjectId());
-        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
-            .body(Map.of("assetId", id, "status", "STAGED", "mediaType",
-                format.excel() ? ManagedFileContentInspector.CSV : format.mediaType()));
+        var response=new java.util.LinkedHashMap<String,String>();
+        response.put("assetId",id);
+        response.put("status","STAGED");
+        response.put("mediaType",format.excel()?ManagedFileContentInspector.CSV:
+            format.spatial()?ManagedFileContentInspector.GPKG:format.mediaType());
+        if(format.spatial() && result.path("spatialNotice").isTextual())
+          response.put("spatialNotice",result.path("spatialNotice").textValue());
+        return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(response);
       }
     } finally {
       connection.disconnect();
@@ -232,15 +256,16 @@ public class ManagedFilePickerPage {
     if (body==null) return false;
     try (body) {
       byte[] bytes=body.readNBytes(4097);
-      return bytes.length<=4096 && "ONB_EXCEL_BUSY".equals(json.readTree(bytes).path("code").asText());
+      return bytes.length<=4096 && java.util.Set.of("ONB_EXCEL_BUSY","ONB_SHP_BUSY").contains(json.readTree(bytes).path("code").asText());
     }
   }
 
-  private static ResponseEntity<Map<String,String>> busy(String after) {
+  private static ResponseEntity<Map<String,String>> busy(String after,ManagedFileContentInspector.Format format) {
     var reason=ExcelTables.busy();
     return ResponseEntity.status(reason.status()).cacheControl(CacheControl.noStore())
         .header("Retry-After",after==null?"5":after)
-        .body(Map.of("code",reason.code(),"detail",reason.getMessage()));
+        .body(Map.of("code",format.spatial()?"ONB_SHP_BUSY":reason.code(),"detail",
+            format.spatial()?"Il lettore geografico è occupato. Riprova tra poco.":reason.getMessage()));
   }
 
   static byte[] verifiedBody(InputStream source, long declaredSize, ManagedFileContentInspector.Format format,
@@ -250,7 +275,7 @@ public class ManagedFilePickerPage {
     if (bytes.length == 0 || declaredSize > 0 && declaredSize != bytes.length)
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "UPLOAD_SIZE_MISMATCH");
     // The preview and the authoritative confirmation both open Excel exclusively in the child.
-    if (!format.excel()) inspector.verify(format, bytes);
+    if (!format.excel() && !ManagedFileContentInspector.ZIP.equals(format.mediaType())) inspector.verify(format, bytes);
     return bytes;
   }
 
@@ -260,9 +285,12 @@ public class ManagedFilePickerPage {
       // Extensions and MIME values come exclusively from the closed format registry.
       var formats = new java.util.LinkedHashMap<>(inspector.formats());
       if (!formats.containsKey("csv")) formats.values().removeIf(ManagedFileContentInspector.Format::excel);
+      if(!formats.containsKey("gpkg")) formats.remove("zip");
+      boolean shape=formats.containsKey("zip");
       String html = new String(body, StandardCharsets.UTF_8)
           .replace("{{formats}}", json.writeValueAsString(formats))
-          .replace("{{extensions}}", "." + String.join(",.", formats.keySet()))
+          .replace("{{extensions}}", "." + String.join(",.", formats.keySet())+(shape?",.shp,.shx,.dbf,.prj,.cpg":""))
+          .replace("{{shapeHint}}",shape?"<p>Shapefile: seleziona uno ZIP oppure insieme .shp, .shx, .dbf e .prj con lo stesso nome. Aggiungi .cpg se disponibile.</p>":"")
           .replace("{{labels}}", String.join(", ", formats.keySet()).toUpperCase(java.util.Locale.ROOT));
       body = html.getBytes(StandardCharsets.UTF_8);
     }

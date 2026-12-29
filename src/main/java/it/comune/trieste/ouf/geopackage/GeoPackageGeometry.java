@@ -40,6 +40,36 @@ final class GeoPackageGeometry {
     }
   }
 
+  // Validate counts, depth and ring closure before allowing JTS to allocate coordinate arrays.
+  static org.locationtech.jts.geom.Geometry decode(byte[] bytes,int srid,SpatialLayer layer)
+      throws org.locationtech.jts.io.ParseException {
+    if(bytes.length>1<<20) throw GeoPackageReader.Failure.limit("gpkg.max-geometry-bytes");
+    var input=ByteBuffer.wrap(bytes);
+    if(input.get()!='G' || input.get()!='P' || input.get()!=0) throw invalid();
+    int flags=Byte.toUnsignedInt(input.get()), envelope=(flags>>1)&7;
+    if((flags&0xe0)!=0 || envelope>4) throw invalid();
+    input.order((flags&1)==1?ByteOrder.LITTLE_ENDIAN:ByteOrder.BIG_ENDIAN);
+    if(input.getInt()!=srid) throw new GeoPackageReader.Failure("GPKG_CRS_UNDECLARED");
+    layer.z|=envelope==2 || envelope==4;
+    layer.m|=envelope==3 || envelope==4;
+    if((flags&16)!=0) return null;
+    int doubles=switch(envelope){case 0->0;case 1->4;case 4->8;default->6;};
+    for(int i=0;i<doubles;i++) input.getDouble();
+    var parser=new GeoPackageGeometry(input,null,false);
+    parser.layer=layer;
+    int start=input.position();
+    var node=parser.wkb(1);
+    if(input.hasRemaining() || !"GEOMETRY".equals(layer.geometryType)
+        && !node.type().equalsIgnoreCase(layer.geometryType)) throw invalid();
+    return new org.locationtech.jts.io.WKBReader().read(java.util.Arrays.copyOfRange(bytes,start,bytes.length));
+  }
+
+  private SpatialLayer layer;
+  private int extra;
+  private void skipExtra(){
+    for(int i=0;i<extra;i++) input.getDouble();
+  }
+
   private record Node(String type,Object contents) {
     Map<String,Object> json() {
       return Map.of("type",type,"GeometryCollection".equals(type)?"geometries":"coordinates",contents);
@@ -64,7 +94,16 @@ final class GeoPackageGeometry {
     if(order>1) throw invalid();
     input.order(order==1?ByteOrder.LITTLE_ENDIAN:ByteOrder.BIG_ENDIAN);
     int type=input.getInt();
-    if((type&0xc0000000)!=0 || type>=1000 && type<4000) throw new GeoPackageReader.Failure(DIMENSIONS);
+    if(layer!=null){
+      int dimensions=(type&0x3fffffff)/1000;
+      if(dimensions>3) throw invalid();
+      boolean z=(dimensions&1)!=0 || (type&0x80000000)!=0;
+      boolean m=(dimensions&2)!=0 || (type&0x40000000)!=0;
+      layer.z|=z;
+      layer.m|=m;
+      extra=(z?1:0)+(m?1:0);
+      type=(type&0x3fffffff)%1000;
+    } else if((type&0xc0000000)!=0 || type>=1000 && type<4000) throw new GeoPackageReader.Failure(DIMENSIONS);
     if(type<1 || type>TYPES.size()) throw invalid();
     Object coordinates=switch(type) {
       case 1 -> point();
@@ -105,6 +144,7 @@ final class GeoPackageGeometry {
       consume();
       vertices++;
       double x=ordinate(input),y=ordinate(input);
+      skipExtra();
       if(i==0) { firstX=x; firstY=y; }
       if(ring && i==count-1 && (x!=firstX || y!=firstY)) throw invalid();
       if(materialize) points.add(position(x,y));
@@ -116,6 +156,7 @@ final class GeoPackageGeometry {
     consume();
     vertices++;
     double x=ordinate(input),y=ordinate(input);
+    skipExtra();
     return materialize?position(x,y):null;
   }
 

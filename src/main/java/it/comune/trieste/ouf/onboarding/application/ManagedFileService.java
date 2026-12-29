@@ -176,7 +176,7 @@ public class ManagedFileService {
     try { evidence=json.writeValueAsString(origin); }
     catch (JsonProcessingException e) { throw new IllegalStateException("ONB_EXCEL_ORIGIN_INVALID"); }
     return tx.execute(status->{
-      lockExcel(ref);
+      lockDerived(ref);
       var asset=registerOwned(null,ref,origin.tableHash(),ManagedFileContentInspector.CSV,csv.length,
           subject,"retention://managed-files/30d",tenant,displayName);
       db.sql("insert into ouf_onboarding.excel_table(asset_id,original,origin) values (:id,:bytes,cast(:origin as jsonb))")
@@ -185,25 +185,56 @@ public class ManagedFileService {
     });
   }
 
-  private void lockExcel(String ref) {
+  public Map<String,Object> registerSpatial(String ref,byte[] original,SpatialTables.Table table,String subject,
+                                            String tenant,String displayName) {
+    var origin=table.origin();
+    var bytes=table.bytes();
+    if(!RowCsv.digest(original).equals(origin.originalHash()) || !RowCsv.digest(bytes).equals(origin.tableHash())
+        || !SpatialTables.VERSION.equals(origin.reader())) throw SpatialTables.failure("HASH_MISMATCH");
+    String evidence;
+    try { evidence=json.writeValueAsString(origin); }
+    catch(JsonProcessingException e){ throw new IllegalStateException("ONB_SPATIAL_ORIGIN_INVALID"); }
+    return tx.execute(status->{
+      lockDerived(ref);
+      var asset=registerOwned(null,ref,origin.tableHash(),ManagedFileContentInspector.GPKG,bytes.length,
+          subject,"retention://managed-files/30d",tenant,displayName);
+      if(table.changed()){
+        db.sql("insert into ouf_onboarding.spatial_table(asset_id,original,origin) values (:id,:bytes,cast(:origin as jsonb))")
+            .param("id",asset.get("asset_id")).param("bytes",original,Types.BINARY).param("origin",evidence).update();
+      }
+      return asset;
+    });
+  }
+
+  private void lockDerived(String ref) {
     db.sql("select 1 from pg_advisory_xact_lock(hashtextextended(:r,125))")
         .param("r",ref).query(Integer.class).single();
   }
 
   /** MinIO allocates a fresh reference per put. Never delete on an unavailable or conflicting record. */
   public Optional<Map<String,Object>> reconcileExcel(String ref,ExcelTables.Origin origin,String subject,String tenant) {
+    return reconcileDerived(ref,origin.originalHash(),origin.tableHash(),subject,tenant,false);
+  }
+
+  public Optional<Map<String,Object>> reconcileSpatial(String ref,SpatialTables.Origin origin,String subject,String tenant) {
+    return reconcileDerived(ref,origin.originalHash(),origin.tableHash(),subject,tenant,true);
+  }
+
+  private Optional<Map<String,Object>> reconcileDerived(String ref,String originalHash,String tableHash,String subject,
+                                                        String tenant,boolean spatial) {
     return tx.execute(status->{
-      lockExcel(ref);
+      lockDerived(ref);
       var records=db.sql("""
           select a.asset_id,a.media_type,a.content_hash,a.uploaded_by,a.tenant_id,e.origin->>'originalHash' as original_hash
-          from ouf_onboarding.managed_file_asset a left join ouf_onboarding.excel_table e using(asset_id)
+          from ouf_onboarding.managed_file_asset a left join ouf_onboarding.%s e using(asset_id)
           where a.staging_ref=:r
-          """).param("r",ref).query().listOfRows();
+          """.formatted(spatial?"spatial_table":"excel_table")).param("r",ref).query().listOfRows();
       if (records.isEmpty()) return Optional.empty();
       var row=records.getFirst();
       if (records.size()!=1 || !Objects.equals(row.get("uploaded_by"),subject) || !Objects.equals(row.get("tenant_id"),tenant)
-          || !origin.tableHash().equals(row.get("content_hash")) || !origin.originalHash().equals(row.get("original_hash")))
-        throw conflict("ONB_FILE_OWNER_BINDING_CONFLICT","Excel registration requires reconciliation");
+          || !tableHash.equals(row.get("content_hash"))
+          || !Objects.equals(spatial && originalHash.equals(tableHash)?null:originalHash,row.get("original_hash")))
+        throw conflict("ONB_FILE_OWNER_BINDING_CONFLICT","Derived file registration requires reconciliation");
       return Optional.of(Map.of("asset_id",row.get("asset_id"),"media_type",row.get("media_type")));
     });
   }
@@ -213,6 +244,8 @@ public class ManagedFileService {
       throw invalid("ONB_FILE_NAME_INVALID","Invalid file display name");
   }
   private Map<String,Object> registerBound(String sourceId,String stagingRef,String contentHash,String mediaType,long size,String uploadedBy,String retentionRef,String tenant,String displayName){
+    if(ManagedFileContentInspector.ZIP.equalsIgnoreCase(mediaType))
+      throw invalid("ONB_SHP_CONTENT_REQUIRED","Carica i componenti dello Shapefile per verificarne il contenuto.");
     if(!stagingRef.startsWith("object://"))throw invalid("ONB_STAGING_REF_INVALID","stagingRef must use object://");if(size<1||size>ManagedFileContentInspector.ceiling(mediaType))throw invalid("ONB_FILE_SIZE_INVALID","File exceeds the deterministic profiling limit");UUID id=UUID.randomUUID();
     return tx.execute(status->{
       db.sql("insert into ouf_onboarding.managed_file_asset(asset_id,source_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id,display_name) values(:i,:s,:r,:h,:m,:z,:u,:x,:t,:name) on conflict(staging_ref,content_hash) do nothing")
@@ -229,6 +262,17 @@ public class ManagedFileService {
     return registerDelegatedUpload(tenant,subject,fileId,key,hash,size,ManagedFileContentInspector.CSV,put);
   }
   public Map<String,Object> registerDelegatedUpload(String tenant,String subject,String fileId,String key,String hash,long size,String mediaType,java.util.function.Supplier<String> put){
+    return delegated(tenant,subject,fileId,key,hash,size,mediaType,put,null,null);
+  }
+
+  public Map<String,Object> registerDelegatedSpatial(String tenant,String subject,String fileId,String key,
+      byte[] original,SpatialTables.Table table,java.util.function.Supplier<String> put) {
+    return delegated(tenant,subject,fileId,key,table.origin().originalHash(),original.length,
+        ManagedFileContentInspector.GPKG,put,original,table);
+  }
+
+  private Map<String,Object> delegated(String tenant,String subject,String fileId,String key,String hash,long size,
+      String mediaType,java.util.function.Supplier<String> put,byte[] original,SpatialTables.Table table){
     if(tenant==null||tenant.isBlank()||subject==null||subject.isBlank()||fileId==null||!fileId.matches("file_[A-Za-z0-9_-]{1,128}")
         ||key==null||!key.matches("[A-Za-z0-9_.:-]{1,128}")||hash==null||!hash.matches("sha256:[0-9a-f]{64}")
         ||size<1||size>ManagedFileContentInspector.ceiling(mediaType))throw invalid("ONB_FILE_UPLOAD_INVALID","Invalid delegated upload metadata");
@@ -242,12 +286,14 @@ public class ManagedFileService {
         if(!fileId.equals(row.get("file_id"))||!hash.equals(row.get("content_hash"))||size!=((Number)row.get("size_bytes")).longValue())
           throw conflict("ONB_FILE_UPLOAD_IDEMPOTENCY_CONFLICT","Idempotency key used for different file content or identity");
         var existing=asset((UUID)row.get("asset_id"));
-        if(!Objects.equals(mediaType,existing.get("media_type")))
+        if(!Objects.equals(mediaType,existing.get("media_type"))
+            || table!=null && !Objects.equals(table.origin().tableHash(),existing.get("content_hash")))
           throw conflict("ONB_FILE_UPLOAD_IDEMPOTENCY_CONFLICT","Idempotency key used for a different media type");
         return Map.<String,Object>of("assetId",row.get("asset_id"),"status",existing.get("status"));
       }
       String ref=put.get();
-      var asset=registerOwned(null,ref,hash,mediaType,size,subject,"retention://managed-files/30d",tenant);
+      var asset=table==null?registerOwned(null,ref,hash,mediaType,size,subject,"retention://managed-files/30d",tenant)
+          :registerSpatial(ref,original,table,subject,tenant,null);
       db.sql("insert into ouf_onboarding.managed_file_upload_attempt(tenant_id,subject_id,file_id,idempotency_key,content_hash,size_bytes,asset_id) values(:t,:s,:f,:k,:h,:z,:a)")
           .param("t",tenant).param("s",subject).param("f",fileId).param("k",key).param("h",hash).param("z",size).param("a",asset.get("asset_id")).update();
       return Map.<String,Object>of("assetId",asset.get("asset_id"),"status","STAGED");

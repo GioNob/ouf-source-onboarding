@@ -1,6 +1,7 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
+import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileStagingStore;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
@@ -30,7 +31,7 @@ public class ManagedFileDelegatedUploadApi {
   }
   // The fallback lets the owner return its governed 415 for a disabled or unknown format.
   @PostMapping(path="/api/internal/v1/onboarding/managed-file-mcp/upload", consumes={ManagedFileContentInspector.CSV,
-      ManagedFileContentInspector.XLSX, ManagedFileContentInspector.GPKG, "*/*"})
+      ManagedFileContentInspector.XLSX, ManagedFileContentInspector.GPKG, ManagedFileContentInspector.ZIP, "*/*"})
   public ResponseEntity<Map<String,Object>> upload(HttpServletRequest request) throws IOException {
     var delegated=receipts.verifyManagedUpload(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),request.getContentType());
     var format=inspector.requireFormat(delegated.mediaType());
@@ -38,7 +39,7 @@ public class ManagedFileDelegatedUploadApi {
     if(request.getContentLengthLong()!=delegated.expectedLength())
       throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_FILE_SIZE_MISMATCH","Declared upload size differs from signed size");
     Path spool=Files.createTempFile("ouf-delegated-intake-",".upload");
-    try {
+    try (var spatial=format.spatial()?SpatialTables.reserve():null) {
       var digest=MessageDigest.getInstance("SHA-256");long size=0;
       try(var input=request.getInputStream();var output=Files.newOutputStream(spool)){
         byte[] chunk=new byte[64*1024];
@@ -53,7 +54,33 @@ public class ManagedFileDelegatedUploadApi {
         throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_FILE_HASH_MISMATCH","Upload checksum mismatch");
       final long checkedSize=size;
       var principal=delegated.principal();
-      Map<String,Object> asset=files.registerDelegatedUpload(principal.tenantId(),principal.subjectId(),delegated.fileId(),
+      Map<String,Object> asset;
+      if(format.spatial()){
+        var output=inspector.requireFormat(ManagedFileContentInspector.GPKG);
+        byte[] original=Files.readAllBytes(spool);
+        var table=spatial.read(original,format.extension());
+        byte[] derived=table.bytes();
+        inspector.verify(output,derived);
+        String[] written={null};
+        try {
+          asset=files.registerDelegatedSpatial(principal.tenantId(),principal.subjectId(),delegated.fileId(),
+              delegated.idempotencyKey(),original,table,()->{
+                try {
+                  return written[0]=storage.put(new java.io.ByteArrayInputStream(derived),derived.length,output.mediaType());
+                } catch(IOException e){
+                  throw new DomainFailure(HttpStatus.BAD_GATEWAY,"ONB_STAGING_WRITE_FAILED","Managed file staging write failed");
+                }
+              });
+        } catch(RuntimeException failure){
+          if(written[0]==null) throw failure;
+          var committed=files.reconcileSpatial(written[0],table.origin(),principal.subjectId(),principal.tenantId());
+          if(committed.isEmpty()){
+            storage.delete(written[0]);
+            throw failure;
+          }
+          asset=Map.of("assetId",committed.get().get("asset_id"),"status","STAGED");
+        }
+      } else asset=files.registerDelegatedUpload(principal.tenantId(),principal.subjectId(),delegated.fileId(),
           delegated.idempotencyKey(),delegated.expectedHash(),checkedSize,format.mediaType(),()->{
             try {
               inspector.verify(format,Files.readAllBytes(spool));

@@ -109,9 +109,10 @@ paths:
           application/vnd.ms-excel: {schema: {type: string, format: binary}}
           application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
           application/geopackage+sqlite3: {schema: {type: string, format: binary}}
+          application/zip: {schema: {type: string, format: binary, description: "Solo Shapefile verificati e convertiti in GeoPackage"}}
       responses:
         '201': {description: Managed file staged}
-        '429': {description: Excel reader is busy. No file was staged.}
+        '429': {description: Excel or spatial reader is busy. No file was staged.}
         '415': {description: ONB_FILE_MEDIA_TYPE_UNSUPPORTED}
         '422': {description: "Media type mismatch, invalid length or hash, or ONB_FILE_LIMIT_EXCEEDED with the limit name"}
         default: {$ref: '#/components/responses/Problem'}
@@ -128,6 +129,7 @@ paths:
           text/csv: {schema: {type: string, format: binary}}
           application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {schema: {type: string, format: binary}}
           application/geopackage+sqlite3: {schema: {type: string, format: binary}}
+          application/zip: {schema: {type: string, format: binary, description: "Solo Shapefile verificati e convertiti in GeoPackage"}}
       responses:
         '201': {description: Managed file staged}
         '403': {description: ONB_MANAGED_FILE_RECEIPT_INVALID}
@@ -138,6 +140,7 @@ paths:
   /managed-files:
     post:
       operationId: registerManagedFile
+      description: Register a staged object. Shapefile ZIP requires the binary upload endpoint for conversion.
       summary: Register a file already uploaded to governed staging
       x-ouf-mcp-capability: ouf.managed-source.file.upload
       requestBody:
@@ -1052,7 +1055,7 @@ components:
         contentHash: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
         mediaType:
           type: string
-          enum: [text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/geopackage+sqlite3, application/x-msaccess, application/vnd.ms-access, application/zip]
+          enum: [text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/geopackage+sqlite3, application/x-msaccess, application/vnd.ms-access]
         sizeBytes: {type: integer, minimum: 1, maximum: 10485760}
         retentionRef: {type: string, minLength: 1}
     ManagedFileAsset:

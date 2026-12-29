@@ -213,3 +213,44 @@ test('dopo il caricamento dalla chat indica cosa scrivere', async () => {
   assert.equal(turn,'uploaded');
   assert.doesNotMatch(status, /automaticamente/);
 });
+
+test('five components use the upload form and show the spatial receipt',async()=>{
+  const {webcrypto}=await import('node:crypto');
+  const parts=['SHP','shx','DbF','prj','CPG'].map(ext=>new File([ext],'map.'+ext));
+  const formats={zip:{mediaType:'application/zip',maxBytes:4096}};
+  let submit,body;
+  const elements={
+    upload:{addEventListener:(_,handler)=>{submit=handler;}},
+    file:{files:parts,dataset:{formats:JSON.stringify(formats)}},
+    status:{},send:{},result:{}
+  };
+  const session={turn(){},fetch:async(path,options)=>{
+    if(path.endsWith('/session'))return {ok:true,json:async()=>({csrfToken:'fixture',csrfHeader:'X-CSRF'})};
+    body=options.body;
+    assert.equal(options.headers['Content-Type'],'application/zip');
+    return {ok:true,json:async()=>({assetId:'00000000-0000-4000-8000-000000000001',spatialNotice:'Quote Z'})};
+  }};
+  runInNewContext(script,{document:{getElementById:id=>elements[id]},URLSearchParams,File,TextEncoder,
+    window:{location:{search:''}},crypto:webcrypto,ThsSession:session});
+  await submit({preventDefault(){}});
+  assert.equal(body.name,'map.zip');
+  assert.match(elements.status.textContent,/Quote Z/);
+});
+
+test('a rejected ZIP explains the mismatched index and frees the form',async()=>{
+  const formats={zip:{mediaType:'application/zip',maxBytes:4096}};
+  let submit;
+  const elements={
+    upload:{addEventListener:(_,handler)=>{submit=handler;}},
+    file:{files:[new File(['fixture'],'map.zip')],dataset:{formats:JSON.stringify(formats)}},
+    status:{},send:{},result:{}
+  };
+  const session={turn(){},fetch:async path=>path.endsWith('/session')
+    ?{ok:true,json:async()=>({csrfToken:'fixture',csrfHeader:'X-CSRF'})}
+    :{ok:false,status:422,json:async()=>({code:'ONB_SHP_INDEX_MISMATCH',detail:'INDEX_MISMATCH'})}};
+  runInNewContext(script,{document:{getElementById:id=>elements[id]},URLSearchParams,
+    window:{location:{search:''}},crypto:webcrypto,ThsSession:session});
+  await submit({preventDefault(){}});
+  assert.match(elements.status.textContent,/\.shx.*\.shp/);
+  assert.equal(elements.send.disabled,false);
+});

@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.geopackage;
 
+import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 import java.io.IOException;
 import java.nio.*;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +60,11 @@ public final class GeoPackageReader implements AutoCloseable {
     return new GeoPackageReader(source);
   }
 
-  private GeoPackageReader(Supplier<byte[]> source) {
+  static GeoPackageReader inMemory(byte[] bytes) { return new GeoPackageReader(()->bytes,true); }
+
+  private GeoPackageReader(Supplier<byte[]> source) { this(source,false); }
+
+  private GeoPackageReader(Supplier<byte[]> source,boolean memory) {
     budget=new GeoPackageBudget();
     byte[] bytes;
     try {
@@ -74,14 +79,19 @@ public final class GeoPackageReader implements AutoCloseable {
     fileBytes=bytes.length;
     try {
       budget.check(bytes.length);
-      file=PrivateGeoPackageFile.create();
-      Files.write(file,bytes,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
+      if(!memory){
+        file=PrivateGeoPackageFile.create();
+        Files.write(file,bytes,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
+      }
       var config=new SQLiteConfig();
-      config.setReadOnly(true);
+      config.setReadOnly(!memory);
       config.setOpenMode(SQLiteOpenMode.OPEN_URI);
       config.enableLoadExtension(false);
       config.setBusyTimeout(0);
-      db=DriverManager.getConnection("jdbc:sqlite:"+file.toUri().toASCIIString()+"?mode=ro&immutable=1",config.toProperties());
+      if(memory){
+        db=DriverManager.getConnection("jdbc:sqlite::memory:",config.toProperties());
+        ((org.sqlite.SQLiteConnection)db).deserialize("main",bytes);
+      } else db=DriverManager.getConnection("jdbc:sqlite:"+file.toUri().toASCIIString()+"?mode=ro&immutable=1",config.toProperties());
       ProgressHandler.setHandler(db,1000,new ProgressHandler() {
         @Override protected int progress() { return budget.progress(); }
       });
@@ -89,7 +99,7 @@ public final class GeoPackageReader implements AutoCloseable {
         budget.execute(() -> statement.execute("PRAGMA trusted_schema=OFF"));
         budget.execute(() -> statement.execute("PRAGMA query_only=ON"));
         budget.execute(() -> statement.execute("PRAGMA cache_size=-2048"));
-        if(!db.isReadOnly() || pragma(statement,"PRAGMA query_only")!=1 || pragma(statement,"PRAGMA trusted_schema")!=0)
+        if((!memory && !db.isReadOnly()) || pragma(statement,"PRAGMA query_only")!=1 || pragma(statement,"PRAGMA trusted_schema")!=0)
           throw invalid();
       }
     } catch(IOException | SQLException | RuntimeException | Error e) {
@@ -151,6 +161,10 @@ public final class GeoPackageReader implements AutoCloseable {
   }
 
   public List<LayerProfile> inventory() {
+    return inventory(false);
+  }
+
+  private List<LayerProfile> inventory(boolean normalize) {
     if(inventory!=null) return inventory;
     try {
       requireOrdinary("gpkg_contents");
@@ -181,7 +195,7 @@ public final class GeoPackageReader implements AutoCloseable {
       var result=new ArrayList<LayerProfile>();
       for(var content:contents) {
         budget.check(1 << 16);
-        result.add(classify(content,declarations,declaredSrs,spatialRefs));
+        result.add(classify(content,declarations,declaredSrs,spatialRefs,normalize));
       }
       return inventory=List.copyOf(result);
     } catch(SQLException e) {
@@ -190,7 +204,7 @@ public final class GeoPackageReader implements AutoCloseable {
     }
   }
 
-  private LayerProfile classify(Content content,boolean hasDeclarations,boolean declaredSrs,boolean hasSpatialRefs) throws SQLException {
+  private LayerProfile classify(Content content,boolean hasDeclarations,boolean declaredSrs,boolean hasSpatialRefs,boolean normalize) throws SQLException {
     String name=content.name();
     if(!hasDeclarations || !ordinary(name)) return rejected(name,METADATA);
     var fields=columns(name);
@@ -198,8 +212,8 @@ public final class GeoPackageReader implements AutoCloseable {
     if(declared.isEmpty()) return rejected(name,METADATA);
     if(declared.size()>1) return rejected(name,"GPKG_MULTIPLE_GEOMETRY_COLUMNS");
     var geometry=declared.getFirst();
-    if(geometry.z()!=0 || geometry.m()!=0) return rejected(name,DIMENSIONS);
-    var scan=scan(name,geometry);
+    if(!normalize && (geometry.z()!=0 || geometry.m()!=0)) return rejected(name,DIMENSIONS);
+    var scan=normalize?new Scan(0,null):scan(name,geometry);
     if(DIMENSIONS.equals(scan.rejection())) return rejected(name,DIMENSIONS);
     var keys=fields.stream().filter(Column::primaryKey).toList();
     if(keys.size()!=1 || !"INTEGER".equalsIgnoreCase(keys.getFirst().type()))
@@ -211,6 +225,88 @@ public final class GeoPackageReader implements AutoCloseable {
     if(!TYPES.contains(geometry.type())) return rejected(name,INVALID_GEOMETRY);
     return new LayerProfile(name,new Layer(name,geometry.column(),geometry.type(),geometry.srs(),crs,fields,
         keys.getFirst().name()),null,scan.count(),content.extent());
+  }
+
+  // Called only on an isolated, query-only connection. Preserve an already usable 2D file byte for byte.
+  boolean normalize(GeoPackageWriter writer,List<SpatialTables.Layer> origins)
+      throws SQLException {
+    boolean changed=false;
+    var converted=new ArrayList<SpatialLayer>();
+    for(var profile:inventory(true)){
+      if(profile.rejection()!=null){
+        // Keep the normal per-layer rejection in an unchanged package. If another layer needs
+        // conversion, retain the unavailable source and its reason in the private evidence.
+        origins.add(new SpatialTables.Layer(profile.name(),null,0,null,null,List.of(),
+            List.of("Layer non leggibile, conservato nell’originale ("+profile.rejection()+").")));
+        continue;
+      }
+      var layer=profile.layer();
+      var declaration=declarations(layer.name(),layer.columns(),true).getFirst();
+      int code=Integer.parseInt(layer.crs().substring(5));
+      String definition="undefined";
+      if(hasColumns(columns("gpkg_spatial_ref_sys"),"definition")){
+        try(var p=prepare("select "+text("definition",16384)+" from main.gpkg_spatial_ref_sys where srs_id=?")){
+          p.setInt(1,layer.srsId());
+          try(var rs=budget.execute(p::executeQuery)){
+            if(next(rs)) definition=Objects.toString(rs.getString(1),"undefined");
+          }
+        }
+      }
+      var target=new SpatialLayer(layer.name(),layer.name(),layer.geometryType(),code,definition,"UTF-8");
+      target.key=target.unique(layer.primaryKey());
+      target.geometryColumn=target.unique(layer.geometryColumn());
+      if(declaration.z()<0 || declaration.z()>2 || declaration.m()<0 || declaration.m()>2)
+        throw new Failure("GPKG_DIMENSIONS_INVALID");
+      target.z=declaration.z()!=0;
+      target.m=declaration.m()!=0;
+      for(var c:layer.columns()){
+        if(c.primaryKey() || c.name().equals(layer.geometryColumn())) continue;
+        target.columns.add(target.unique(c.name()));
+        // Never interpolate a type expression from an untrusted SQLite schema.
+        target.types.add(switch(c.type().toUpperCase(Locale.ROOT)){
+          case "INT","INTEGER","TINYINT","SMALLINT","MEDIUMINT" -> "INTEGER";
+          case "REAL","FLOAT","DOUBLE" -> "REAL";
+          case "DATE","DATETIME","BOOLEAN","BLOB" -> c.type().toUpperCase(Locale.ROOT);
+          default -> "TEXT";
+        });
+      }
+      var projection=new ArrayList<String>();
+      projection.add(quote(layer.primaryKey()));
+      projection.add(quote(layer.geometryColumn()));
+      for(var column:target.columns) projection.add(quote(column));
+      try(var statement=db.createStatement();
+          var rows=query(statement,"select "+String.join(",",projection)+" from main."+quote(layer.name())+
+              " order by "+quote(layer.primaryKey())+" limit "+(MAX_ROWS+1))){
+        int count=0;
+        while(next(rows)){
+          if(++count>MAX_ROWS) throw Failure.limit("gpkg.max-features");
+          budget.check(2L*fileBytes);
+          long id=rows.getLong(1);
+          if(rows.wasNull()) throw new Failure("GPKG_PRIMARY_KEY_INVALID");
+          Object value=rows.getObject(2);
+          if(value==null){target.issue(id,"GEOMETRY_MISSING");continue;}
+          if(!(value instanceof byte[] bytes)){target.issue(id,"GEOMETRY_INVALID");continue;}
+          var attributes=new ArrayList<Object>(target.columns.size());
+          for(int i=0;i<target.columns.size();i++) attributes.add(rows.getObject(i+3));
+          try {
+            var geometry=GeoPackageGeometry.decode(bytes,layer.srsId(),target);
+            if(geometry==null) target.issue(id,"GEOMETRY_EMPTY");
+            else target.add(id,attributes,geometry);
+          } catch(Failure e){
+            if(e.limit()!=null) throw e;
+            target.issue(id,e.getMessage());
+          } catch(org.locationtech.jts.io.ParseException | BufferUnderflowException | IllegalArgumentException |
+                  IndexOutOfBoundsException | org.locationtech.jts.geom.TopologyException bad){
+            target.issue(id,"GEOMETRY_INVALID");
+          }
+        }
+      }
+      changed|=target.z || target.m || !target.issues.isEmpty();
+      origins.add(target.finish());
+      converted.add(target);
+    }
+    if(changed) for(var target:converted) writer.write(target);
+    return changed;
   }
 
   private static LayerProfile rejected(String name,String reason) {

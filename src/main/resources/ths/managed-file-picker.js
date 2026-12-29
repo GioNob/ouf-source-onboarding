@@ -345,11 +345,40 @@ form.addEventListener('submit', async event => {
     };
     const response=workbook?await excelRequest(uploadPath,options,'confirm:'+proposal.fingerprint):await ThsSession.fetch(uploadPath,options);
     if (!response) return;
+    if (response.status===429 && (extension==='zip' || extension==='gpkg')) {
+      const problem=await response.json().catch(()=>null);
+      if (problem?.code==='ONB_SHP_BUSY') {
+        receipt(false);
+        status.textContent='Il lettore geografico è occupato. Riprova tra poco.';
+        return ThsSession.turn('file',status.textContent);
+      }
+    }
     if (response.status === 422) {
       const problem = await response.json().catch(() => null);
       if (/^ONB_SHP_[A-Z_]+$/.test(problem?.code) && typeof problem.detail==='string') {
         receipt(false);
-        status.textContent=problem.detail;
+        const reasons={
+          ZIP_INVALID:'Lo ZIP è danneggiato o incompleto. Crea un nuovo archivio con i componenti originali.',
+          EXPANDED_SIZE:'Lo ZIP supera i limiti di espansione. Dividi i layer in più archivi.',
+          ENTRY_LIMIT:'Lo ZIP contiene più di 512 voci.',
+          LAYER_LIMIT:'Lo ZIP contiene più di 64 layer.',
+          OUTPUT_LIMIT:'Il GeoPackage o la sua provenienza superano i limiti di caricamento.',
+          INDEX_MISMATCH:'L’indice .shx non corrisponde al file .shp.',
+          RECORD_COUNT_MISMATCH:'Verifica che .shx e .dbf abbiano lo stesso numero di righe, fino a 10.000 per layer.',
+          SHAPE_TYPE:'Tipo di geometria non gestito o diverso tra .shp e .shx.',
+          HEADER_INVALID:'Intestazione .shp, .shx o .dbf incompleta.',
+          LENGTH_INVALID:'La lunghezza di .shp o .shx non corrisponde a quella dichiarata.',
+          DBF_HEADER:'Intestazione della tabella .dbf non valida.',
+          DBF_FIELD:'Tipo o larghezza di un campo .dbf non gestiti.',
+          DBF_LENGTH:'La lunghezza delle righe .dbf non corrisponde ai campi dichiarati.',
+          DBF_COLUMN:'Nome di colonna .dbf non valido.',
+          DBF_RECORD:'Riga .dbf non leggibile. Verifica anche la codifica.',
+          CPG_SIZE:'Il file .cpg supera 256 byte.',
+          CRS_SIZE:'Il file .prj supera 16 KiB.',
+          CRS_CATALOG:'Catalogo EPSG locale non disponibile.',
+          GPKG_WRITE:'Scrittura del GeoPackage non riuscita.'
+        };
+        status.textContent=reasons[problem.code.slice(8)] || problem.detail;
         return ThsSession.turn('file',status.textContent);
       }
       if (problem?.limit === 'csv.counts' && typeof problem.detail === 'string') {
@@ -369,9 +398,10 @@ form.addEventListener('submit', async event => {
       }
       throw new Error('HTTP_' + response.status);
     }
-    const {assetId}=await response.json();
+    const {assetId,spatialNotice}=await response.json();
     if (!/^[0-9a-f-]{36}$/.test(assetId ?? '')) throw new Error('RESPONSE');
     uploaded(assetId);
+    if (spatialNotice) status.textContent+=' '+spatialNotice;
   } catch (error) {
     ThsSession.turn?.('unknown');
     status.textContent=uncertain?'Caricamento da verificare. Non inviare di nuovo il file.':'Non ho inviato il file. Verifica la sessione.';
