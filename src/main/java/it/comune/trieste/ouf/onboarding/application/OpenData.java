@@ -122,7 +122,11 @@ public final class OpenData {
         && body.get("baseHash").equals(state.get("stateHash")) && visible.get("stateHash").equals(body.get("visibilityHash")));
   }
 
-  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes) {
+  ObjectNode post(PrincipalContext actor,String action,byte[] bytes) {
+    return post(actor,action,bytes,id->null);
+  }
+
+  public ObjectNode post(PrincipalContext actor,String action,byte[] bytes,java.util.function.Function<UUID,JsonNode> verify) {
     var body=parseBody(bytes);
     var practice=uuid(body.get("practice"));
     var id=uuid(body.path("commandId"));
@@ -135,6 +139,7 @@ public final class OpenData {
         && (approve || "REJECT".equals(body.path("decision").asText())),OpenDataRule.INVALID);
     var plan=prepare || approve?visibility.plan(initial):null;
     var families=plan==null?null:delivery.families(plan.model);
+    var terms=plan==null?null:verify.apply(practice);
     return delivery.tx.execute(status->{
       var p=owner(actor,practice,true);
       fresh(delivery.imported() && p.ref().equals(initial.ref()));
@@ -173,6 +178,7 @@ public final class OpenData {
           var input=body.required("input");
           var removed=body.has("removed")?body.get("removed"):JSON.createArrayNode();
           var rule=form.build(input,j.path("signals"),OpenDataRows.proof(j,input,removed));
+          if(terms!=null) OpenDataRule.bindTerms(rule,plan.model,terms);
           OpenDataRows.remember(j,rule);
           if("UNKNOWN".equals(input.path("territorial").asText()) || "UNKNOWN".equals(input.path("hvd").asText()))
             review=delivery.config.reviewOffice();
@@ -196,6 +202,7 @@ public final class OpenData {
             var proof=OpenDataRows.proof(j,input,j.required("removed"));
             var rebuilt=new OpenDataRule(plan,visible,families,j.path("signals"))
                 .build(input,j.path("signals"),proof);
+            if(terms!=null) OpenDataRule.bindTerms(rebuilt,plan.model,terms);
             fresh(rebuilt.equals(j.get("rule")) && OpenDataRule.ready(rebuilt,state.path("draft")));
             j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,state.at("/draft/number").asLong(),
                 "APPROVE",null,j.get("draftHash").asText(),id,now));

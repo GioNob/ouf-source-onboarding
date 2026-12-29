@@ -54,7 +54,7 @@ final class CsvMeaningCatalog {
     return updated;
   }
 
-  private static ObjectNode lookup(List<String> ids,RowSemantic.Release release,Function<ObjectNode,ObjectNode> resolve) {
+  static ObjectNode lookup(List<String> ids,RowSemantic.Release release,Function<ObjectNode,ObjectNode> resolve) {
     var result=JSON.createObjectNode();
     for (int i=0;i<ids.size();i+=512)
       collect(ids.subList(i,Math.min(i+512,ids.size())),release,resolve,result);

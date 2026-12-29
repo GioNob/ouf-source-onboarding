@@ -207,7 +207,7 @@ public class PublishedDataThsApi {
       var term=card.path("verifiedTerms").path(iri);
       String label=term.path("labelIt").asText("");
       columns.add(shorten(label.isBlank()?saved.fields().get(iri):label,120));
-      descriptions.add(shorten(term.path("descriptionIt").asText(""),240));
+      descriptions.add(shorten((PublishedReviewTerms.caption(term)+" "+term.path("descriptionIt").asText("")).strip(),240));
       verified.add(!label.isBlank());
     }
     var linked=out.putArray("linkedColumns");

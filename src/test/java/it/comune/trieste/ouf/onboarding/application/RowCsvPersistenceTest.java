@@ -836,6 +836,70 @@ class RowCsvPersistenceTest {
     return csv.meanings(human,challenge,scope.practiceRef(),RowCsvMeaningsTest.parseChoice(body));
   }
 
+  private PrincipalContext termActor() {
+    var scopes=new HashSet<>(human.scopes());
+    for(String name:List.of("search","propose","review.prepare","proposal.read","approval.request","review","approve","publish"))
+      scopes.add("ouf.semantic."+name);
+    return new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",scopes);
+  }
+
+  private RowCsvTermPlans termPlans() {
+    return new RowCsvTermPlans(csv,db,transactions,"urn:test:","ente","autorita");
+  }
+
+  private ObjectNode quantity() {
+    var input=RowCsvTermPlanTest.input(2);
+    input.withArray("columns").remove(2);
+    input.withArray("columns").remove(1);
+    return input;
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void termWindowsAndSameRequestReplay() throws Exception {
+    var challenge=(UUID)meaningCard().get("challengeId");
+    var left=quantity();
+    var right=quantity();
+    right.withObject("/columns/0").put("label","Disponibilità");
+    var barrier=new CyclicBarrier(2);
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var jobs=pool.invokeAll(List.of(left,right).stream().map(input->(Callable<String>)()->{
+        barrier.await(10,TimeUnit.SECONDS);
+        try {
+          var saved=termPlans().handle(termActor(),challenge,"save",JSON.writeValueAsBytes(input),remote);
+          assertThat(termPlans().handle(termActor(),challenge,"save",JSON.writeValueAsBytes(input),remote)).isEqualTo(saved);
+          return saved.path("state").asText();
+        } catch(IllegalArgumentException conflict) { return conflict.getMessage(); }
+      }).toList());
+      assertThat(List.of(jobs.getFirst().get(),jobs.getLast().get())).containsExactlyInAnyOrder("EDITING","CSV_TERM_PLAN_CHANGED");
+    }
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_term_plan where practice_id=:p")
+        .param("p",scope.practiceRef()).query(Integer.class).single()).isOne();
+    verifyNoInteractions(remote);
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void termResumeAfterOutageRequiresFreshMandate() throws Exception {
+    var challenge=(UUID)meaningCard().get("challengeId");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    var input=quantity();
+    var p=termPlans().handle(termActor(),challenge,"save",JSON.writeValueAsBytes(input),remote);
+    ObjectNode next=input.deepCopy().without("columns");
+    next.put("requestId",UUID.randomUUID().toString()).put("expectedVersion",p.get("version").asLong()).put("start",true);
+    var started=termPlans().handle(termActor(),challenge,"advance",JSON.writeValueAsBytes(next),remote);
+    next.remove("start");
+    next.put("requestId",UUID.randomUUID().toString()).set("expectedVersion",started.get("version"));
+    when(remote.command(anyString(),anyString(),any())).thenThrow(new RowCsvTermCommands.Refusal("WAITING",java.time.Duration.ofHours(3)));
+    var waiting=termPlans().handle(termActor(),challenge,"advance",JSON.writeValueAsBytes(next),remote);
+    assertThat(waiting.path("reason").asText()).isEqualTo("WAITING");
+    assertThat(termPlans().handle(termActor(),challenge,"get",null,remote).get("retryAt")).isEqualTo(waiting.get("retryAt"));
+    clearInvocations(remote);
+    when(grants.authorizeActive(any(),any(),anyString(),anyString(),any())).thenThrow(new SecurityException());
+    assertThatThrownBy(()->termPlans().handle(termActor(),challenge,"advance",JSON.writeValueAsBytes(next),remote))
+        .isInstanceOf(SecurityException.class);
+    verifyNoInteractions(remote);
+  }
+
   @Test @Tag("columnAccess") @Tag("meanings")
   void persistedResponsesDriveMeaningPage(@org.junit.jupiter.api.io.TempDir Path temp) throws Exception {
     linksSwitch(true);

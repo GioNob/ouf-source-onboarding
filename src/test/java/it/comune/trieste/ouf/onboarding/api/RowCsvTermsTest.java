@@ -106,8 +106,17 @@ class RowCsvTermsTest {
     var active=registry.putArray("terms");
     refs.forEach(ref->active.add(((ObjectNode)ref).deepCopy().put("status","ACTIVE")));
     active.forEach(ref->((ObjectNode)ref).putObject("label").put("it","Termine verificato"));
+    var property=java.util.stream.StreamSupport.stream(active.spliterator(),false).filter(t->"PROPERTY".equals(t.path("artifactType").asText())).findFirst().orElseThrow();
+    ((ObjectNode)property).put("datatype","http://www.w3.org/2001/XMLSchema#integer").putObject("unit").put("label","posti");
     verifier.read(registry,verifier.batches().getFirst());
     assertThat(verifier.attachTo(card)).isTrue();
+    var detail=card.get("verifiedTerms").get(property.get("semanticId").asText());
+    assertThat(detail.at("/unit/label").asText()).isEqualTo("posti");
+    assertThat(detail.get("revisionId")).isEqualTo(property.get("revisionId"));
+    ((ObjectNode)property).put("vocabularyRef","urn:test:list");
+    var incoherent=new PublishedReviewTerms(card);
+    incoherent.read(registry,incoherent.batches().getFirst());
+    assertThat(incoherent.attachTo(card)).isFalse();
     for (String field:List.of("publicationSetId","semanticId","revisionId","artifactType","extra")) {
       var wrong=response.deepCopy();
       ((ObjectNode)wrong.at("/terms/0")).put(field,"foreign");

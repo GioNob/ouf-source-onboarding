@@ -47,7 +47,7 @@ function internetNotice(parent,kind,count) {
   const key = c => ({node:c.node,iri:c.iri});
   const same = (a,b) => a?.node===b.node && a.iri===b.iri;
   const date = t => new Date(t).toLocaleString('it-IT',{timeZone:'Europe/Rome'});
-  const caption=c=>c.label && c.label!==c.field ? c.field+' · '+c.label : c.field;
+  const caption=c=>[c.field,c.label!==c.field && c.label,c.termCaption].filter(Boolean).join(' · ');
   const online=(data=page)=>data.state?.published && data.state.rule?.columns;
   const missing=c=>c.open && !c.personal && Array.isArray(online()) && !online().some(s=>same(s,c));
   function publicationGap() {

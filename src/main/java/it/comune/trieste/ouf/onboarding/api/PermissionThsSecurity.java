@@ -220,6 +220,8 @@ public class PermissionThsSecurity {
           r.setAttribute("ouf.permissionThsSession", Boolean.TRUE);
           if (publishedData && (r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/rows")
               || openData && (r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/open-data/preview")
+                  || r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/open-data/prepare")
+                  || r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/open-data/decide")
                   || r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/open-data"))))
             r.setAttribute(PUBLISHED_TOKEN,client.getAccessToken());
           if ("GET".equals(r.getMethod()) && r.getRequestURI().contains("/api/"))

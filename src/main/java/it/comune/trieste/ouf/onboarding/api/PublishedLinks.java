@@ -51,7 +51,8 @@ final class PublishedLinks {
     String field=saved.byNode().getOrDefault(node,Map.of()).get(iri);
     check(field!=null);
     String label=terms.path(iri).path("labelIt").asText("");
-    return shorten(label.isBlank()?field:label,120);
+    var detail=PublishedReviewTerms.caption(terms.path(iri));
+    return shorten((label.isBlank()?field:label)+(detail.isBlank()?"":" · "+detail),120);
   }
 
   // The same words the person approved on the card. The last step is enough, unless two of them read the same.

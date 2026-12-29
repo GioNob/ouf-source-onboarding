@@ -1,0 +1,100 @@
+package it.comune.trieste.ouf.onboarding.api;
+
+import it.comune.trieste.ouf.onboarding.application.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.*;
+import java.util.*;
+import com.fasterxml.jackson.databind.*;
+import java.net.*;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import it.comune.trieste.ouf.onboarding.application.RowCsvTermCommands.Refusal;
+
+/** One authenticated request, no ambient credentials or redirects. */
+final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
+  private final HttpClient http;
+  private final ObjectMapper json;
+  private final URI gateway;
+  private final String bearer;
+  private static final String THS="/api/trusted-human/v1/semantic-approval-challenges/";
+
+  RowCsvTermGateway(HttpClient http,ObjectMapper json,URI gateway,String bearer) {
+    this.http=http;
+    this.json=json;
+    this.gateway=gateway;
+    this.bearer=bearer;
+  }
+
+  static Refusal failure(int status,String code,String after) {
+    if(status>=500 && (code.contains("INTEGRITY") || code.contains("INVALID") || code.contains("MISMATCH")))
+      return new Refusal("CSV_TERM_INTEGRITY",null);
+    if(Set.of(408,425,429,500,502,503,504).contains(status))
+      return new Refusal("WAITING",Duration.ofSeconds(RowRetry.hint(List.of(after),Instant.now())));
+    if(status==401) return new Refusal("LOGIN_REQUIRED",null);
+    if(status==403) return new Refusal("REVOKED",null);
+    if(status==404 && "PROPOSAL_RECEIPT_NOT_FOUND".equals(code)) return new Refusal(code,null);
+    if(status==409 && Set.of("PROPOSAL_RECONCILE_REQUIRED","SEM_REVIEW_BATCH_ALREADY_DECIDED").contains(code))
+      return new Refusal(code,Duration.ZERO);
+    if(status==409 && Set.of("IDEMPOTENCY_KEY_REUSE","SEMANTIC_ID_CONFLICT","SEM_REVIEW_BATCH_CHANGED").contains(code)
+        || status==412 && "SEM_REVIEW_BATCH_STALE_CARD".equals(code)) return new Refusal(code,null);
+    if(status==422) return new Refusal("SEM_REVIEW_BATCH_TOO_LARGE".equals(code)?"CSV_TERM_GROUP_LIMIT":"CSV_TERM_INCOMPATIBLE",null);
+    return new Refusal("CSV_TERM_INTEGRITY",null);
+  }
+
+  private JsonNode call(String path,String key,ObjectNode body) {
+    try {
+      var builder=HttpRequest.newBuilder(gateway.resolve(path));
+      if(key!=null) builder.header("Idempotency-Key",key);
+      if(body==null) builder.GET();
+      else builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(RowCsvTermCommands.payload(body)));
+      var reply=WorkflowThsApi.send(http,json,builder,bearer,Duration.ofSeconds(5));
+      int status=reply.statusCode();
+      if(status<200 || status>=300) {
+        String code="";
+        try { code=json.readTree(reply.body()).path("code").asText(""); } catch(IOException ignored) { }
+        throw failure(status,code,reply.retryAfter());
+      }
+      return json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+          DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(reply.body());
+    } catch(IOException failure) {
+      if(RowRetry.interruptedTransport(failure)) throw new Refusal("WAITING",Duration.ZERO);
+      throw new Refusal("CSV_TERM_INTEGRITY",null);
+    } catch(InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      throw new Refusal("WAITING",Duration.ZERO);
+    }
+  }
+
+  @Override public JsonNode command(String operation,String key,ObjectNode body) {
+    if(!Set.of("create","validate","review","read").contains(operation)) throw new IllegalArgumentException();
+    return call("/api/semantic/v1/proposal-commands/"+operation,key,body);
+  }
+  @Override public JsonNode card(String batch) { return call(THS+batch,null,null); }
+  @Override public JsonNode decide(String batch,ObjectNode body) { return call(THS+batch+"/decision",null,body); }
+  @Override public JsonNode search(String query,String domain) {
+    return call("/api/semantic/v1/search?q="+URLEncoder.encode(query,StandardCharsets.UTF_8)
+        +"&domain="+URLEncoder.encode(domain,StandardCharsets.UTF_8)+"&type=PROPERTY&status=ACTIVE&limit=100",null,null);
+  }
+  @Override public JsonNode published(List<String> revisions) {
+    var out=json.createObjectNode();
+    var terms=out.putArray("terms");
+    var missing=out.putArray("missing");
+    for(var batch:PublishedReviewTerms.batches(revisions)) {
+      var page=call("/api/trusted-human/v1/semantic-published-terms?revisionIds="+String.join(",",batch),null,null);
+      var expected=new HashSet<>(batch);
+      if(!page.path("terms").isArray() || !page.path("missing").isArray()) throw new Refusal("CSV_TERM_INTEGRITY",null);
+      for(var term:page.get("terms")) {
+        if(!expected.remove(term.path("revisionId").asText())) throw new Refusal("CSV_TERM_INTEGRITY",null);
+        terms.add(term);
+      }
+      for(var id:page.get("missing")) {
+        if(!expected.remove(id.asText())) throw new Refusal("CSV_TERM_INTEGRITY",null);
+        missing.add(id);
+      }
+      if(!expected.isEmpty()) throw new Refusal("CSV_TERM_INTEGRITY",null);
+    }
+    return out;
+  }
+}

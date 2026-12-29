@@ -183,6 +183,40 @@ final class OpenDataRule {
     return result;
   }
 
+  static void bindTerms(ObjectNode rule,JsonNode model,JsonNode verified) {
+    var set=model.requiredAt("/catalog/publicationSetId");
+    var leaves=new HashMap<Key,JsonNode>();
+    for(var leaf:model.at("/plan/leaves")) if("INCLUDE".equals(leaf.path("action").asText())) {
+      var key=new Key(leaf.at("/target/node").asText(),leaf.at("/target/propertyIri").asText());
+      leaves.put(key,leaf);
+    }
+    for(var column:rule.required("columns")) {
+      var key=new Key(column);
+      var leaf=leaves.get(key);
+      var term=verified.path(key.iri());
+      require(leaf!=null && "PROPERTY".equals(term.path("artifactType").asText())
+          && set.equals(term.path("publicationSetId")),INVALID);
+      var datatype=RowCsvCompiler.materializedType(leaf);
+      boolean numeric=ValueReader.DATATYPES.get("integer").equals(datatype) || ValueReader.DATATYPES.get("decimal").equals(datatype);
+      var scheme=leaf.at("/codelist/rule/target/schemeIri");
+      if(!numeric && !term.has("unit") && !term.has("vocabularyRef") && !scheme.isTextual()) continue;
+      var metadata=((ObjectNode)column).putObject("term");
+      metadata.put("revisionId",RowCsvTermPlan.uuid(term.path("revisionId")))
+          .put("semanticVersion",RowCsvTermPlan.text(term.path("semanticVersion"),128))
+          .put("publicationSetId",RowCsvTermPlan.uuid(set));
+      if(numeric) {
+        require(datatype.equals(term.path("datatype").textValue()) && !term.has("vocabularyRef"),INVALID);
+        metadata.put("datatype",datatype);
+        if(term.has("unit")) metadata.set("unit",term.get("unit"));
+      } else {
+        require(!term.has("unit") && !term.has("datatype") && scheme.isTextual()
+            && scheme.equals(term.path("vocabularyRef")) && ValueReader.DATATYPES.get("concept").equals(datatype),INVALID);
+        metadata.set("vocabularyRef",scheme);
+      }
+    }
+    require(size(rule)<=262144,INVALID);
+  }
+
   static boolean ready(JsonNode rule,JsonNode draft) {
     // UDP counts signals before filtering. Only FILE rows contribute to rows,
     // including individual approvals whose valueHash still matches.

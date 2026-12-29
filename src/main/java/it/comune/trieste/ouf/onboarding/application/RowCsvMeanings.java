@@ -628,6 +628,7 @@ public final class RowCsvMeanings {
         for (var key:List.of("optionId","label","definition","path","reasons")) out.set(key,part.get(key));
         var leaf=part.get("leaf");
         out.set("reader",leaf.get("reader"));
+        out.set("propertyIri",leaf.at("/target/propertyIri"));
         out.put("openable",RowV2.openable(leaf));
         out.put("describesRecord","VALUE".equals(col.path("use").asText())
             && "record".equals(leaf.at("/target/node").asText())

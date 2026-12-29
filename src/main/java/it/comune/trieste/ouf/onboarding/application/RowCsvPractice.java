@@ -567,7 +567,7 @@ public class RowCsvPractice {
 
   private boolean reviewBindingsMatch(Head h,RowSemantic.Release release) {
     if (h.meaning()!=null && !release.matches(h.pin())) {
-      if (h.phase()==Phase.IN_REVIEW) requestRefresh(h);
+      if (h.phase()==Phase.IN_REVIEW && !termPublication(h)) requestRefresh(h);
       return false;
     }
     if (CodelistPractice.present(h.model()) && (!codes(h) || !release.matches(h.pin()))) return false;
@@ -1314,6 +1314,8 @@ public class RowCsvPractice {
     if (h.meaning()!=null && !args.has("meaningOffers")) throw invalidOffers();
     if (!files.confirmed(h.asset(),h.source().at("/projection/header"))) throw new SecurityException();
     var offerPlan=offers(h,proposed,args.get("meaningOffers"));
+    var targets=requestedTargets(h);
+    targets.ifPresent(t->checkTargets(t,offerPlan,h.pin().get("catalog"),h.meaning().offers().get("rowClassRef").asText()));
     RowCsvReaderBinding.restore(proposed,h.source(),h.proofs());
     if (h.selection()==null) require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     if (h.meaning()!=null) CodelistPractice.previousHash(proposed,prior,hash(h.meaning().basis()));
@@ -1414,8 +1416,13 @@ public class RowCsvPractice {
     }
     if (local && receipts.isEmpty()) RowCodelist.requireClassification(basis,h.pin());
     var change=basis.at("/plan/change");
-    require((h.phase()==Phase.CHANGES_REQUESTED)==!change.isMissingNode(),"CHANGE_NOT_REQUESTED");
-    if (h.phase()==Phase.CHANGES_REQUESTED) {
+    require(targets.isPresent() || (h.phase()==Phase.CHANGES_REQUESTED)==!change.isMissingNode(),"CHANGE_NOT_REQUESTED");
+    if (targets.isPresent()) {
+      var requested=targets.get();
+      require(requested.path("originRevision").asInt()==h.revision()
+          && hash(h.meaning().basis()).substring(7).equals(requested.path("originBasisHash").asText()),RowCsvTermPlan.CONTEXT);
+    }
+    if (h.phase()==Phase.CHANGES_REQUESTED && !change.isMissingNode()) {
       require(!"ATTESTED".equals(change.path("kind").asText()),"ROW_AUTHORITY_REQUIRED");
       for (var note:feedback(h.challenge())) {
         if ("FIELD".equals(note.get("section").asText()))
@@ -1792,7 +1799,7 @@ public class RowCsvPractice {
   }
 
   private boolean renewable(Head h) {
-    return h.meaning()!=null && h.phase()==Phase.IN_REVIEW && h.expired()
+    return h.meaning()!=null && h.phase()==Phase.IN_REVIEW && h.expired() && !termPublication(h)
         && Set.of("CREATED","EXPIRED").contains(h.challengeStatus());
   }
 
@@ -2580,6 +2587,7 @@ public class RowCsvPractice {
 
   private void invalidate(PrincipalContext actor,RowSemantic.Release release,long epoch,Head h) {
     if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) return;
+    if (termPublication(h)) return;
     if (h.meaning()!=null && Set.of(Phase.VERIFYING,Phase.IN_REVIEW,Phase.PASS).contains(h.phase())) {
       tx.executeWithoutResult(status->{
         var current=lock(h);
@@ -2677,6 +2685,11 @@ public class RowCsvPractice {
     });
     if (h.meaning()==null) return out;
     out.put("meaningReview",snapshot(h).summary(h.meaning().offers()));
+    var targets=requestedTargets(h);
+    if(targets.isPresent()) {
+      out.put("meaningTargets",targets.get());
+      return out;
+    }
     var change=meanings.change(id,h.revision(),h.meaning());
     if (change.isPresent()) out.put("meaningChange",change.get());
     else meanings.refresh(id,h.revision(),h.meaning()).ifPresent(refresh->out.put("meaningRefresh",refresh));
@@ -2737,9 +2750,8 @@ public class RowCsvPractice {
       if (CodelistPractice.present(h.model()) && files.confirmed(h.asset(),h.source().at("/projection/header"))) out.put(codes(h)?"codelistSummaries":"codelists",CodelistChatProjection.vocabularies(codelists(h),h.model()));
     }
     if (h.phase()==Phase.CHANGES_REQUESTED) {
-      var notes=feedback(h.challenge());
       out.put("changesRequested",true);
-      out.put("reviewFeedback",CodelistChatProjection.feedback(notes));
+      if(requestedTargets(h).isEmpty()) out.put("reviewFeedback",CodelistChatProjection.feedback(feedback(h.challenge())));
     }
     if (duplicate(h)) {
       // No card and no link to one. The earlier practice can still be withdrawn: nothing is recorded here.
@@ -3076,6 +3088,12 @@ public class RowCsvPractice {
         .param("v",h.version()+1).param("terms",canonical(terms))
         .param("s",h.subject()).param("k",key).param("h",fingerprint).update()!=1) throw stale();
     advance(h,Phase.IN_REVIEW);
+    if(h.meaning()!=null && h.phase()==Phase.PASS) db.sql("""
+        update ouf_onboarding.csv_term_plan set state='DONE',version=version+1,
+            document=document || jsonb_build_object('state','DONE','replacementChallengeId',cast(:c as text))
+        where practice_id=:p and state='REFRESHING' and jsonb_exists(document,'meaningTargets')
+          and (document->>'originRevision')::int < :revision
+        """).param("p",h.id()).param("c",challenge).param("revision",h.revision()).update();
   }
 
   private ObjectNode savedProposals(Head h) {
@@ -3321,6 +3339,7 @@ public class RowCsvPractice {
       h.owner(actor);
       authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
       mandate(h,h.batch());
+      if(termPublication(h)) throw refreshing();
       var prior=replaySelection(h,cmd,digest);
       if (prior!=null) return prior;
       if (before.version()!=h.version() || h.phase()!=Phase.IN_REVIEW || !challenge.equals(h.challenge())
@@ -3545,9 +3564,17 @@ public class RowCsvPractice {
     return h;
   }
 
+  private boolean termPublication(Head h) {
+    return h.meaning()!=null && db.sql("""
+        select exists(select from ouf_onboarding.csv_term_plan
+          where practice_id=:p and state in ('PUBLISHING','REFRESHING')
+            and (reason is null or reason in ('WAITING','LOGIN_REQUIRED')))
+        """).param("p",h.id()).query(Boolean.class).single();
+  }
+
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {
     var h=reviewing(actor,challenge,id);
-    if (h.phase()==Phase.VERIFYING) throw refreshing();
+    if (h.phase()==Phase.VERIFYING || termPublication(h)) throw refreshing();
     if (renewable(h)) throw replaced(replaceExpired(h));
     if (h.phase()==Phase.STALE || "INVALIDATED".equals(h.challengeStatus()))
       throw h.meaning()==null || h.refusal()==null ? closed(h,challenge) : staleCard(h);
@@ -3716,7 +3743,83 @@ public class RowCsvPractice {
   /** One file at a time: the scan holds the whole file in memory. Who does not find room asks again. */
   private final java.util.concurrent.Semaphore valueReadings=new java.util.concurrent.Semaphore(1);
 
-  /** The values of the file for the page of its owner. Same person and state as the card, and nothing is renewed or written. */
+  /** Recomputed on every step, before dispatch and under the practice fence at commit. */
+  record TermContext(UUID practice,UUID challenge,int version,int revision,String domain,String basis,
+                     String binding,JsonNode columns,boolean editable) {}
+
+  TermContext termContext(PrincipalContext actor,UUID challenge,boolean lock) {
+    if (!mcp.isBlank() && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
+    var id=challenge(actor.tenantId(),challenge).orElseThrow(SecurityException::new);
+    if(lock) db.sql("select lock_version from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
+        .param("p",id).query(Integer.class).single();
+    var h=reviewer(actor,id);
+    mandate(h,h.batch());
+    require(!h.withdrawn() && h.meaning()!=null && h.eligible(),RowCsvTermPlan.CONTEXT);
+    boolean editable=h.phase()==Phase.IN_REVIEW && challenge.equals(h.challenge()) && !h.expired()
+        && "CREATED".equals(h.challengeStatus()) && h.termWait()==null;
+    var binding=JSON.createArrayNode().add(h.tenant()).add(h.issuer()).add(h.subject()).add(id.toString())
+        .add(h.asset().toString()).add(hash(h.source())).add(h.meaning().offers().required("rowClassRef"))
+        .add(hash(h.pin())).add(editable?configuration(h):"");
+    return new TermContext(id,challenge,h.version(),h.revision(),h.meaning().offers().get("rowClassRef").asText(),
+        hash(h.meaning().basis()).substring(7),hash(binding),h.meaning().offers().get("columns"),editable);
+  }
+
+  boolean termPermission(PrincipalContext actor,String capability,String operation) {
+    try { authorize(actor,"ouf.semantic."+capability,null,operation); return true; }
+    catch(SecurityException denied) { return false; }
+  }
+
+  // Read the new release and verify every reference outside the transaction that changes the CSV.
+  Runnable requestTargets(PrincipalContext actor,TermContext context,ObjectNode targets) {
+    var h=valuesOwner(actor,context.challenge(),context.practice());
+    var epoch=catalogEpoch(h.tenant(),false);
+    var release=catalog(h);
+    require(targets.required("publicationSetId").equals(release.catalog().path("publicationSetId")),RowCsvTermPlan.CONTEXT);
+    var ids=new TreeSet<String>();
+    ids.add(context.domain());
+    for(var col:targets.get("columns")) ids.add(col.required("semanticId").asText());
+    var refs=CsvMeaningCatalog.lookup(List.copyOf(ids),release,query->semantic.terms(h.tenant(),query));
+    require(h.meaning().references().required(context.domain()).equals(refs.path(context.domain())),RowCsvTermPlan.CONTEXT);
+    for(var col:targets.get("columns")) require(("PROPERTY:"+col.get("revisionId").asText())
+        .equals(refs.path(col.get("semanticId").asText()).asText()),RowCsvTermPlan.INVALID);
+    return ()->{
+      var current=lock(h);
+      require(current.version()==context.version() && current.phase()==Phase.IN_REVIEW
+          && current.challenge().equals(context.challenge()) && catalogEpoch(h.tenant(),true)==epoch,RowCsvTermPlan.CONTEXT);
+      if(db.sql("""
+          update ouf_onboarding.approval_challenge set status='INVALIDATED'
+          where challenge_id=:c and onboarding_version_id=:p and config_revision=:v
+            and status='CREATED' and expires_at>clock_timestamp()
+          """).param("c",h.challenge()).param("p",h.id()).param("v",h.version()).update()!=1) throw stale();
+      boolean repin=!release.matches(current.pin());
+      if(repin) savePin(h.id(),h.pin().deepCopy().put("version",h.pinVersion()+1),release);
+      advance(h.id(),current,Phase.CHANGES_REQUESTED,null,repin);
+    };
+  }
+
+  private Optional<ObjectNode> requestedTargets(Head h) {
+    if(h.phase()!=Phase.CHANGES_REQUESTED || h.meaning()==null) return Optional.empty();
+    return db.sql("""
+        select (document->'meaningTargets')::text from ouf_onboarding.csv_term_plan
+        where practice_id=:p and challenge_id=:c and state='REFRESHING' and jsonb_exists(document,'meaningTargets')
+        """)
+        .param("p",h.id()).param("c",h.challenge()).query(String.class).optional().map(RowCsvPractice::document);
+  }
+
+  static void checkTargets(JsonNode targets,CsvMeaningHistory.Plan proposed,JsonNode catalog,String domain) {
+    require(proposed!=null && domain.equals(proposed.offers().path("rowClassRef").asText())
+        && targets.required("publicationSetId").equals(catalog.path("publicationSetId")),RowCsvTermPlan.CONTEXT);
+    for(var col:targets.required("columns")) {
+      String iri=col.required("semanticId").asText();
+      require(("PROPERTY:"+col.required("revisionId").asText()).equals(proposed.references().path(iri).asText()),RowCsvTermPlan.INVALID);
+      boolean offered=false;
+      for(var option:proposed.offers().path("columns").path(col.get("ordinal").asInt()).path("options"))
+        offered|=iri.equals(option.at("/leaf/target/propertyIri").asText())
+            && "record".equals(option.at("/leaf/target/node").asText());
+      require(offered,RowCsvTermPlan.INVALID);
+    }
+  }
+
   ObjectNode values(PrincipalContext actor,UUID challenge,UUID id,int from) {
     var h=valuesOwner(actor,challenge,id);
     var fresh=new boolean[1];
@@ -3986,6 +4089,7 @@ public class RowCsvPractice {
     else if (h.version()!=decision.expectedVersion() || !configuration(h).equals(decision.configurationHash())) throw stale();
     boolean changes="changes".equals(action);
     boolean confirm="confirm".equals(action);
+    if (termPublication(h)) throw refreshing();
     if (confirm && h.meaning()!=null && !snapshot(h).settled()) throw meaningRequired();
     if (confirm && !duplicate(h)) {
       ensureSize(h);
@@ -4020,6 +4124,7 @@ public class RowCsvPractice {
     if (changes) live(h);
     return tx.execute(status->{
       var current=lock(h);
+      if (termPublication(current)) throw refreshing();
       if (confirm && (current.termWait()!=null || catalogEpoch(h.tenant(),true)!=epoch)) throw staleCard();
       if (links && (!challenge.equals(current.challenge()) || !configuration(current).equals(decision.configurationHash())))
         throw staleCard();

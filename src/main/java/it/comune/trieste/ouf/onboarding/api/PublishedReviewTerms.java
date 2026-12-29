@@ -110,10 +110,58 @@ final class PublishedReviewTerms {
         entry.put(key,text(term,key));
       entry.put("publicationSetId",text(pin,"publicationSetId"));
       entry.put("labelIt",text(term.path("label"),"it"));
-      entry.put("descriptionIt",text(term.path("description"),"it"));
+      String description=text(term.path("description"),"it");
+      entry.put("descriptionIt",description.isBlank()?text(term.at("/definition/description"),"it"):description);
+      if("PROPERTY".equals(text(term,"artifactType")) && !details(term,entry)) {
+        verified.remove(iri);
+        issues.put(iri,Issue.TYPE_MISMATCH);
+        continue;
+      }
       var publisher=text(term,"publisher");
       entry.put("publisher",publisher.isBlank()?text(term,"authority_ref"):publisher);
     }
+  }
+
+  private static boolean details(JsonNode term,ObjectNode out) {
+    var type=term.path("datatype");
+    var list=term.path("vocabularyRef");
+    var unit=term.path("unit");
+    if(term.hasNonNull("vocabularyRef")) {
+      if(term.hasNonNull("datatype") || term.hasNonNull("unit") || !iri(list)) return false;
+      out.set("vocabularyRef",list);
+    }
+    if(term.hasNonNull("datatype")) {
+      if(!iri(type)) return false;
+      out.set("datatype",type);
+    }
+    if(term.hasNonNull("unit")) {
+      var label=text(unit,"label");
+      if(!type.asText().matches("http://www[.]w3[.]org/2001/XMLSchema#(integer|decimal|double|float|int|long|short|nonNegativeInteger|positiveInteger)")
+          || label.isBlank() || label.codePointCount(0,label.length())>128 || label.chars().anyMatch(Character::isISOControl)
+          || !unit.isObject() || unit.size()!=(unit.has("iri")?2:1) || unit.has("iri") && !iri(unit.get("iri"))) return false;
+      out.set("unit",unit);
+    }
+    return true;
+  }
+
+  private static boolean iri(JsonNode n) {
+    try { return n.isTextual() && n.asText().length()<=2048 && java.net.URI.create(n.asText()).isAbsolute(); }
+    catch(IllegalArgumentException invalid) { return false; }
+  }
+
+  static String caption(JsonNode term) {
+    if(term.has("vocabularyRef")) return "Elenco · "+term.get("vocabularyRef").asText();
+    if(!term.has("datatype")) return "";
+    var type=switch(term.get("datatype").asText().replaceFirst("^.*#","")) {
+      case "integer","int","long","short","nonNegativeInteger","positiveInteger" -> "Numero intero";
+      case "decimal","double","float" -> "Numero decimale";
+      case "date" -> "Data";
+      case "dateTime" -> "Data e ora";
+      case "boolean" -> "Sì o no";
+      case "string" -> "Testo";
+      default -> "Altro tipo";
+    };
+    return type+(term.has("unit")?" · Unità "+term.at("/unit/label").asText():"");
   }
 
   private Issue check(JsonNode term,JsonNode pin,String iri) {

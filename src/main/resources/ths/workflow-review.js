@@ -248,7 +248,8 @@
     return card.verifiedTerms && Object.hasOwn(card.verifiedTerms,iri) ? card.verifiedTerms[iri] : null;
   }
   function termLabel(card, iri) {
-    return termFor(card,iri)?.labelIt || unverified;
+    const term=termFor(card,iri);
+    return term?.labelIt ? [term.labelIt,termType(term)].filter(Boolean).join(' · ') : unverified;
   }
   // The plan keeps the words of the day it was proposed. A term named since then is shown with its name.
   function leafReason(card, leaf) {
@@ -1034,6 +1035,297 @@
   const decided=choice=>typeof choice?.open==='boolean';
   const sameChoice=(a,b)=>a?.action===b?.action && a?.optionId===b?.optionId && a?.open===b?.open && a?.checked===b?.checked;
 
+  function termType(term) {
+    if (!term) return '';
+    if (term.vocabularyRef) return 'Elenco ufficiale';
+    const type=({integer:'Numero intero',int:'Numero intero',long:'Numero intero',decimal:'Numero decimale',
+      double:'Numero decimale',float:'Numero decimale',string:'Testo',date:'Data',dateTime:'Data e ora',
+      boolean:'Sì o no'})[term.datatype?.split('#').pop()] || '';
+    return [type,term.unit?.label && 'Unità '+term.unit.label].filter(Boolean).join(' · ');
+  }
+  const listWarning='I nomi che confermi diventeranno parte del catalogo comune. Controlla che non contengano nomi di persone o altre informazioni riservate.';
+  const incompleteList='Servono da 1 a 50 voci complete, senza abbreviazioni. Cerca un elenco esistente oppure scegli «Non usare questa colonna».';
+  const termProblem=reason=>({
+    CSV_TERM_VALUES_INCOMPLETE:incompleteList,
+    CSV_TERM_DUPLICATE:'Ci sono nomi o codici uguali. Correggili oppure cerca un significato esistente.',
+    SEMANTIC_ID_CONFLICT:'Un significato simile è già in preparazione o disponibile. Interrompi la proposta e cerca nel catalogo prima di continuare.',
+    CSV_TERM_PLAN_CHANGED:'La proposta è cambiata in un’altra finestra. Rileggo le scelte salvate.',
+    CSV_TERM_CONTEXT_CHANGED:'La pratica è cambiata. Riapri la scheda aggiornata e ricontrolla le colonne.',
+    CSV_TERM_GROUP_LIMIT:'La proposta non entra in una sola scheda. Riduci il gruppo prima di riprovare.',
+    CSV_TERM_INCOMPATIBLE:'Controlla i nomi, il tipo e l’unità. Usa solo numeri interi o un elenco completo.',
+    SEM_REVIEW_BATCH_STALE_CARD:'La scheda è scaduta o cambiata. Serve una nuova scheda e una nuova conferma.',
+    LOGIN_REQUIRED:'Accedi di nuovo per riprendere la proposta.',
+    REVIEW_REQUIRED:'La proposta è inviata. Ora tocca a una persona autorizzata a controllarla.',
+    REVOKED:'Non hai più il permesso di continuare. Le operazioni sono sospese.'
+  })[reason] || 'Non posso verificare tutti i significati. Ho fermato la proposta per evitare di pubblicare dati sbagliati.';
+
+  function termActions(card,summary) {
+    const id=card.challenge_id, url='api/'+id+'/term-plan';
+    const root=element('section','',summary);
+    root.className='term-plan';
+    root.setAttribute('aria-label','Significati delle colonne');
+    const help=element('p','Controllo quali significati puoi proporre.',root);
+    help.setAttribute('role','status');
+    const notice=element('p','',root);
+    notice.setAttribute('role','alert');
+    const group=element('div','',root);
+    const tools=[];
+    let plan, sending=false, timer, failures=0;
+    const here=()=>cards.get(id)?.card===card;
+    const focus=e=>{ e.tabIndex=-1; e.focus(); };
+    function button(parent,title,action) {
+      const b=element('button',title,parent);
+      b.type='button';
+      b.onclick=()=>{ if (!sending && here()) action(); };
+      return b;
+    }
+    function field(parent,title,value,limit) {
+      const label=element('label',title,parent);
+      const input=element('input','',label);
+      input.type='text'; input.autocomplete='off'; input.value=value || ''; input.maxLength=limit;
+      return input;
+    }
+    function later(ms,action) {
+      clearTimeout(timer);
+      timer=setTimeout(()=>{ if (here()) action(); },ms);
+    }
+    async function request(path='',payload,results) {
+      if (!here() || sending) return;
+      const item=cards.get(id);
+      sending=true;
+      notice.textContent='';
+      root.setAttribute('aria-busy','true');
+      const options={cache:'no-store',credentials:'same-origin',redirect:'error',headers:{Accept:'application/json'}};
+      if (payload) {
+        options.method='POST';
+        options.headers['Content-Type']='application/json';
+        options.headers[item.csrfHeader]=item.csrfToken;
+        options.body=JSON.stringify({contract:'ouf.csv.term-plan.v1',requestId:crypto.randomUUID(),expectedVersion:plan.version,...payload});
+      }
+      let response,data;
+      try {
+        response=await ThsSession.fetch(url+path,options);
+        data=await response.json();
+      } catch { /* Reconcile with the server, including a lost decision response. */ }
+      finally { sending=false; root.removeAttribute('aria-busy'); }
+      if (!here()) return;
+      if (!response || ThsSession.temporary(response.status) || response.ok && !data) {
+        const delay=[5,15,60,300,900][Math.min(4,failures++)];
+        help.textContent='Il servizio non risponde. Ricontrollo la proposta salvata appena possibile.';
+        return later(1000*Math.max(Number(response?.headers?.get('Retry-After'))||0,Math.min(900,delay*(1+Math.random()*.2))),()=>request());
+      }
+      if (!response.ok || data?.contract!=='ouf.csv.term-plan.v1') {
+        notice.textContent=termProblem(response.status===401?'LOGIN_REQUIRED':response.status===403?'REVOKED':data?.code);
+        if (data?.code==='CSV_TERM_PLAN_CHANGED') {
+          for (const t of tools) t.editor.replaceChildren();
+          later(1000,async()=>{
+            await request();
+            if (here() && !notice.textContent) notice.textContent="Questa proposta è stata aggiornata in un'altra finestra. Ho recuperato la versione più recente.";
+          });
+        }
+        if (!plan) help.textContent='Puoi scegliere fra le proposte già disponibili o escludere la colonna.';
+        return;
+      }
+      failures=0;
+      if (results) return results(data.results);
+      plan=data;
+      draw();
+      if (payload && !path) {
+        for(const t of tools) t.editor.replaceChildren();
+        focus(help);
+      }
+    }
+
+    function draw() {
+      group.replaceChildren();
+      const {state,columns=[],reason,canEdit,canPublish,itemCount,completedCount}=plan;
+      for(const tool of tools) tool.update();
+      if (state==='DONE' && plan.originalChallenge===id && uuid.test(plan.replacementChallengeId) && id!==plan.replacementChallengeId) {
+        location.replace('?challenge='+plan.replacementChallengeId);
+        return;
+      }
+      if (plan.awaitingCsv && state!=='DONE') {
+        help.textContent='Il motore sta ricontrollando le colonne. Riaprirò qui le scelte aggiornate. Il file resta riservato.';
+        return later(5000,()=>request());
+      }
+      if (reason==='WAITING') {
+        help.textContent='Il servizio non risponde. Riprovo da solo alle '+new Date(plan.retryAt).toLocaleTimeString('it-IT')+'. Puoi chiudere e riaprire la pagina.';
+        if (plan.alertOpen) element('p','L’attesa dura da più di un giorno. Ho registrato un avviso.',group);
+      } else if (reason) help.textContent=plan.published && reason==='CSV_TERM_CONTEXT_CHANGED'
+        ? 'I significati sono stati pubblicati. Il file nel frattempo è cambiato. Controlla quali significati utilizzare.' : termProblem(reason);
+      else if (canEdit) {
+        help.textContent='Tocca a te. Scegli un significato per ogni colonna. Puoi preparare più proposte e controllarle insieme prima di pubblicarle.';
+        if (state==='CANCELLED') element('p',plan.choice==='REJECTED'?'Hai rifiutato il gruppo.':plan.choice==='CHANGES_REQUESTED'?
+          'Hai chiesto modifiche. Puoi preparare una proposta corretta.':'Proposta interrotta.',group);
+      } else if (state==='READY') help.textContent='Tocca a te. Controlla tutti i significati prima di decidere.';
+      else help.textContent=state==='PREPARING'?'Preparo il gruppo. Ho raccolto '+completedCount+' significati su '+itemCount+'.':
+        state==='PUBLISHING'?'Verifico la decisione per tutto il gruppo.':'Controllo i significati pubblicati e aggiorno le scelte.';
+      if (reason==='LOGIN_REQUIRED' || reason==='REVIEW_REQUIRED' && plan.canReview)
+        button(group,'Ricontrolla i permessi e riprendi',()=>request('/advance',{}));
+      if (plan.canPropose && !canPublish)
+        element('p','Puoi preparare i nuovi significati. Per pubblicarli servirà la conferma di una persona autorizzata.',group);
+      if (!plan.canPropose && canEdit) element('p','Non puoi creare nuovi significati da questa scheda.',group);
+      if (columns.length) {
+        element('h3','Hai preparato '+itemCount+' nuovi significati.',group);
+        for (const col of columns) {
+          const field=card.rowModel.source.projection.header[col.ordinal];
+          element('p',field+' · '+col.label+' · '+(col.entries?'Elenco «'+col.vocabularyLabel+'»':termType(col)),group);
+          if (col.description) element('p',col.description,group);
+          if (col.entries) {
+            const list=element('ul','',group);
+            for (const e of col.entries) element('li',e.label+(e.notation?' · '+e.notation:''),list);
+          }
+          if (canEdit && columns.length>1) button(group,'Togli dalla proposta «'+col.label+'»',()=>
+            request('',{columns:columns.filter(c=>c!==col)}));
+        }
+        if (columns.some(c=>c.entries)) element('p',listWarning,group);
+        if (state==='EDITING' && !reason && plan.canPropose) {
+          element('p','Invio questi nomi al catalogo per i controlli. La pubblicazione richiederà ancora una conferma.',group);
+          button(group,'Prepara il gruppo per la conferma',()=>request('/advance',{start:true}));
+        }
+        if (state==='READY' && plan.canDecide) {
+          const choose=(decision,other)=>request('/decision',{decision,expectedContentHash:plan.hash,...other});
+          if (canPublish) {
+            element('p','Tutti i significati saranno disponibili anche per gli altri file. Il file e i suoi dati richiedono un’approvazione separata.',group);
+            const label=element('label','',group), check=element('input','',label);
+            check.type='checkbox';
+            element('span','Dopo la pubblicazione, aggiorna le scelte per queste colonne.',label);
+            const publish=button(group,'Approva e pubblica tutti i significati',()=>choose('APPROVED',{refresh:true}));
+            publish.disabled=true;
+            check.onchange=()=>{ publish.disabled=!check.checked; };
+          }
+          if (plan.canReject) {
+            element('p','Se rifiuti o chiedi modifiche, nessuna voce del gruppo sarà pubblicata.',group);
+            const note=field(group,'Motivo per tutto il gruppo, da 10 a 500 caratteri','',500);
+            const refuse=decision=>{
+              if ([...note.value.replace(/\s/gu,'')].length<10) {
+                notice.textContent='Scrivi almeno 10 caratteri, senza contare gli spazi.';
+                return note.focus();
+              }
+              choose(decision,{comment:note.value.trim()});
+            };
+            button(group,'Chiedi modifiche a tutto il gruppo',()=>refuse('CHANGES_REQUESTED'));
+            button(group,'Rifiuta tutto il gruppo',()=>refuse('REJECTED'));
+          }
+        }
+        if (state==='EDITING' || state==='READY' && reason || state==='PREPARING' && reason && !plan.busyUntil) {
+          element('p','Se interrompi, le bozze già inviate rimangono nel catalogo senza essere pubblicate.',group);
+          button(group,'Interrompi la proposta',()=>request('/advance',{cancel:true}));
+        }
+      }
+      if (!reason && plan.busyUntil || reason==='WAITING' || !reason && ['PREPARING','PUBLISHING','REFRESHING'].includes(state)) {
+        const due=Date.parse(plan.busyUntil || plan.retryAt) || 0;
+        later(Math.max(100,Math.min(900000,due-Date.now())),()=>request('/advance',{}));
+      }
+    }
+
+    function attach(parent,column) {
+      const area=element('div','',parent), editor=element('div','',parent);
+      const ordinal=column.ordinal;
+      function edit(kind) {
+        editor.replaceChildren();
+        const old=plan.columns?.find(c=>c.ordinal===ordinal && c.kind===kind);
+        if (kind==='SEARCH') {
+          const query=field(editor,'Parole da cercare nel catalogo','',256);
+          query.focus();
+          element('p','La ricerca riguarda i significati pubblicati per questo tipo di dati. Non scrivere valori riservati.',editor);
+          const show=items=>{
+            results.replaceChildren();
+            if (!items?.length) element('p','Non ho trovato un significato adatto. Prova con altre parole.',results);
+            else element('p','Se scegli un significato, controllo che sia adatto alla colonna. Non creo bozze e non pubblico dati.',results);
+            if (plan.columns?.length) element('p','Concludi o interrompi la proposta in corso prima di usare un altro significato.',results);
+            for (const term of items || []) {
+              element('p',[term.label,term.description,termType(term)].filter(Boolean).join(' · '),results);
+              if (!plan.columns?.length) button(results,'Usa '+term.label,()=>
+                request('',{ordinal,revisionId:term.revisionId,refresh:true}));
+            }
+            focus(results);
+          };
+          button(editor,'Cerca nel catalogo',()=>query.value.trim()?request('',{query:query.value.trim()},show):query.focus());
+          const results=element('div','',editor);
+          return;
+        }
+        let source;
+        if (kind==='ENUM') {
+          element('p',listWarning,editor);
+          const book=valueBook(card);
+          source=book.columns.get(ordinal);
+          if (!source) {
+            wantValues(card,ordinal,true);
+            const waiting=element('p','Leggo le voci dal file.',editor);
+            const check=()=>{
+              if (!here() || !waiting.isConnected) return;
+              if (book.columns.has(ordinal)) return edit(kind);
+              waiting.textContent=book.message || 'Leggo le voci dal file.';
+              if (book.reading || book.again) setTimeout(check,500);
+            };
+            return check();
+          }
+          if (!source.distinct || source.distinct>50 || source.values.length!==source.distinct || source.values.some(v=>v.length!==2)) {
+            return focus(element('p',incompleteList,editor));
+          }
+          element('p','Voci diverse trovate nel file · '+source.distinct+'. Correggi i nomi prima di aggiungerli.',editor);
+        }
+        const label=field(editor,'Nome del significato',old?.label,90);
+        label.focus();
+        let description,unit,vocabulary;
+        const entries=[];
+        if (kind==='QUANTITY') {
+          element('p','Tipo · Numero intero. I numeri con decimali non sono ammessi.',editor);
+          description=field(editor,'Che cosa misura?',old?.description,1000);
+          unit=field(editor,'Unità',old?.unit?.label,128);
+        } else {
+          vocabulary=field(editor,'Nome dell’elenco',old?.vocabularyLabel,90);
+          source.values.forEach(([value],i)=>{
+            const before=old?.entries.find(e=>e.sourceIndex===i);
+            element('p','Nel file · '+visibleText(value),editor);
+            entries.push([field(editor,'Nome pubblico della voce '+(i+1),before?.label ?? value,90),
+              field(editor,'Codice facoltativo della voce '+(i+1),before?.notation,256)]);
+          });
+        }
+        element('p','Salvo la proposta per questa colonna. Potrai rivederla prima di inviarla.',editor);
+        const error=element('p','',editor);
+        error.setAttribute('role','alert');
+        button(editor,old?'Salva le correzioni':'Aggiungi alla proposta',()=>{
+          const col={ordinal,kind,label:label.value.trim()};
+          const invalid=[label,description,unit,vocabulary,...entries.map(e=>e[0])].find(f=>f && (!f.value.trim() || [...f.value].length>f.maxLength));
+          if (invalid) {
+            error.textContent='Completa il campo con un nome o una descrizione entro '+invalid.maxLength+' caratteri.';
+            return invalid.focus();
+          }
+          if (kind==='QUANTITY') Object.assign(col,{description:description.value.trim(),datatype:'http://www.w3.org/2001/XMLSchema#integer',unit:{label:unit.value.trim()}});
+          else {
+            col.vocabularyLabel=vocabulary.value.trim();
+            col.entries=entries.map(([name,code],sourceIndex)=>({sourceIndex,label:name.value.trim(),...(code.value.trim()?{notation:code.value.trim()}:{})}));
+            const equal=values=>new Set(values.map(v=>v.normalize('NFKC').toUpperCase().replace(/\s+/gu,' '))).size!==values.length;
+            if (equal(col.entries.map(e=>e.label)) || equal(col.entries.map(e=>e.notation).filter(Boolean))) {
+              error.textContent='Due voci hanno lo stesso nome o codice. Distingui le voci prima di continuare.';
+              return;
+            }
+          }
+          request('',{columns:[...(plan.columns || []).filter(c=>c.ordinal!==ordinal),col]});
+        });
+      }
+      function update() {
+        area.replaceChildren();
+        if (!plan?.canEdit || plan.reason) return;
+        if (plan.canSearch) {
+          element('p','Puoi cercare un significato già pubblicato senza creare una proposta.',area);
+          button(area,'Cerca con altre parole',()=>edit('SEARCH'));
+        }
+        if (plan.canPropose) {
+          element('p','Apri un modulo per descrivere un numero intero o controllare le voci del file. Non invio nulla al catalogo.',area);
+          button(area,'Proponi un numero con unità',()=>edit('QUANTITY'));
+          button(area,'Proponi un elenco',()=>edit('ENUM'));
+        }
+      }
+      tools.push({editor,update});
+      update();
+    }
+    Promise.resolve().then(()=>request());
+    return attach;
+  }
+
   function meaningView(card,article,flag) {
     const {columns,total,conflicts}=card.meaningReview, {plan,source}=card.rowModel;
     if (card.meaningReview.contract!=='ouf.csv-meaning-review.v1' || total!==columns.length || total<1 || total>1024 ||
@@ -1042,6 +1334,7 @@
     }
     const editable=canApprove({card});
     element('h2',meaningText(card.reviewSnapshot.file.fileName) || 'Colonne della tabella',article);
+    const offerTerms=editable && termActions(card,article);
     const summary=element('section','',article);
     summary.setAttribute('aria-label','Scelte sulle colonne');
     summary.className='meaning-progress';
@@ -1204,6 +1497,8 @@
         element('strong',text,label);
         for (const line of lines) element('span',line,label);
         if (option) explainOption(option,label,card.meaningReview.vocabularyTitles,proof);
+        const detail=option && termType(termFor(card,option.propertyIri));
+        if (detail) element('span',detail,label);
         input.onchange=()=>{ if (input.checked) select(); };
         return input;
       }
@@ -1231,7 +1526,9 @@
             change({action:key?'KEEP':'SELECT',optionId:option.optionId,open:!!keep && !review},review);
           },option,lines);
       });
-      const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Escludi questa colonna',()=>change({action:'EXCLUDE'}));
+      if (!key && offerTerms) offerTerms(group,column);
+      if (!key) element('p','Se la escludi, la colonna rimane nel file originale e non entra nei dati caricati.',group);
+      const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Non usare questa colonna',()=>change({action:'EXCLUDE'}));
       if (warning) element('p',meaningText(warning) || 'Possibili dati personali.',body).className='warnings';
       columnAudience(body);
       const privacy=element('fieldset','',body);
@@ -2957,6 +3254,8 @@
     error.closed = failure?.closed;
     error.linksChanged = failure?.linksChanged===true;
     error.verifying = failure?.state==='VERIFYING';
+    error.csrfHeader=failure?.csrfHeader;
+    error.csrfToken=failure?.csrfToken;
     error.stopped = stoppedMeaning(failure);
     return error;
   }
@@ -3559,10 +3858,54 @@
       status(expiredReview,true);
     }, Math.min(delay,2147483647));
   }
+  // A published group can invalidate the old CSV card before the browser sees its reply.
+  // Read only its private journal. Never create an intent or send another decision from here.
+  async function resumeTermRefresh(id,error) {
+    if (!error.csrfHeader || !error.csrfToken) return false;
+    const url='api/'+id+'/term-plan';
+    const get=async()=>{
+      const reply=await ThsSession.fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error'});
+      return reply.ok ? reply.json() : null;
+    };
+    let p;
+    try { p=await get(); } catch { return false; }
+    if (p?.originalChallenge!==id || !['PUBLISHING','REFRESHING','DONE'].includes(p.state)) return false;
+    async function resume(plan) {
+      if (!plan || plan.originalChallenge!==id) return status('Riapri la pratica per ricontrollare le scelte.',true);
+      if (plan.state==='CANCELLED' || plan.state==='READY') return location.reload();
+      if (plan.state==='DONE' && uuid.test(plan.replacementChallengeId)) {
+        location.replace('?challenge='+plan.replacementChallengeId);
+        return;
+      }
+      if (plan.reason && !['WAITING','LOGIN_REQUIRED'].includes(plan.reason)) return status(termProblem(plan.reason),true);
+      if (plan.reason==='LOGIN_REQUIRED' && error.retriedLogin) return status(termProblem(plan.reason),true);
+      if (plan.reason==='LOGIN_REQUIRED') error.retriedLogin=true;
+      status(plan.awaitingCsv?'Sto ricontrollando le colonne. Le scelte si riapriranno qui.':
+        'Riprendo la verifica della decisione salvata. Puoi chiudere questa pagina.');
+      const due=Date.parse(plan.busyUntil || plan.retryAt) || 0;
+      const delay=plan.awaitingCsv?5000:Math.min(900000,Math.max(500,due-Date.now()));
+      setTimeout(async()=>{
+        if (cards.has(id)) return;
+        try {
+          if (plan.awaitingCsv || due>Date.now()) return resume(await get());
+          const reply=await ThsSession.fetch(url+'/advance',{method:'POST',credentials:'same-origin',redirect:'error',
+            headers:{'Content-Type':'application/json',[error.csrfHeader]:error.csrfToken},
+            body:JSON.stringify({contract:plan.contract,expectedVersion:plan.version,requestId:crypto.randomUUID()})});
+          if ([401,403,404].includes(reply.status)) return status(termProblem(reply.status===401?'LOGIN_REQUIRED':'REVOKED'),true);
+          return resume(reply.ok?await reply.json():await get());
+        } catch { setTimeout(()=>resumeTermRefresh(id,error),5000); }
+      },delay);
+    }
+    await resume(p);
+    return true;
+  }
+
   async function load(id) {
     const response = await (ThsSession.read || ThsSession.fetch)(`api/${encodeURIComponent(id)}`, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
     if (!response.ok) {
       const error = await ownerError(response, 'Revisione non disponibile');
+      if (!semantic && response.status===412 && !cards.has(id) && staleError(error) &&
+          await resumeTermRefresh(id,error)) return false;
       if (!semantic && response.status===412 && staleError(error) &&
           (error.verifying || error.stopped || uuid.test(error.replacementChallengeId))) {
         const job={id,actor:actorOf(response),attempts:1,due:0,edits:{},read:error.replacementChallengeId || id};

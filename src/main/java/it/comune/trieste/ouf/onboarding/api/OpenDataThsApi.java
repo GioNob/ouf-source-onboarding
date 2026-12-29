@@ -67,7 +67,8 @@ final class OpenDataThsApi {
           if(name.isBlank()) name=c.get("field").asText();
           if(!"record".equals(c.get("node").asText()))
             name+=" · "+(object.isBlank()?"oggetto collegato":object);
-          ((ObjectNode)c).put("label",name);
+          var verified=labels.path(c.get("iri").asText());
+          ((ObjectNode)c).put("label",name).put("termCaption",PublishedReviewTerms.caption(verified));
         }
       } catch(DomainFailure | org.springframework.web.server.ResponseStatusException | SecurityException unavailable) {
         // Optional Italian captions. Removal never depends on a second vocabulary read.
@@ -84,7 +85,18 @@ final class OpenDataThsApi {
     String action=path.substring(path.lastIndexOf('/')+1);
     var bytes=request.getInputStream().readNBytes(262145);
     if(bytes.length>262144) return error(413,"");
-    if(!action.equals("preview")) return ok(commands.post(actor,action,bytes));
+    if(!action.equals("preview")) return ok(commands.post(actor,action,bytes,practice->{
+      if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token))
+        throw new SecurityException();
+      var card=json.createObjectNode().put("csvPractice",true);
+      card.set("configuration",csv.published(actor,practice).configuration());
+      if(!terms.verify(card,"Bearer "+token.getTokenValue())) {
+        boolean unavailable="UNAVAILABLE".equals(card.path("termVerification").asText());
+        throw new DomainFailure(unavailable?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,
+            "OPEN_DATA_DRAFT_CHANGED","OPEN_DATA_DRAFT_CHANGED");
+      }
+      return card.required("verifiedTerms");
+    }));
     if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token)) return error(403,"");
     return ok(commands.preview(actor,bytes,query->fetch(query,token)));
   }

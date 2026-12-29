@@ -182,6 +182,13 @@ public final class CodelistChatProjection {
       for (var index:input.path("publicColumnOrdinals")) if (index.isInt() && index.intValue()>=0) ordinals.add(index);
     }
     if (input.has("meaningReview")) out.set("meaningReview",select(input.path("meaningReview"),"total","confirmed","settled"));
+    if (input.has("meaningTargets")) {
+      var targets=select(input.path("meaningTargets"),"contract","requestId","originRevision","originBasisHash","publicationSetId");
+      var columns=targets.putArray("columns");
+      for(var item:input.at("/meaningTargets/columns"))
+        columns.add(select(item,"ordinal","semanticId","semanticVersion","revisionId"));
+      out.set("meaningTargets",targets);
+    }
     if (input.has("meaningChange")) {
       var change=select(input.path("meaningChange"),"originRevision","originBasisHash","revision","basisHash");
       var columns=change.putArray("columns");

@@ -1,0 +1,309 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.*;
+import java.util.*;
+import static it.comune.trieste.ouf.onboarding.application.RowCsvTermPlan.*;
+import static it.comune.trieste.ouf.onboarding.application.RowCsvTermPlan.State.*;
+import it.comune.trieste.ouf.onboarding.application.RowCsvPractice.TermContext;
+import it.comune.trieste.ouf.onboarding.application.RowCsvTermCommands.Gateway;
+import it.comune.trieste.ouf.onboarding.application.RowCsvTermCommands.Refusal;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Service
+@ConditionalOnProperty(name={"ouf.authorization.ths.enabled","ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},
+    havingValue="true")
+public final class RowCsvTermPlans {
+  private final RowCsvPractice csv;
+  private final JdbcClient db;
+  private final TransactionTemplate tx;
+  private final String namespace,owner,authority;
+
+  RowCsvTermPlans(RowCsvPractice csv,JdbcClient db,TransactionTemplate tx,
+      @Value("${ouf.onboarding.csv-terms.namespace:}") String namespace,
+      @Value("${ouf.onboarding.csv-terms.owner-ref:}") String owner,
+      @Value("${ouf.onboarding.csv-terms.authority-ref:}") String authority) {
+    this.csv=csv;
+    this.db=db;
+    this.tx=tx;
+    this.namespace=namespace;
+    this.owner=owner;
+    this.authority=authority;
+  }
+
+  private boolean allowed(PrincipalContext actor,String capability) {
+    String op=Set.of("search","proposal.read","review").contains(capability)?"READ":"COMMAND";
+    return csv.termPermission(actor,capability,op);
+  }
+
+  private record Rights(boolean search,boolean propose,boolean review,boolean publish,boolean reject) {}
+  private Rights rights(PrincipalContext actor) {
+    boolean review=allowed(actor,"review");
+    boolean propose=!namespace.isBlank() && !owner.isBlank() && !authority.isBlank() && allowed(actor,"propose")
+        && allowed(actor,"review.prepare") && allowed(actor,"approval.request") && allowed(actor,"proposal.read");
+    return new Rights(allowed(actor,"search"),propose,review,review && allowed(actor,"approve")
+        && allowed(actor,"publish"),review && allowed(actor,"reject"));
+  }
+
+  private static void permit(boolean ok) { if(!ok) throw new SecurityException(); }
+
+  private ObjectNode latest(UUID practice) {
+    return db.sql("""
+        select document::text,version from ouf_onboarding.csv_term_plan
+        where practice_id=:p order by version desc limit 1
+        """).param("p",practice).query((r,i)->parse(r.getString(1).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            .put("version",r.getLong(2))).optional().orElseGet(()->empty().put("version",0L));
+  }
+
+  private static boolean ended(ObjectNode p) { return state(p)==CANCELLED || state(p)==DONE; }
+  private static boolean leased(ObjectNode p) {
+    return p.has("busyUntil") && Instant.now().isBefore(Instant.parse(p.get("busyUntil").asText()));
+  }
+
+  static void matches(ObjectNode p,TermContext c) {
+    require(c.editable() && c.binding().equals(p.path("binding").asText()) && c.version()==p.path("practiceVersion").asInt()
+        && c.revision()==p.path("originRevision").asInt() && c.basis().equals(p.path("originBasisHash").asText())
+        && c.challenge().toString().equals(p.path("challenge").asText()),CONTEXT);
+  }
+
+  private static void bind(ObjectNode p,TermContext c) {
+    p.put("binding",c.binding()).put("practiceVersion",c.version()).put("originRevision",c.revision())
+        .put("originBasisHash",c.basis()).put("challenge",c.challenge().toString());
+  }
+
+  // The practice lock orders insert vs replace. No HTTP or file scan inside this transaction.
+  private void save(PrincipalContext actor,TermContext context,ObjectNode p,Runnable enqueue) {
+    long v=p.get("version").asLong();
+    tx.executeWithoutResult(status->{
+      var current=csv.termContext(actor,context.challenge(),true);
+      if(!ended(p) || p.has("decisionRef")) matches(p,current);
+      var old=latest(context.practice());
+      require(v==old.get("version").asLong(),CHANGED);
+      boolean insert=v==0 || ended(old);
+      var sql=insert?"""
+          insert into ouf_onboarding.csv_term_plan(practice_id,plan_id,challenge_id,version,state,reason,retry_at,document)
+          values(:p,:id,:c,:v+1,:s,:reason,:due,cast(:doc as jsonb))
+          """:"""
+          update ouf_onboarding.csv_term_plan set version=version+1,state=:s,reason=:reason,retry_at=:due,document=cast(:doc as jsonb)
+          where practice_id=:p and plan_id=:id and challenge_id=:c and version=:v
+          """;
+      require(db.sql(sql).param("p",context.practice()).param("id",UUID.fromString(p.get("planId").asText()))
+          .param("c",UUID.fromString(p.required("challenge").asText())).param("v",v).param("s",state(p).name())
+          .param("reason",p.path("reason").textValue(),java.sql.Types.VARCHAR)
+          .param("due",p.has("retryAt")?OffsetDateTime.parse(p.get("retryAt").asText()):null,java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
+          .param("doc",canonical(p)).update()==1,CHANGED);
+      if(enqueue!=null) enqueue.run();
+    });
+    p.put("version",v+1);
+  }
+
+  private static ObjectNode view(ObjectNode p,Rights r) {
+    var out=p.deepCopy().retain("planId","version","state","reason","attempt","retryAt","expiresAt","hash",
+        "replacementChallengeId","choice","alertOpen","busyUntil");
+    if(p.has("meaningTargets") && !ended(p)) out.put("awaitingCsv",true);
+    if(p.has("decisionRef") && "APPROVED".equals(p.path("choice").asText())) out.put("published",true);
+    if(p.has("challenge")) out.set("originalChallenge",p.get("challenge"));
+    if(!ended(p) && p.has("columns")) out.set("columns",p.get("columns"));
+    int completed=0;
+    for(var item:p.get("items")) if(item.has("added")) completed++;
+    return out.put("contract",CONTRACT).put("itemCount",p.get("items").size()).put("completedCount",completed)
+        .put("canEdit",state(p)==EDITING || ended(p)).put("canPropose",r.propose()).put("canSearch",r.search())
+        .put("canPublish",r.publish()).put("canReject",r.reject()).put("canReview",r.review())
+        .put("canDecide",state(p)==READY && !p.has("reason") && (r.publish() || r.reject()));
+  }
+
+  private static void column(TermContext c,int ordinal) {
+    require(ordinal>=0 && "VALUE".equals(c.columns().path(ordinal).path("use").asText()),INVALID);
+  }
+
+  private static JsonNode search(Gateway g,String domain,String query) {
+    var found=g.search(text(JSON.valueToTree(query),256),domain);
+    var hits=found.isArray()?found:found.path("items");
+    require(hits.isArray() && hits.size()<=100,INVALID);
+    var ids=new LinkedHashSet<String>();
+    for(var hit:hits) ids.add(uuid(hit.path("revisionId")));
+    if(ids.isEmpty()) return JSON.createArrayNode();
+    var page=g.published(List.copyOf(ids));
+    require(page.path("missing").isArray() && page.get("missing").isEmpty() && page.path("terms").size()==ids.size(),INVALID);
+    var results=JSON.createArrayNode();
+    for(var term:page.get("terms")) {
+      require(ids.remove(uuid(term.path("revisionId"))),INVALID);
+      if(!"ACTIVE".equals(term.path("status").asText()) || !"PROPERTY".equals(term.path("artifactType").asText())) continue;
+      var row=results.addObject().put("revisionId",term.get("revisionId").asText())
+          .put("label",text(term.at("/label/it"),90)).put("description",term.at("/description/it").asText(""));
+      for(String key:List.of("datatype","vocabularyRef")) if(term.path(key).isTextual()) row.set(key,term.get(key));
+      if(term.at("/unit/label").isTextual()) row.putObject("unit").set("label",term.at("/unit/label"));
+    }
+    return results;
+  }
+
+  static ObjectNode reuse(ObjectNode input,TermContext c,Gateway g) {
+    fields(input,"contract","requestId","expectedVersion","ordinal","revisionId","refresh");
+    require(input.path("ordinal").isInt() && input.path("refresh").isBoolean() && input.get("refresh").booleanValue(),INVALID);
+    int ordinal=input.get("ordinal").intValue();
+    column(c,ordinal);
+    var revision=uuid(input.path("revisionId"));
+    var page=g.published(List.of(revision));
+    var term=page.at("/terms/0");
+    var p=empty();
+    var item=p.withArray("items").addObject().put("ordinal",ordinal).put("revisionId",revision);
+    item.putObject("create").put("semanticId",text(term.path("semanticId"),2048))
+        .put("semanticVersion",text(term.path("semanticVersion"),128));
+    bind(p,c);
+    targets(p,page);
+    move(p,REFRESHING);
+    return p;
+  }
+
+  public ObjectNode handle(PrincipalContext actor,UUID challenge,String action,byte[] bytes,Gateway gateway) {
+    try { return execute(actor,challenge,action,bytes,gateway); }
+    catch(IllegalArgumentException conflict) {
+      // The other window may have won the CAS after both read the same initial version.
+      if(bytes==null || !CHANGED.equals(conflict.getMessage())) throw conflict;
+      var body=parse(bytes);
+      var current=latest(csv.termContext(actor,challenge,false).practice());
+      if(!body.path("requestId").equals(current.path("lastRequest"))) throw conflict;
+      require(hash(JSON.createArrayNode().add(action).add(body)).equals(current.path("lastDigest").asText()),
+          "IDEMPOTENCY_KEY_REUSE");
+      return view(current,rights(actor));
+    }
+  }
+
+  private ObjectNode execute(PrincipalContext actor,UUID challenge,String action,byte[] bytes,Gateway gateway) {
+    var c=csv.termContext(actor,challenge,false);
+    var p=latest(c.practice());
+    var r=rights(actor);
+    if("get".equals(action)) {
+      if(p.has("since") && Instant.now().isAfter(Instant.parse(p.get("since").asText()).plus(Duration.ofDays(1))))
+        p.put("alertOpen",true);
+      if(!ended(p) && p.has("binding") && !p.has("meaningTargets")) {
+        try { matches(p,c); }
+        catch(IllegalArgumentException changed) { p.put("reason",CONTEXT); }
+      }
+      return view(p,r);
+    }
+    var body=parse(bytes);
+    envelope(body);
+    var request=body.get("requestId").asText();
+    var digest=hash(JSON.createArrayNode().add(action).add(body));
+    if(request.equals(p.path("lastRequest").textValue())) {
+      require(digest.equals(p.path("lastDigest").textValue()),"IDEMPOTENCY_KEY_REUSE");
+      return view(p,r);
+    }
+    long expected=body.get("expectedVersion").longValue();
+    require(expected==p.get("version").asLong() && !leased(p),CHANGED);
+    if("save".equals(action) && body.has("query")) {
+      fields(body,"contract","requestId","expectedVersion","query");
+      permit(r.search() && c.editable());
+      var found=search(gateway,c.domain(),text(body.get("query"),256));
+      require(c.equals(csv.termContext(actor,challenge,false)),CONTEXT);
+      return view(p,r).set("results",found);
+    }
+    if("save".equals(action)) {
+      require(c.editable() && (state(p)==EDITING || ended(p)),CHANGED);
+      ObjectNode fresh;
+      if(body.has("revisionId")) {
+        permit(r.search());
+        require(!p.has("columns") || ended(p),CHANGED);
+        fresh=reuse(body,c,gateway);
+      } else {
+        permit(r.propose());
+        fresh=prepare(body,c.columns().size(),c.domain(),namespace,owner,authority,
+            ordinal->csv.values(actor,challenge,c.practice(),ordinal).at("/columns/0"));
+        for(var col:body.get("columns")) column(c,col.get("ordinal").intValue());
+      }
+      if(!ended(p) && expected>0) {
+        matches(p,c);
+        fresh.set("planId",p.get("planId"));
+      }
+      p=fresh.put("version",expected);
+      bind(p,c);
+    } else {
+      require(!ended(p) && p.has("binding") && !p.has("meaningTargets"),CHANGED);
+      if("advance".equals(action)) {
+        fields(body,"contract","requestId","expectedVersion","start","cancel");
+        require(!body.has("cancel") || !body.has("start") && body.get("cancel").isBoolean() && body.get("cancel").booleanValue(),INVALID);
+      }
+      if("advance".equals(action) && body.path("cancel").isBoolean() && body.get("cancel").booleanValue()) {
+        require(state(p)!=PUBLISHING && state(p)!=REFRESHING,CHANGED);
+        move(p,CANCELLED);
+      } else {
+        matches(p,c);
+        for(var item:p.get("items")) if(p.has("columns")) {
+          var create=item.get("create");
+          require(namespace.equals(create.path("namespace").asText()) && owner.equals(create.path("ownerRef").asText())
+              && authority.equals(create.path("authorityRef").asText()),CONTEXT);
+        }
+        if("decision".equals(action)) {
+          permit("APPROVED".equals(body.path("decision").asText())?r.publish():r.reject());
+          require(!p.has("reason"),CHANGED);
+          RowCsvTermCommands.decide(p,body);
+        } else if(state(p)==EDITING) {
+          permit(r.propose());
+          require(body.path("start").isBoolean() && body.get("start").booleanValue(),INVALID);
+          move(p,PREPARING);
+        } else {
+          require(state(p)!=READY && !body.has("start"),CHANGED);
+          if(p.has("reason") && !Set.of("WAITING","LOGIN_REQUIRED","REVIEW_REQUIRED").contains(p.get("reason").asText())) return view(p,r);
+          if(p.has("retryAt") && Instant.now().isBefore(Instant.parse(p.get("retryAt").asText()))) return view(p,r);
+          return run(actor,c,p,r,gateway,request,digest);
+        }
+      }
+    }
+    p.put("lastRequest",request).put("lastDigest",digest);
+    save(actor,c,p,null);
+    return view(p,r);
+  }
+
+  private ObjectNode run(PrincipalContext actor,TermContext c,ObjectNode p,Rights r,Gateway gateway,String request,String digest) {
+    boolean permitted=switch(state(p)) {
+      case PREPARING -> r.propose() && (!p.has("submitted") || r.review());
+      case PUBLISHING -> "APPROVED".equals(p.path("choice").asText())?r.publish():r.reject();
+      case REFRESHING -> p.has("decisionRef")?r.review():r.search();
+      default -> false;
+    };
+    p.put("lastRequest",request).put("lastDigest",digest);
+    if(!permitted) {
+      p.put("reason",state(p)==PREPARING && r.propose()?"REVIEW_REQUIRED":"REVOKED");
+      save(actor,c,p,null);
+      return view(p,r);
+    }
+    p.put("busyUntil",Instant.now().plusSeconds(120).toString());
+    save(actor,c,p,null);
+    Runnable enqueue=null;
+    try {
+      RowCsvTermCommands.step(p,gateway,checkpoint->save(actor,c,checkpoint,null));
+      if(p.has("meaningTargets")) enqueue=csv.requestTargets(actor,c,(ObjectNode)p.get("meaningTargets"));
+    } catch(Refusal f) {
+      if(f.delay!=null) pause(p,Instant.now(),f.delay);
+      else p.put("reason",f.reason);
+    } catch(SecurityException revoked) {
+      p.put("reason","REVOKED");
+    } catch(RuntimeException failure) {
+      var delay=RowCsvPractice.dependencyDelay(failure);
+      if(delay!=null) pause(p,Instant.now(),delay);
+      else {
+        String code=Objects.toString(failure.getMessage(),"");
+        p.put("reason",Set.of(INVALID,LIMIT,CONTEXT,RowCsvTermCommands.EXPIRED,"CSV_TERM_DUPLICATE").contains(code)?
+            code:RowCsvTermCommands.INTEGRITY);
+      }
+    }
+    if(RowCsvTermCommands.EXPIRED.equals(p.path("reason").asText()) && state(p)==PUBLISHING) {
+      // A stale hash has no authority over a successor, even if the group is identical.
+      move(p,READY);
+      p.put("reason",RowCsvTermCommands.EXPIRED);
+      p.remove(List.of("choice","decision","sent"));
+    }
+    p.remove("busyUntil");
+    if(enqueue==null) p.remove("meaningTargets");
+    save(actor,c,p,enqueue);
+    return view(p,r);
+  }
+}

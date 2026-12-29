@@ -39,6 +39,13 @@
 button.danger { background: #972b27; color: white; }
 #actions button:focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
 
+.term-plan { margin-block: 1rem; padding: 1rem; background: #f4f7f5; border-left: .3rem solid #386553; overflow-wrap: anywhere; }
+.term-plan [role="alert"], .meaning-column [role="alert"] { color: #872e23; }
+.term-plan :focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
+.term-plan input[type="text"], .meaning-column input[type="text"] {
+  display: block; width: min(100%, 38rem); box-sizing: border-box; margin-top: .25rem;
+  padding: .5rem; border: 1px solid #536e64; border-radius: .25rem; font: inherit;
+}
 .meaning-progress {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   padding: .6rem 1rem; background: #e7f1eb; border-bottom: 2px solid #55977a;
