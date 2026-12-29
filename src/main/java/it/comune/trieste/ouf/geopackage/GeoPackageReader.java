@@ -17,7 +17,7 @@ import static it.comune.trieste.ouf.geopackage.GeoPackageGeometry.parse;
 
 /** Read-only simple-feature reader shared by the legacy and extraction-unit profiles. */
 public final class GeoPackageReader implements AutoCloseable {
-  private static final int MAX_FILE = 10 << 20, MAX_BLOB = 1 << 20;
+  private static final int MAX_FILE = 10 << 20, MAX_BLOB = GeoPackageGeometry.MAX_BYTES;
   private static final int MAX_LAYERS = 64, MAX_COLUMNS = 256, MAX_ROWS = 10_000;
   private static final Set<String> TYPES = Set.of("GEOMETRY","POINT","LINESTRING","POLYGON","MULTIPOINT",
       "MULTILINESTRING","MULTIPOLYGON","GEOMETRYCOLLECTION");
@@ -32,10 +32,10 @@ public final class GeoPackageReader implements AutoCloseable {
   private record Content(String name, Integer srs, List<Double> extent) {}
   private record Declaration(String column, String type, Integer srs, Integer z, Integer m) {}
 
-  public static final class Failure extends IllegalArgumentException {
+  public static sealed class Failure extends IllegalArgumentException permits GeoPackageGeometry.Limit {
     private final String limit;
     Failure(String code) { this(code,null); }
-    private Failure(String code,String limit) { super(code); this.limit=limit; }
+    Failure(String code,String limit) { super(code); this.limit=limit; }
     static Failure limit(String name) { return new Failure("ONB_FILE_LIMIT_EXCEEDED",name); }
     public String limit() { return limit; }
   }
@@ -45,6 +45,7 @@ public final class GeoPackageReader implements AutoCloseable {
   private Path file;
   private Connection db;
   private List<LayerProfile> inventory;
+  private final Map<String,Map<Long,String>> excluded=new HashMap<>();
   private boolean closed;
 
   public static boolean hasHeader(byte[] bytes) {
@@ -148,8 +149,10 @@ public final class GeoPackageReader implements AutoCloseable {
           while(next(rows)) {
             if(!allowed.getAsBoolean()) return List.of();
             budget.check(2L*MAX_BLOB);
-            var sample=GeoPackageSamples.sample(blob(rows),srid,budget,json);
-            if(sample!=null) samples.add(sample);
+            try {
+              var sample=GeoPackageSamples.sample(blob(rows),srid,budget,json);
+              if(sample!=null) samples.add(sample);
+            } catch(GeoPackageGeometry.Limit ignored){ /* No preview for this feature. */ }
           }
         }
       }
@@ -213,9 +216,9 @@ public final class GeoPackageReader implements AutoCloseable {
     if(declared.size()>1) return rejected(name,"GPKG_MULTIPLE_GEOMETRY_COLUMNS");
     var geometry=declared.getFirst();
     if(!normalize && (geometry.z()!=0 || geometry.m()!=0)) return rejected(name,DIMENSIONS);
-    var scan=normalize?new Scan(0,null):scan(name,geometry);
-    if(DIMENSIONS.equals(scan.rejection())) return rejected(name,DIMENSIONS);
     var keys=fields.stream().filter(Column::primaryKey).toList();
+    var scan=normalize?new Scan(0,null):scan(name,geometry,keys);
+    if(DIMENSIONS.equals(scan.rejection())) return rejected(name,DIMENSIONS);
     if(keys.size()!=1 || !"INTEGER".equalsIgnoreCase(keys.getFirst().type()))
       return rejected(name,"GPKG_PRIMARY_KEY_INVALID");
     if(!hasSpatialRefs || content.srs()==null || !content.srs().equals(geometry.srs())) return rejected(name,CRS);
@@ -259,8 +262,12 @@ public final class GeoPackageReader implements AutoCloseable {
         throw new Failure("GPKG_DIMENSIONS_INVALID");
       target.z=declaration.z()!=0;
       target.m=declaration.m()!=0;
+      var projection=new ArrayList<String>();
+      projection.add(blobProjection(quote(layer.geometryColumn())));
+      projection.add(quote(layer.primaryKey()));
       for(var c:layer.columns()){
         if(c.primaryKey() || c.name().equals(layer.geometryColumn())) continue;
+        projection.add(quote(c.name()));
         target.columns.add(target.unique(c.name()));
         // Never interpolate a type expression from an untrusted SQLite schema.
         target.types.add(switch(c.type().toUpperCase(Locale.ROOT)){
@@ -270,10 +277,6 @@ public final class GeoPackageReader implements AutoCloseable {
           default -> "TEXT";
         });
       }
-      var projection=new ArrayList<String>();
-      projection.add(quote(layer.primaryKey()));
-      projection.add(quote(layer.geometryColumn()));
-      for(var column:target.columns) projection.add(quote(column));
       try(var statement=db.createStatement();
           var rows=query(statement,"select "+String.join(",",projection)+" from main."+quote(layer.name())+
               " order by "+quote(layer.primaryKey())+" limit "+(MAX_ROWS+1))){
@@ -281,17 +284,17 @@ public final class GeoPackageReader implements AutoCloseable {
         while(next(rows)){
           if(++count>MAX_ROWS) throw Failure.limit("gpkg.max-features");
           budget.check(2L*fileBytes);
-          long id=rows.getLong(1);
+          long id=rows.getLong(3);
           if(rows.wasNull()) throw new Failure("GPKG_PRIMARY_KEY_INVALID");
-          Object value=rows.getObject(2);
-          if(value==null){target.issue(id,"GEOMETRY_MISSING");continue;}
-          if(!(value instanceof byte[] bytes)){target.issue(id,"GEOMETRY_INVALID");continue;}
-          var attributes=new ArrayList<Object>(target.columns.size());
-          for(int i=0;i<target.columns.size();i++) attributes.add(rows.getObject(i+3));
+          if(rows.getInt(1)==-1){target.issue(id,"GEOMETRY_MISSING");continue;}
           try {
-            var geometry=GeoPackageGeometry.decode(bytes,layer.srsId(),target);
-            if(geometry==null) target.issue(id,"GEOMETRY_EMPTY");
-            else target.add(id,attributes,geometry);
+            var geometry=GeoPackageGeometry.decode(blob(rows),layer.srsId(),target);
+            if(geometry==null){ target.issue(id,"GEOMETRY_EMPTY"); continue; }
+            var attributes=new ArrayList<Object>(target.columns.size());
+            for(int i=0;i<target.columns.size();i++) attributes.add(rows.getObject(i+4));
+            target.add(id,attributes,geometry);
+          } catch(GeoPackageGeometry.Limit local){
+            target.issue(id,local.reason);
           } catch(Failure e){
             if(e.limit()!=null) throw e;
             target.issue(id,e.getMessage());
@@ -356,12 +359,20 @@ public final class GeoPackageReader implements AutoCloseable {
 
   private record Scan(int count,String rejection) {}
 
-  private Scan scan(String name,Declaration geometry) throws SQLException {
+  public Map<String,Long> geometryLimits(Layer layer) {
+    var counts=new TreeMap<String,Long>();
+    for(String reason:excluded.getOrDefault(layer.name(),Map.of()).values()) counts.merge(reason,1L,Long::sum);
+    return counts;
+  }
+
+  private Scan scan(String name,Declaration geometry,List<Column> keys) throws SQLException {
     int count=0;
     String rejection=null;
+    String key=keys.size()==1 && "INTEGER".equalsIgnoreCase(keys.getFirst().type()) ? quote(keys.getFirst().name()):"NULL";
+    var skipped=new HashMap<Long,String>();
     try(var statement=db.createStatement()) {
       String column=quote(geometry.column());
-      try(var rows=query(statement,"select "+blobProjection(column)+" from main."+quote(name)+" limit "+(MAX_ROWS+1))) {
+      try(var rows=query(statement,"select "+blobProjection(column)+","+key+" from main."+quote(name)+" limit "+(MAX_ROWS+1))) {
         while(next(rows)) {
           budget.check((long)MAX_BLOB*2);
           if(++count>MAX_ROWS) throw Failure.limit("gpkg.max-features");
@@ -370,6 +381,10 @@ public final class GeoPackageReader implements AutoCloseable {
             var result=parse(blob,geometry.srs(),budget,false);
             if(!"GEOMETRY".equals(geometry.type()) && !geometry.type().equals(result.type().toUpperCase(Locale.ROOT)))
               throw new Failure(INVALID_GEOMETRY);
+          } catch(GeoPackageGeometry.Limit local) {
+            long id=rows.getLong(3);
+            if(rows.wasNull()) rejection="GPKG_PRIMARY_KEY_INVALID";
+            else skipped.put(id,local.reason);
           } catch(Failure failure) {
             if(failure.limit()!=null) throw failure;
             String code=failure.getMessage();
@@ -379,16 +394,17 @@ public final class GeoPackageReader implements AutoCloseable {
         }
       }
     }
-    return new Scan(count,rejection);
+    if(!skipped.isEmpty()) excluded.put(name,skipped);
+    return new Scan(count-skipped.size(),rejection);
   }
 
   private static String blobProjection(String column) {
-    return "case when typeof("+column+")='blob' and length("+column+")>"+MAX_BLOB+" then 1 else 0 end,"
+    return "case when "+column+" is null then -1 when typeof("+column+")='blob' and length("+column+")>"+MAX_BLOB+" then 1 else 0 end,"
         +"case when typeof("+column+")='blob' and length("+column+")<="+MAX_BLOB+" then "+column+" end";
   }
 
   private static byte[] blob(ResultSet rows) throws SQLException {
-    if(rows.getInt(1)==1) throw Failure.limit("gpkg.max-geometry-bytes");
+    if(rows.getInt(1)==1) throw GeoPackageGeometry.sizeLimit();
     byte[] bytes=rows.getBytes(2);
     if(bytes==null) throw new Failure(INVALID_GEOMETRY);
     return bytes;
@@ -415,13 +431,16 @@ public final class GeoPackageReader implements AutoCloseable {
 
   private List<List<Object>> readRows(Layer layer,int maxRows,int maxCellChars,boolean includeGeometry) {
     var result=new ArrayList<List<Object>>();
+    var skipped=excluded.getOrDefault(layer.name(),Map.of());
+    int keyIndex=layer.columns().stream().map(Column::name).toList().indexOf(layer.primaryKey())+1;
     long retained=0;
     try(var statement=db.createStatement()) {
       String projection=String.join(",",layer.columns().stream().map(column ->
           column.name().equals(layer.geometryColumn()) && !includeGeometry ? "'[GEOMETRY]'" : quote(column.name())).toList());
       try(var rows=query(statement,"select "+projection+" from main."+quote(layer.name())
-          +" order by "+quote(layer.primaryKey())+" limit "+(maxRows+1))) {
+          +" order by "+quote(layer.primaryKey())+" limit "+(maxRows+skipped.size()+1))) {
         while(next(rows)) {
+          if(!skipped.isEmpty() && skipped.containsKey(rows.getLong(keyIndex))) continue;
           if(result.size()==maxRows) {
             if(includeGeometry) throw invalid();
             throw Failure.limit("gpkg.max-features");

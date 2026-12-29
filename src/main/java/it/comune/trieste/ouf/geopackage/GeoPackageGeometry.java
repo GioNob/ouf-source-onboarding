@@ -9,6 +9,19 @@ import java.util.Map;
 import java.util.Objects;
 
 final class GeoPackageGeometry {
+  static final int MAX_BYTES=1<<20;
+  static final int MAX_ELEMENTS=100_000;
+
+  static final class Limit extends GeoPackageReader.Failure {
+    final String reason;
+    private Limit(String name,String reason){
+      super("ONB_FILE_LIMIT_EXCEEDED",name);
+      this.reason=reason;
+    }
+  }
+
+  static Limit sizeLimit(){ return new Limit("gpkg.max-geometry-bytes","GEOMETRY_SIZE"); }
+  private static Limit elementLimit(){ return new Limit("gpkg.max-geometry-elements","GEOMETRY_ELEMENTS"); }
   private static final String INVALID = "GPKG_GEOMETRY_INVALID";
   private static final String DIMENSIONS = "GPKG_GEOMETRY_3D";
   private static final List<String> TYPES = List.of("Point","LineString","Polygon","MultiPoint","MultiLineString",
@@ -17,7 +30,7 @@ final class GeoPackageGeometry {
   record Result(String type, Map<String,Object> json, int vertices, int offset) {}
 
   static Result parse(byte[] bytes,Integer srid,GeoPackageBudget budget,boolean materialize) {
-    if(bytes.length>1<<20) throw GeoPackageReader.Failure.limit("gpkg.max-geometry-bytes");
+    if(bytes.length>MAX_BYTES) throw sizeLimit();
     if(budget!=null) budget.check(materialize ? bytes.length*12L : 4096);
     var input=ByteBuffer.wrap(bytes);
     try {
@@ -43,7 +56,7 @@ final class GeoPackageGeometry {
   // Validate counts, depth and ring closure before allowing JTS to allocate coordinate arrays.
   static org.locationtech.jts.geom.Geometry decode(byte[] bytes,int srid,SpatialLayer layer)
       throws org.locationtech.jts.io.ParseException {
-    if(bytes.length>1<<20) throw GeoPackageReader.Failure.limit("gpkg.max-geometry-bytes");
+    if(bytes.length>MAX_BYTES) throw sizeLimit();
     var input=ByteBuffer.wrap(bytes);
     if(input.get()!='G' || input.get()!='P' || input.get()!=0) throw invalid();
     int flags=Byte.toUnsignedInt(input.get()), envelope=(flags>>1)&7;
@@ -88,7 +101,7 @@ final class GeoPackageGeometry {
   }
 
   private Node wkb(int depth) {
-    if(depth>16) throw GeoPackageReader.Failure.limit("gpkg.max-geometry-depth");
+    if(depth>16) throw new Limit("gpkg.max-geometry-depth","GEOMETRY_DEPTH");
     consume();
     int order=Byte.toUnsignedInt(input.get());
     if(order>1) throw invalid();
@@ -170,13 +183,13 @@ final class GeoPackageGeometry {
 
   private int count(int minimum,int width) {
     long count=Integer.toUnsignedLong(input.getInt());
-    if(count>100_000) throw GeoPackageReader.Failure.limit("gpkg.max-geometry-elements");
+    if(count>MAX_ELEMENTS) throw elementLimit();
     if(count<minimum || count*width>input.remaining()) throw invalid();
     return (int)count;
   }
 
   private void consume() {
-    if(++elements>100_000) throw GeoPackageReader.Failure.limit("gpkg.max-geometry-elements");
+    if(++elements>MAX_ELEMENTS) throw elementLimit();
     if(budget!=null && (elements&255)==0) budget.check(4096);
   }
 
