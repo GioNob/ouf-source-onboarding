@@ -1,6 +1,6 @@
 {
   "allowedActions" : [ "READ_AGAIN" ],
-  "basisHash" : "sha256:b160f2c57974824351df645c93750ed6df7a821db840bba3474ee96f7ada6226",
+  "basisHash" : "sha256:dbb256578a740cc14068dff78523d7739ffd32d384a76cce4463609dcb2e3827",
   "changesRequested" : true,
   "lockVersion" : 5,
   "next" : {
@@ -11,7 +11,7 @@
     "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
   },
   "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
-  "profileHash" : "sha256:67f4967c9761665efc26fbcbc333cfbf928c3c7e2518f046a0b3d737fc9216b6",
+  "profileHash" : "sha256:be1a9dc51fc362d70a4878a79e3efa042b1dc127d8b64cc15fcabe98dc958514",
   "reasonCode" : "CSV_REQUIREMENTS_REMAIN",
   "receiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
   "reviewFeedback" : [ {

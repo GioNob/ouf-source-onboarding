@@ -56,6 +56,11 @@ public final class RowCsvMeanings {
   }
 
   static void validate(ObjectNode base,JsonNode offers) {
+    validate(base,offers,null);
+  }
+
+  static void validate(ObjectNode base,JsonNode offers,RowCsvReaderProofs proofs) {
+    String marker=proofs==null?null:hash(proofs.transport());
     var header=base.at("/source/projection/header");
     var columns=offers.path("columns");
     require(RowV2.is(base) && RowV2.columnPolicy(base) && header.isArray(),INVALID);
@@ -125,8 +130,9 @@ public final class RowCsvMeanings {
         var refs=new HashSet<>(cited);
         refs.remove("file");
         for (var proof:option.get("evidence")) {
-          RowSchema.V2.part("evidence",proof);
-          var name=proof.get("id").asText();
+          var name=proof.path("id").asText();
+          var full=RowCsvReaderBinding.optionProof(proof,proofs,marker,i,leaf);
+          RowSchema.V2.part("evidence",full);
           require(refs.remove(name) && Set.of("DECLARED","OBSERVED").contains(proof.get("kind").asText()),INVALID);
           same &= proof.equals(evidence.get(name));
         }

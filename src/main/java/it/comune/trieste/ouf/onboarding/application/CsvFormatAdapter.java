@@ -46,6 +46,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       List<Set<String>> distinct=new ArrayList<>(headers.size());
       for(int c=0;c<headers.size();c++)distinct.add(new HashSet<>());
       String[] types=new String[headers.size()];boolean[] nullable=new boolean[headers.size()];
+      int[] present=new int[headers.size()];
       List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,out=0,maxCellChars=0;
       for(CSVRecord record:parser) {
         if(v2 && RowCsv.empty(record,headers.size(),text))continue;
@@ -63,6 +64,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           String value=CellWhitespace.trim(raw);
           if(value.isEmpty())nullable[c]=true;
           else {
+            present[c]++;
             distinct.get(c).add(value);
             if(!"STRING".equals(types[c]))types[c]=merge(types[c],infer(value));
           }
@@ -73,15 +75,23 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       }
       limits.check(rows,0);
       List<ColumnProfile> columns=new ArrayList<>(headers.size());List<String> keys=new ArrayList<>();
+      var textKeys=new ArrayList<String>(headers.size());
       Map<String,List<String>> values=new LinkedHashMap<>();
       for(int c=0;c<headers.size();c++) {
         columns.add(new ColumnProfile(headers.get(c),types[c]==null?"STRING":types[c],nullable[c],distinct.get(c).size(),dateReader(distinct.get(c))));
         if(!nullable[c]&&rows>out&&distinct.get(c).size()==rows-out)keys.add(headers.get(c));
+        // Raw frequencies deliberately preserve spelling. A text key instead
+        // uses the trimmed, NFC-normalized identity of RowKeyPart.strict.
+        var seen=distinct.get(c);
+        boolean repeated=seen.size()<present[c];
+        if (!repeated && seen.stream().anyMatch(v->!java.text.Normalizer.isNormalized(v,java.text.Normalizer.Form.NFC)))
+          repeated=seen.stream().map(v->java.text.Normalizer.normalize(v,java.text.Normalizer.Form.NFC)).distinct().count()<present[c];
+        textKeys.add(present[c]<rows?(repeated?"MISSING_AND_REPEATED":"MISSING"):(repeated?"REPEATED":"COMPLETE_UNIQUE"));
         retainDistinct(values,headers.get(c),distinct.get(c));
         distinct.set(c,null);
       }
       return new Profile("CSV",Map.of("encoding","UTF-8","delimiter",String.valueOf(separator),
-          "headerRow",1,"rows",rows,"columns",headers.size(),"maxCellChars",maxCellChars),List.copyOf(columns),List.copyOf(keys),List.copyOf(sample),
+          "headerRow",1,"rows",rows,"textKeys",textKeys,"columns",headers.size(),"maxCellChars",maxCellChars),List.copyOf(columns),List.copyOf(keys),List.copyOf(sample),
           Map.of(FLAT_PROFILE,values));
     } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);
     } catch(UncheckedIOException e) {throw broken(e);}

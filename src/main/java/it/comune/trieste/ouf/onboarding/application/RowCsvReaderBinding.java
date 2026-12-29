@@ -65,6 +65,25 @@ final class RowCsvReaderBinding {
     }
   }
 
+  // Validate a frozen alternative without changing its public optionId or its
+  // equality with the proposed evidence. The file proof is shared by all options.
+  static JsonNode optionProof(JsonNode item,RowCsvReaderProofs proofs,String marker,int ordinal,JsonNode leaf) {
+    var id=item.path("id").asText();
+    if (!MARKER.equals(id) && !id.startsWith("reader-")) return item;
+    var reader=Reader.named(leaf.path("reader").asText());
+    require(proofs!=null && !item.has("detail") && "DECLARED".equals(item.path("kind").asText())
+        && reader!=null && proofs.contract().readers().contains(reader),MISMATCH);
+    var copy=(ObjectNode)item.deepCopy();
+    if (MARKER.equals(id)) {
+      require(proofs.contract().id().equals(item.path("ref").asText()),MISMATCH);
+      return copy.put("detail",marker);
+    }
+    require(id.equals("reader-"+ordinal),MISMATCH);
+    var proof=proofs.transport().required("columns").required(ordinal);
+    eligible(proof,reader,item.path("ref").asText());
+    return copy.set("detail",proof.required("columnHash"));
+  }
+
   static void references(JsonNode basis) {
     for (var entry:basis.path("evidence")) {
       String id=entry.path("id").asText();

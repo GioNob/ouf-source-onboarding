@@ -285,7 +285,7 @@ public class RowCsvPractice {
     CodelistPractice.Readers readers() {
       return proofs==null?null:new CodelistPractice.Readers(batch,analysis,readerRevision);
     }
-    SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.Reference.parse(source.get("unitProfileRef")); }
+    SourceUnitProfiles.Reference unit() { return SourceUnitProfiles.chatTable(source); }
     /** An automatic check of this proposal opened the current revision: the origin is still the same. */
     boolean continues(int proposal) { return meaning!=null && meaning.origin()==proposal && revision>proposal; }
     /** The code that closed this revision, when the agent can go on from it. */
@@ -391,7 +391,7 @@ public class RowCsvPractice {
     if (h.pin()!=null && (h.proofs()!=null || h.pin().has("typedColumns")))
       require(h.proofs()!=null && h.proofs().marker().equals(h.pin().get("typedColumns")),RowCsvReaderProofs.MISMATCH);
     if (RowLocalKey.present(h.basis()) && (!localKeyEnabled() || !h.eligible())) throw stale();
-    files.resolve(h.asset(),null,null,h.unit(),tenant,h.subject());
+    files.resolve(h.asset(),null,null,SourceUnitProfiles.Reference.parse(h.source().get("unitProfileRef")),tenant,h.subject(),false);
     files.requireTenantOwner(h.asset(),tenant,h.subject());
     if (!"CSV".equals(h.source().path("mode").textValue()) || !"table:0".equals(h.unit().unitRef())
         || !h.sourceId().equals(files.boundSource(h.asset(),"table:0"))
@@ -689,8 +689,11 @@ public class RowCsvPractice {
     for (var field:ManagedReviewSnapshot.list(profile.get("inferred_schema")))
       headers.add((String)ManagedReviewSnapshot.object(field).get("name"));
     var delimiter=Objects.toString(metadata.get("delimiter"),"");
-    var proofs=typed?counted(asset,staging,delimiter,contract,bytes).proofs(sourceId,args.get("unitProfileRef"),schema,rule):null;
-    var source=typed?proofs.source():RowCsv.source(sourceId,args.get("unitProfileRef"),schema,delimiter,bytes);
+    var retained=files.retainedUnit(profile,ref);
+    JsonNode ownerUnit=JSON.valueToTree(retained.asMap());
+    var proofs=typed?counted(asset,staging,delimiter,contract,bytes).proofs(sourceId,ownerUnit,schema,rule):null;
+    var source=typed?proofs.source():RowCsv.source(sourceId,ownerUnit,schema,delimiter,bytes);
+    require(ref.equals(SourceUnitProfiles.chatTable(source)),"ROW_PROFILE_DRIFT");
     if (typed) proofs.envelope();
     if (selection!=null && selection.has("confirmedDateField"))
       require(source.path("projection").path("columns").has(selection.get("confirmedDateField").asText()),"CODELIST_DATE");
@@ -724,7 +727,7 @@ public class RowCsvPractice {
       if (idle!=null) takeOver(idle,asset,sourceId,p);
       files.bindUnit(asset,"table:0",sourceId);
       var config=Map.<String,Object>of("extractionProfile",Map.of("selection",Map.of("assetId",asset.toString(),
-          "fileProfileId",ref.profileId().toString(),"unitProfileRef",ref.asMap()),
+          "fileProfileId",ref.profileId().toString(),"unitProfileRef",retained.asMap()),
           "runtime",Map.of("stagingRef",staging,"contentHash",file.get("content_hash"))));
       UUID practice=(UUID)onboarding.createVersion(sourceId,config,actor,correlation).get("onboarding_version_id");
       db.sql("""
@@ -783,12 +786,7 @@ public class RowCsvPractice {
       var source=current.source();
       var asset=current.asset();
       var practice=current.id();
-      var pin=JSON.createObjectNode().put("tenant",current.tenant()).put("sourceId",current.sourceId()).put("practiceRef",practice.toString())
-          .put("assetId",asset.toString()).put("profileHash",hash(source)).put("fileHash",source.at("/observed/fileHash").asText())
-          .put("version",1).put("state","ACTIVE").put("eligibleFrom",since);
-      pin.set("unitProfileRef",source.get("unitProfileRef"));
-      if (current.proofs()!=null) pin.set("typedColumns",current.proofs().marker());
-      pin.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
+      var pin=initialPin(current.tenant(),practice,asset,source,current.proofs(),since);
       if (current.selection()!=null) {
         pin.setAll(current.selection());
         var day=db.sql("select (created_at at time zone 'UTC')::date from ouf_onboarding.managed_file_asset where asset_id=:id")
@@ -798,10 +796,20 @@ public class RowCsvPractice {
         CodelistPractice.negotiate(pin);
         pin.put("observedDate",LocalDate.now(ZoneOffset.UTC).toString());
       }
-      for (String field:List.of("classifications","sharedLists","points")) pin.putArray(field);
       savePin(practice,pin,release);
       return opened(current);
     });
+  }
+
+  static ObjectNode initialPin(String tenant,UUID practice,UUID asset,JsonNode source,RowCsvReaderProofs proofs,String since) {
+    var pin=JSON.createObjectNode().put("tenant",tenant).put("sourceId",source.required("sourceId").asText())
+        .put("practiceRef",practice.toString()).put("assetId",asset.toString()).put("profileHash",hash(source))
+        .put("fileHash",source.at("/observed/fileHash").asText()).put("version",1).put("state","ACTIVE").put("eligibleFrom",since);
+    pin.set("unitProfileRef",source.get("unitProfileRef"));
+    if (proofs!=null) pin.set("typedColumns",proofs.marker());
+    pin.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
+    for (String field:List.of("classifications","sharedLists","points")) pin.putArray(field);
+    return pin;
   }
 
   private long catalogEpoch(String tenant,boolean lock) {
@@ -873,7 +881,10 @@ public class RowCsvPractice {
 
   private ObjectNode projectPin(Head h,boolean compact,Set<UUID> analyses) {
     var pin=technicalPin(h.pin(),h.eligible());
-    if (compact) return CodelistChatProjection.csvPin(pin,h.source(),h.proofs());
+    if (compact) {
+      var profile=files.fileProfile(h.asset(),h.unit().profileId());
+      return CodelistChatProjection.csvPin(pin,h.source(),h.proofs(),ManagedReviewSnapshot.object(profile.get("metadata")));
+    }
     if (codes(h) && pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analyses);
     if (h.proofs()==null) return pin;
     pin.set("readerProofs",h.proofs().transport());
@@ -949,7 +960,7 @@ public class RowCsvPractice {
         insert into ouf_onboarding.row_csv_binding(practice_id,tenant_id,issuer,subject_id,batch_id,analysis_id,
           unit_pin,draft_version,binding_hash) values(:p,:t,:i,:s,:b,:a,:pin,:v,:h) on conflict do nothing
         """).param("p",h.id()).param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject())
-        .param("b",batch).param("a",analysis).param("pin",canonical(h.source().get("unitProfileRef")))
+        .param("b",batch).param("a",analysis).param("pin",canonical(JSON.valueToTree(h.unit().asMap())))
         .param("v",h.version()).param("h",digest).update()!=1) throw stale();
   }
 
@@ -991,6 +1002,8 @@ public class RowCsvPractice {
         throw stale();
       verifiedRow(out,current.model(),proposalHash(current),current.receipt(),
           CodelistPractice.present(current.model())?codelists(current):null);
+      rowTotals(current).ifPresent(t->out.set("rowOutcome",new RowCsvRowOutcome.Decision(current.model(),
+          t.told(current.phase()==Phase.PASS || current.phase()==Phase.IN_REVIEW),null).summary));
       if (publishedData && visible(current)!=null) {
         out.put("publishedDataUrl",publishedDataUrl(current));
         CodelistChatProjection.workflow(visibility(current)).properties().forEach(e->out.set(e.getKey(),e.getValue()));
@@ -1014,6 +1027,7 @@ public class RowCsvPractice {
       out.set("codelistSummaries",CodelistChatProjection.vocabularies(summaries,model));
     } else out.set("model",CodelistChatProjection.csvModel(model,proposalHash));
     out.set("verifiedCatalog",CodelistChatProjection.catalog(model));
+    CodelistChatProjection.failedRules(out,model);
   }
 
   private String publishedDataUrl(Head h) {
@@ -1429,9 +1443,7 @@ public class RowCsvPractice {
       }
     });
     var counts=RowCsvRows.counts(basis.get("plan"),rows.outcome());
-    if (!better.isEmpty()) throw new InvalidPlan(better.getFirst().code(),
-        better.stream().map(RowCsvRows.Better::message).collect(java.util.stream.Collectors.joining(" ")),
-        RowCsvRowOutcome.of(counts,better.stream().map(RowCsvRows.Better::question).toList(),better.size()));
+    if (!better.isEmpty()) throw betterKey(basis,counts,better);
     if (counts.entered()>0) return;
     require(counts.held()>0,"NO_RECORD_GROUP");
     var told=RowCsvRowOutcome.of(basis.get("plan"),rows);
@@ -1439,7 +1451,7 @@ public class RowCsvPractice {
       if (lock(h).version()!=h.version() || !choices(h,basis).equals(choices)) throw stale();
       saveRowRefusal(h,h.version(),request,basis,told,choices,JSON.createObjectNode());
     });
-    throw allHeld(ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?practice="+h.id(),told);
+    throw allHeld(origin,h.id(),basis,told);
   }
 
   private void saveRowRefusal(Head h,int version,String request,JsonNode basis,JsonNode told,RowCsvChoices choices,ObjectNode versions) {
@@ -1452,6 +1464,18 @@ public class RowCsvPractice {
           answer=excluded.answer
         """).param("p",h.id()).param("v",version).param("h",request).param("basis",canonical(basis))
         .param("answer",canonical(choices.json())).param("versions",canonical(versions)).param("outcome",canonical(told)).update();
+  }
+
+  static InvalidPlan betterKey(JsonNode basis,RowCsvRows.Counts counts,List<RowCsvRows.Better> better) {
+    var told=RowCsvRowOutcome.of(counts,better.stream().map(RowCsvRows.Better::question).toList(),better.size());
+    return new InvalidPlan(better.getFirst().code(),
+        better.stream().map(RowCsvRows.Better::message).collect(java.util.stream.Collectors.joining(" ")),
+        new RowCsvRowOutcome.Decision(basis,told,null));
+  }
+
+  static DomainFailure allHeld(String origin,UUID practice,JsonNode basis,ObjectNode told) {
+    String url=ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?practice="+practice;
+    return allHeld(url,new RowCsvRowOutcome.Decision(basis,told,url));
   }
 
   private static DomainFailure allHeld(String url,ObjectNode rowOutcome) {
@@ -2605,10 +2629,20 @@ public class RowCsvPractice {
 
   Map<String,Object> read(PrincipalContext actor,String source,UUID id) {
     var h=readable(actor,source,id);
-    if (h.meaning()==null || h.withdrawn() || h.phase()==Phase.CURRENT) return progress(h);
-    mandate(h,h.batch());
-    h=replaceExpired(h);
+    if (h.withdrawn() || h.phase()==Phase.CURRENT) return progress(h);
+    if (h.meaning()!=null) {
+      mandate(h,h.batch());
+      h=replaceExpired(h);
+    }
     var out=new LinkedHashMap<>(progress(h));
+    var current=h;
+    rowTotals(h).ifPresent(t->out.put(RowCsvRowOutcome.FIELD,new RowCsvRowOutcome.Decision(current.model(),
+        t.told(current.phase()==Phase.PASS || current.phase()==Phase.IN_REVIEW),null)));
+    refusedRows(h).ifPresent(r->{
+      var url=ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?practice="+id;
+      out.put(RowCsvRowOutcome.FIELD,new RowCsvRowOutcome.Decision(r.basis(),r.outcome(),url));
+    });
+    if (h.meaning()==null) return out;
     out.put("meaningReview",snapshot(h).summary(h.meaning().offers()));
     var change=meanings.change(id,h.revision(),h.meaning());
     if (change.isPresent()) out.put("meaningChange",change.get());
@@ -2772,7 +2806,7 @@ public class RowCsvPractice {
         versions.status(h.id(),h.revision()).filter(state->CsvVersions.ended(state)!=null).ifPresent(state->comparison(h,out,state));
     }
     if (h.phase()!=Phase.APPROVED) return CsvPracticeState.of(h.phase());
-    var state=execution.progress(h.id(),out);
+    var state=execution.progress(h.id(),out,h.model());
     if(publishedData && visibilityEnabled && state==CsvPracticeState.REPLACED && "DUPLICATE".equals(
         db.sql("select coalesce(incident,'') from ouf_onboarding.csv_execution where practice_id=:p")
             .param("p",h.id()).query(String.class).optional().orElse("")))
@@ -3113,7 +3147,7 @@ public class RowCsvPractice {
   private CsvMeaningHistory.Plan offers(Head h,ObjectNode base,JsonNode offers) {
     if (offers==null) return null;
     try {
-      RowCsvMeanings.validate(base,offers);
+      RowCsvMeanings.validate(base,offers,h.proofs());
       for (var col:offers.get("columns")) for (var option:col.get("options")) {
         var proposal=option.at("/leaf/codelist");
         if (proposal.isMissingNode()) continue;

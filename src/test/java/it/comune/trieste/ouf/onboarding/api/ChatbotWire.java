@@ -29,6 +29,12 @@ public final class ChatbotWire {
     return write("v1/onboarding/managed-file-mcp/preview",422,problem);
   }
 
+  public static Object rejected(RuntimeException failure) {
+    var api=new RowModelApi(null,null);
+    var response=failure instanceof DomainFailure domain?api.failure(domain):api.invalid((IllegalArgumentException)failure);
+    return write("v2/onboarding/row-model/propose",response.getStatusCode().value(),response.getBody());
+  }
+
   public static Object waiting(String privateText) {
     var response=new RowModelApi(null,null).failure(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,
         "CSV_SERVICE_WAIT",privateText,Map.of("retryable",true,"retryAfter",15)));

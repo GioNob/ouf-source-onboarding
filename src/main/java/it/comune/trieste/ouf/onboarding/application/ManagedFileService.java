@@ -606,13 +606,22 @@ public class ManagedFileService {
         .orElseThrow(()->SourceUnitProfiles.error(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND"));
   }
 
+  SourceUnitProfiles.Reference retainedUnit(Map<String,Object> profile,SourceUnitProfiles.Reference reference) {
+    return new SourceUnitProfiles(profile,hashes).resolveChat(reference);
+  }
+
   public Selection resolve(UUID asset,UUID profile,String layer,SourceUnitProfiles.Reference pin,String tenant,String subject) {
+    return resolve(asset,profile,layer,pin,tenant,subject,true);
+  }
+
+  Selection resolve(UUID asset,UUID profile,String layer,SourceUnitProfiles.Reference pin,String tenant,String subject,boolean chat) {
     if (pin==null) {
       if (asset==null || profile==null) throw invalid("ONB_FILE_PROFILE_REQUIRED","Asset and profile required");
       return new Selection(asset,profile,layer,null);
     }
     UUID actual=visibleProfile(pin.profileId(),tenant,subject);
     var units=new SourceUnitProfiles(fileProfile(actual,pin.profileId()),hashes);
+    if (chat) pin=units.resolveChat(pin);
     var unit=units.verify(pin);
     String selected=unit.layer()?unit.name():null;
     if (asset!=null && !asset.equals(actual) || profile!=null && !profile.equals(pin.profileId()) || layer!=null && !layer.equals(selected))
@@ -666,7 +675,7 @@ public class ManagedFileService {
       throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid unit query");
     var unit=units.find(ref);
     Map<String,Map<String,List<String>>> values=mcp?Map.of():distinctCellValues(actual,profile);
-    var header=units.header(unit,media);
+    var header=mcp?units.chatHeader(unit,media):units.header(unit,media);
     if(!mcp && unit.layer()) header.put("geometry",geometryPreview.unitGeometry(principal,actual,profile,unit,
         values.getOrDefault(GeoPackageFormatAdapter.EXTENTS,Map.of()).get(unit.ref())));
     var page=previewPaging.unit(header,unit,values,tenant,subject,
@@ -960,7 +969,7 @@ public class ManagedFileService {
     return onboard(assetId,profileId,sourceId,name,owner,targetClassIri,semanticRefs,sourceObjectKeyFields,fieldDecisions,selectedLayer,actor,correlation,tenant,category,compositions,bindings,principal,null);
   }
   public Map<String,Object> onboard(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,List<String> semanticRefs,List<String> sourceObjectKeyFields,List<FieldDecision> fieldDecisions,String selectedLayer,OnboardingService.Actor actor,String correlation,String tenant,Map<String,Object> category,List<Map<String,Object>> compositions,List<SemanticBinding> bindings,PrincipalContext principal,SourceUnitProfiles.Reference pin){
-    var selected=resolve(assetId,profileId,selectedLayer,pin,tenant,actor.subject());
+    var selected=resolve(assetId,profileId,selectedLayer,pin,tenant,actor.subject(),false);
     return createManagedDraft(selected.assetId(),selected.profileId(),sourceId,name,owner,targetClassIri,semanticRefs,sourceObjectKeyFields,fieldDecisions,selected.layer(),actor,correlation,tenant,category,compositions,bindings,principal,selected.pin());
   }
   private Map<String,Object> createManagedDraft(UUID assetId,UUID profileId,String sourceId,String name,String owner,String targetClassIri,List<String> semanticRefs,List<String> sourceObjectKeyFields,List<FieldDecision> fieldDecisions,String selectedLayer,OnboardingService.Actor actor,String correlation,String tenant,Map<String,Object> category,List<Map<String,Object>> compositions,List<SemanticBinding> bindings,PrincipalContext principal,SourceUnitProfiles.Reference pin){

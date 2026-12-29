@@ -23,7 +23,7 @@
   "unitProfileRef" : {
     "profileId" : "498e7ed9-b110-3d44-9fbe-9c0d61bbb1ea",
     "profileVersion" : 1,
-    "schemaHash" : "sha256:397ee6f5ec4a72d58b1800a63e4de5981717c3ba7229464df5b46ea0231362d9",
+    "schemaHash" : "sha256:708e376875453441f3cd8046e2f26d88f6797d521b1298751771ce34e851671d",
     "unitRef" : "table:0"
   }
 }

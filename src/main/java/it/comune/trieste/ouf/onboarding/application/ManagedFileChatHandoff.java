@@ -77,10 +77,13 @@ public class ManagedFileChatHandoff {
       if (rows.isEmpty()) throw conflict("ONB_HANDOFF_COMMAND_CONFLICT");
       var receipt = rows.getFirst();
       // This is the original command acknowledgement. Only /handoff observes later transitions.
-      return Map.of("handoffId", receipt.id(), "pickerUrl", base + "/trusted-human/managed-files/?handoff=" + receipt.id(),
-          "issuedAt", receipt.issued().toString(), "waitUntil", receipt.until().toString(),
-          "state", "PENDING", "observationVersion", "1");
+      return issued(base,receipt.id(),receipt.issued(),receipt.until());
     });
+  }
+
+  static Map<String,Object> issued(String base,UUID id,Instant issued,Instant until) {
+    return Map.of("handoffId",id,"pickerUrl",base+"/trusted-human/managed-files/?handoff="+id,
+        "issuedAt",issued.toString(),"waitUntil",until.toString(),"state","PENDING","observationVersion","1");
   }
 
   private int insert(UUID id, UUID commandKey, String tenant, String subject) {

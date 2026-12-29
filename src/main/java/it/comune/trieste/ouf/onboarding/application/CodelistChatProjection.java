@@ -101,6 +101,13 @@ public final class CodelistChatProjection {
         next=SourceApiNext.step("POLL",code,"Un servizio è in attesa. La richiesta è conservata.");
       out.put("next",next);
     }
+    if (body!=null && body.get("rowOutcome") instanceof RowCsvRowOutcome.Decision decision) {
+      out.put("rowOutcome",decision.summary);
+      if (RowCsvRows.ALL.equals(code) && decision.reviewUrl!=null) {
+        out.put("reviewUrl",decision.reviewUrl);
+        out.put("next",SourceApiNext.blocked(code,"HUMAN",List.of(),"Controlla nella scheda THS le righe in quarantena."));
+      }
+    }
     if ("CODELIST_ABSTAIN".equals(code)) for (String key:List.of("codelists","codelistSummaries"))
       if (body.containsKey(key)) out.put(key,vocabularies(JSON.valueToTree(body.get(key))));
     return out;
@@ -145,6 +152,12 @@ public final class CodelistChatProjection {
         "publicationRef","canonicalType","outcomeReceiptRef","publishedDataUrl","visibilityUrl","closedByOther","publicColumns");
     // CSV's executable configuration contains the private pin. Only THS uses it.
     if (input.has("profileHash") && input.has("revision")) out.remove("configurationHash");
+    if (body.get("rowOutcome") instanceof RowCsvRowOutcome.Decision decision) {
+      out.set("rowOutcome",decision.summary);
+      if (decision.reviewUrl!=null) out.put("reviewUrl",decision.reviewUrl);
+    }
+    if (body.get("loadOutcome") instanceof RowCsvExecution.LoadOutcome load)
+      out.set("loadOutcome",JSON.valueToTree(load));
     if (input.has("publicColumnOrdinals")) {
       var ordinals=out.putArray("publicColumnOrdinals");
       for (var index:input.path("publicColumnOrdinals")) if (index.isInt() && index.intValue()>=0) ordinals.add(index);
@@ -350,14 +363,16 @@ public final class CodelistChatProjection {
       }
     }
     out.set("projection",projection);
-    if ("CSV".equals(out.path("mode").asText()))
+    if ("CSV".equals(out.path("mode").asText())) {
       out.put("schemaHash",SourceApiSchemaV2.fingerprint(out.path("schemaVersion").asText(),projection));
+      out.set("unitProfileRef",JSON.valueToTree(SourceUnitProfiles.chatTable(source).asMap()));
+    }
     return out;
   }
 
   // Hash exactly the public document. Even a one-cell CSV must not give the caller
   // a digest of a file, private counts or the transport containing column hashes.
-  static ObjectNode csvPin(ObjectNode stored,ObjectNode original,RowCsvReaderProofs proofs) {
+  static ObjectNode csvPin(ObjectNode stored,ObjectNode original,RowCsvReaderProofs proofs,Map<?,?> metadata) {
     var out=pin(stored);
     var source=source(original);
     var header=source.at("/projection/header");
@@ -370,6 +385,11 @@ public final class CodelistChatProjection {
         && hash(original).equals(stored.path("profileHash").textValue())
         && original.required("unitProfileRef").equals(stored.get("unitProfileRef"))
         && original.required("sourceId").equals(stored.get("sourceId")),RowCsvReaderProofs.MISMATCH);
+    out.set("unitProfileRef",source.get("unitProfileRef"));
+    var keys=out.putArray("keyDecisions");
+    var decisions=metadata.get("textKeys") instanceof List<?> list?list:List.of();
+    require(!metadata.containsKey("textKeys") || decisions.size()==header.size() && metadata.get("rows") instanceof Number count
+        && count.longValue()==rows.intValue(),RowCsvReaderProofs.MISMATCH);
     for (var field:header) {
       var col=stats.path(field.asText());
       var missing=col.path("nullCount");
@@ -378,6 +398,11 @@ public final class CodelistChatProjection {
           && distinct.isInt() && distinct.intValue()>=0 && distinct.intValue()<=rows.intValue()-missing.intValue()
           && "string".equals(source.at("/projection/columns").path(field.asText()).path("type").asText()),
           RowCsvReaderProofs.MISMATCH);
+      int ordinal=keys.size();
+      String code=decisions.isEmpty()?"UNKNOWN":String.valueOf(decisions.get(ordinal));
+      require(Set.of("MISSING","REPEATED","MISSING_AND_REPEATED","COMPLETE_UNIQUE","UNKNOWN").contains(code),
+          RowCsvReaderProofs.MISMATCH);
+      keys.addObject().put("ordinal",ordinal).put("code",code);
     }
     out.put("profileHash",hash(source)).put("columnCount",header.size()).put("verification","PROFILE_VERIFIED");
     if (proofs!=null) {
@@ -400,6 +425,21 @@ public final class CodelistChatProjection {
   private static ObjectNode readerResults(JsonNode source,RowCsvReaderProofs proofs) {
     return readers(proofs.transport()).put("profileHash",hash(source))
         .put("columnCount",source.at("/projection/header").size());
+  }
+
+  static void failedRules(ObjectNode out,JsonNode model) {
+    if ("PASS".equals(model.at("/result/status").asText())) return;
+    var ordinals=RowCsvRowOutcome.ordinals(model.at("/source/projection/header"));
+    var failures=out.putArray("failedRules");
+    for (var rule:model.at("/result/rules")) if ("FAIL".equals(rule.path("status").asText())) {
+      String code=switch(rule.path("code").asText()) {
+        case "CSV_MAPPING","RECORD_CLASS","SCHEMA_MAPPING","GROUP_PARTITION","READER_FORMAT","TARGET_OWNER",
+             "TARGET_VALUES_INVALID","TERMINAL_RANGE","KEY_COMPLETENESS_UNIQUENESS","VALUE_COVERAGE",
+             "INSTANCE_CARDINALITY","GRAPH_RECONCILIATION" -> rule.get("code").asText();
+        default -> "RULE_FAILED";
+      };
+      failures.addObject().put("code",code).set("ordinals",RowCsvRowOutcome.indices(rule.path("fields"),ordinals));
+    }
   }
 
   static ObjectNode csvModel(JsonNode model,String proposalHash) {

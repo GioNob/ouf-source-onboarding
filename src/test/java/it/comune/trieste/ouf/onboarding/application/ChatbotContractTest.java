@@ -53,6 +53,259 @@ class ChatbotContractTest {
     return tree;
   }
 
+  private record Table(SourceUnitProfiles units,SourceUnitProfiles.Unit unit,Map<String,Object> retained) {}
+
+  private Table table(String csv) {
+    var p=new ManagedFileProfiler().profile(csv.getBytes(UTF_8),"text/csv");
+    Map<String,Object> file=JSON.convertValue(Map.of("format","CSV","version",1,"metadata",p.metadata(),
+        "candidate_keys",p.candidateKeys(),"inferred_schema",p.columns()),new TypeReference<>(){});
+    UUID asset=id("csv-asset"),profile=id("csv-profile");
+    file.put("asset_id",asset);
+    file.put("profile_id",profile);
+    var units=new SourceUnitProfiles(file,hashes);
+    var retained=new ManagedFileService(null,JSON,hashes,null,null,null,null,paging,null,null,null) {
+      @Override public Map<String,Object> fileProfile(UUID a,UUID b) { return file; }
+    }.preview(asset,profile);
+    return new Table(units,units.find("table:0"),retained);
+  }
+
+  private ObjectNode observations(String csv) throws Exception {
+    var table=table(csv);
+    var units=table.units();
+    var unit=table.unit();
+    var responses=JSON.createObjectNode();
+    responses.set("profile",JSON.valueToTree(preview(paging.chatProfile(table.retained(),null,"t","u",true),
+        State.PROFILE_AVAILABLE,Reason.PROFILE_READY)));
+    responses.set("inventory",JSON.valueToTree(CodelistChatProjection.page(paging.inventory(units.inventory("text/csv",0,64),0),true)));
+    for (int i=0;i<unit.columns().size();i++) {
+      var page=paging.unit(units.chatHeader(unit,"text/csv"),unit,Map.of(),"t","u",i,1,null);
+      responses.set("unit"+i,JSON.valueToTree(CodelistChatProjection.page(page,true)));
+      responses.set("columns"+i,JSON.valueToTree(paging.chatColumns(table.retained(),"t","u",null,i,1,true)));
+    }
+    var ref=new SourceUnitProfiles.Reference(id("csv-profile"),1,unit.ref(),responses.at("/unit0/schemaHash").asText());
+    var retained=units.resolveChat(ref);
+    assertSame(unit,units.verify(retained));
+    assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->units.resolveChat(retained));
+    var proofs=prove(JSON.valueToTree(retained.asMap()),csv);
+    var source=proofs.source();
+    responses.set("open",JSON.valueToTree(RowCsvPractice.opened(PRACTICE,source)));
+    for (boolean typed:List.of(false,true)) {
+      var p=typed?proofs:null;
+      var compact=CodelistChatProjection.csvPin(pin(source,p),source,p,unit.evidence());
+      for (int i=0;i<unit.columns().size();i++)
+        assertEquals(i,compact.at("/keyDecisions/"+i+"/ordinal").asInt(-1));
+      responses.set("pin"+typed,compact);
+      responses.set("source"+typed,CodelistChatProjection.csvSource(source,p));
+    }
+    if (unit.columns().size()==3) {
+      var proposal=typedBasis(proofs);
+      var offers=typedOffers(proposal);
+      RowCsvMeanings.validate(proposal,offers,proofs);
+      responses.set("basis",proposal);
+      responses.set("meaningOffers",offers);
+      responses.put("basisHash",hash(proposal));
+    }
+    safe(responses);
+    return responses;
+  }
+
+  @Test void equalPublicTypesHideCellsIncludingAllFingerprints() throws Exception {
+    String empty="id,nota\n1,\n", filled="id,nota\n1,testo\n";
+    assertNotEquals(hashes.of(table(empty).unit().structure()),hashes.of(table(filled).unit().structure()));
+    var a=observations(empty);
+    var b=observations(filled);
+    for (boolean typed:List.of(false,true))
+      assertNotEquals(a.withObject("/pin"+typed).remove("keyDecisions"),b.withObject("/pin"+typed).remove("keyDecisions"));
+    assertEquals(a,b);
+    assertEquals(observations(CSV),observations(CSV.replace("001,42,03/04/2026","007,89,04/05/2025")));
+  }
+
+  private static ObjectNode typedBasis(RowCsvReaderProofs proofs) throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var pin=pin(proofs.source(),proofs);
+    basis.set("source",CodelistChatProjection.source(proofs.source()));
+    basis.set("catalog",pin.get("catalog"));
+    basis.set("tenant",pin.get("tenant"));
+    var header=proofs.source().at("/projection/header");
+    int i=header.size()-1;
+    var plan=basis.withObject("/plan");
+    plan.withObject("/groups/0").putArray("key").add(header.get(0));
+    plan.withObject("/leaves/0").set("field",header.get(0));
+    var value=plan.withObject("/leaves/1");
+    value.set("field",header.get(1));
+    if (i==2) {
+      plan.withArray("leaves").add(value.deepCopy().<ObjectNode>set("field",header.get(i)));
+      value.withObject("/target").put("propertyIri","urn:fixture:quantita");
+    }
+    var leaf=plan.withObject("/leaves/"+i);
+    leaf.put("reader","DATE_DMY_V1").putArray("evidenceRefs").add("file").add("csv-typed-v1").add("assessment-"+i).add("reader-"+i);
+    var evidence=basis.withArray("evidence");
+    ((ObjectNode)evidence.get(0)).remove("detail");
+    evidence.addObject().put("id","csv-typed-v1").put("kind","DECLARED").put("ref",proofs.contract().id());
+    evidence.addObject().put("id","assessment-"+i).put("kind","DECLARED").put("ref","urn:receipt").put("detail",hash(leaf));
+    evidence.addObject().put("id","reader-"+i).put("kind","DECLARED").put("ref","http://www.w3.org/2001/XMLSchema#date");
+    return basis;
+  }
+
+  private static ObjectNode typedOffers(ObjectNode basis) {
+    var offers=RowCsvMeaningsTest.offers(basis);
+    int i=offers.get("columns").size()-1;
+    var option=offers.withObject("/columns/"+i+"/options/0");
+    for (var entry:basis.get("evidence")) if (!"file".equals(entry.get("id").asText()))
+      option.withArray("evidence").add(entry.deepCopy());
+    RowCsvMeaningsTest.sign(option);
+    return offers;
+  }
+
+  private static final String DATES="sigla,titolo\nA,03/04/2026\nB,25/12/2026\n";
+  private RowCsvReaderProofs dates() { return csvProofs(DATES); }
+
+  @Test void typedMeaningOptionsRoundTrip() throws Exception {
+    var proofs=dates();
+    var basis=typedBasis(proofs);
+    var offers=typedOffers(basis);
+    var frozen=offers.deepCopy();
+    RowCsvMeanings.validate(basis,offers,proofs);
+    assertEquals(frozen,offers);
+    var choices=RowCsvMeaningsTest.command(offers).get("columns");
+    var selected=RowCsvMeanings.compose(basis,offers,choices,JSON.createObjectNode());
+    assertEquals(basis,selected);
+    RowCsvReaderBinding.restore(selected,proofs.source(),proofs);
+    var draft=RowDraft.first(UUID.fromString(selected.get("analysisId").asText()),pin(proofs.source(),proofs),
+        proofs.source(),selected,null);
+    RowDraft.readers(draft,proofs);
+    RowCsv.freeze(draft,DATES.getBytes(UTF_8),RowCsvChoices.NONE,null,true,proofs.rule());
+    assertEquals(frozen,offers);
+    for (int i=0;i<3;i++) {
+      var forged=offers.deepCopy();
+      var option=forged.withObject("/columns/1/options/0");
+      var entry=option.withObject("/evidence/"+i);
+      if (i==1) entry.remove("detail");
+      else entry.put("detail",hash(basis));
+      RowCsvMeaningsTest.sign(option);
+      assertThrows(IllegalArgumentException.class,()->RowCsvMeanings.validate(basis,forged,proofs));
+    }
+  }
+
+  @Test void keyDecisionsFollowTheTextIdentityOfThePlan() throws Exception {
+    var reply=observations("sigla,titolo\nA,x\n A ,y\n  ,z\n");
+    for (boolean typed:List.of(false,true))
+      assertEquals("MISSING_AND_REPEATED",reply.at("/pin"+typed+"/keyDecisions/0/code").asText());
+    var equivalent=observations("sigla,titolo\né,x\ne\u0301,y\n");
+    assertEquals("REPEATED",equivalent.at("/pintrue/keyDecisions/0/code").asText());
+    var source=dates().source();
+    assertEquals("UNKNOWN",CodelistChatProjection.csvPin(pin(source,null),source,null,Map.of())
+        .at("/keyDecisions/0/code").asText());
+  }
+
+  @Test void allMissingHasNoInventedQuestion() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var csv="sigla,titolo\n,x\n,x\n";
+    basis.set("source",csvProofs(csv).source());
+    var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
+    var error=RowCsvPractice.allHeld("https://ouf.example",PRACTICE,basis,RowCsvRowOutcome.of(basis.get("plan"),rows));
+    JsonNode reply=JSON.valueToTree(ChatbotWire.rejected(error));
+    assertEquals("KEY_MISSING",reply.at("/rowOutcome/reasons/0").asText());
+    assertTrue(reply.at("/rowOutcome/questions").isEmpty());
+    assertEquals("[0]",reply.at("/rowOutcome/keyOrdinals").toString());
+  }
+
+  private JsonNode rejectedKey() throws Exception {
+    String csv="sigla,titolo\nA,x\nA,y\n,z\n";
+    var source=csvProofs(csv).source();
+    var pin=CodelistChatProjection.csvPin(pin(source,null),source,null,table(csv).unit().evidence());
+    assertEquals("MISSING_AND_REPEATED",pin.at("/keyDecisions/0/code").asText());
+    assertEquals("COMPLETE_UNIQUE",pin.at("/keyDecisions/1/code").asText());
+    example("csv-pin-keys",pin);
+    var basis=new RowCsvAccessTest().basis;
+    basis.set("source",source);
+    var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
+    var error=RowCsvPractice.betterKey(basis,RowCsvRows.counts(basis.get("plan"),rows.outcome()),rows.better());
+    JsonNode reply=JSON.valueToTree(ChatbotWire.rejected(error));
+    assertEquals("[0]",reply.at("/rowOutcome/questions/0/ordinals").toString());
+    assertEquals(1,reply.at("/rowOutcome/questions/0/alternativeOrdinal").asInt(-1));
+    return reply;
+  }
+
+  private RowCsvReaderProofs csvProofs(String csv) {
+    var t=table(csv);
+    var ref=new SourceUnitProfiles.Reference(id("csv-profile"),1,"table:0",
+        (String)t.units().chatHeader(t.unit(),"text/csv").get("schemaHash"));
+    return prove(JSON.valueToTree(t.units().resolveChat(ref).asMap()),csv);
+  }
+
+  private JsonNode allHeld() throws Exception {
+    var basis=new RowCsvAccessTest().basis;
+    var csv="sigla,titolo\nA,x\nA,x\n";
+    basis.set("source",csvProofs(csv).source());
+    var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
+    var told=RowCsvRowOutcome.of(basis.get("plan"),rows);
+    assertEquals("IDENTICAL_ROWS",told.at("/questions/0/code").asText());
+    var url="https://ouf.example/trusted-human/onboarding/?practice="+PRACTICE;
+    var error=RowCsvPractice.allHeld("https://ouf.example",PRACTICE,basis,told);
+    JsonNode reply=JSON.valueToTree(ChatbotWire.rejected(error));
+    assertEquals("HUMAN",reply.at("/next/actor").asText());
+    assertEquals(url,reply.path("reviewUrl").asText());
+    assertEquals("IDENTICAL_ROWS",reply.at("/rowOutcome/questions/0/code").asText());
+    assertEquals("[0]",reply.at("/rowOutcome/questions/0/ordinals").toString());
+    assertFalse(CodelistChatProjection.error(Map.of("code",RowCsvRows.ALL,"reviewUrl",url,"rowOutcome",told)).containsKey("reviewUrl"));
+    return reply;
+  }
+
+  private static ObjectNode blockedModel() throws Exception {
+    var model=new RowCsvAccessTest().vector.at("/rounds/0/callback/model").<ObjectNode>deepCopy();
+    model.withObject("/result").put("status","BLOCKED");
+    var rule=model.withObject("/result/rules/0");
+    rule.put("status","FAIL").put("severity","ERROR").put("counterexample",CELL).remove("proof");
+    rule.putArray("fields").add("titolo");
+    return model;
+  }
+
+  @Test void failedRuleIdentifiesColumn() throws Exception {
+    var model=blockedModel();
+    var row=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
+    RowCsvPractice.verifiedRow(row,model,hash(RowDraft.basis(model)),RECEIPT,null);
+    safe(row);
+    assertEquals(model.at("/result/rules/0/code"),row.at("/failedRules/0/code"));
+    assertEquals("[1]",row.at("/failedRules/0/ordinals").toString());
+  }
+
+  private JsonNode visibleWithAnomalies() throws Exception {
+    var mapping=parse(Files.readAllBytes(Path.of("src/test/resources/voc22/mapping.json")));
+    var event=parse(Files.readAllBytes(Path.of("src/test/resources/voc22/outcome.json")));
+    event.withObject("/measures/1/coverage").put("matched",4).put("matchedRows",21)
+        .put("unmatched",1).put("unmatchedRows",3).put("ambiguous",1).put("ambiguousRows",3);
+    event.withArray("anomalies").addObject().put("field","finitura").put("code","UNRESOLVED_CODE")
+        .put("count",3).put("evidenceRef","restricted-proof");
+    event.withArray("anomalies").addObject().put("field","denominazione").put("code","FORMAT")
+        .put("count",1).put("evidenceRef","restricted-proof");
+    // A separate THS review of an unverified field is outside pendingSummary.
+    event.withArray("anomalies").addObject().put("field","denominazione").put("code","UNRESOLVED_CODE")
+        .put("count",1).put("evidenceRef","restricted-proof");
+    event.withArray("reviews").addObject().put("field","denominazione").put("reason","UNRESOLVED_CODE")
+        .put("distinctRef","private").put("distinctHash",hash(mapping)).put("originalRef","private")
+        .put("lineageId",id("review").toString()).put("action","THS_REVIEW");
+    event.withObject("/pendingSummary").put("codes",1).put("occurrences",3);
+    event.put("rows",25).withArray("excluded").addObject().put("reason","RULE").put("count",1);
+    event.remove("outcomeHash");
+    event.put("outcomeHash",hash(event));
+    LotOutcome.validate(event,mapping);
+    var out=new LinkedHashMap<String,Object>();
+    var model=JSON.createObjectNode();
+    var header=model.withObject("/source/projection").putArray("header");
+    mapping.get("include").forEach(leaf->header.add(leaf.get("field")));
+    model.withObject("/plan").set("leaves",mapping.get("include"));
+    RowCsvExecution.describe(out,"VISIBLE",event.at("/lot/scope"),event,model);
+    JsonNode reply=JSON.valueToTree(ChatbotWire.workflow("review-read",CsvPracticeState.PUBLISHED.observe(out)));
+    assertTrue(reply.at("/loadOutcome/hasUnreadable").asBoolean());
+    assertTrue(reply.at("/loadOutcome/hasExcluded").asBoolean());
+    assertTrue(reply.at("/loadOutcome/hasPending").asBoolean());
+    assertEquals("[2]",reply.at("/loadOutcome/unreadableOrdinals").toString());
+    assertEquals("[1]",reply.at("/loadOutcome/pendingOrdinals").toString());
+    assertFalse(reply.toString().contains("restricted-proof"));
+    return reply;
+  }
+
   @Test void ownerResponses() throws Exception {
     var ref=file("CSV","text/csv",CSV.getBytes(UTF_8),true);
     file("XLSX",ManagedFileContentInspector.XLSX,workbookBytes(),false);
@@ -60,7 +313,11 @@ class ChatbotContractTest {
     file("SHAPEFILE","application/zip",ShapefileReaderTest.point(CELL,13.7654321,45.6123456),true);
     file("GEOPACKAGE",ManagedFileContentInspector.GPKG,geoBytes(temp),true);
     receipts();
-    csv(ref);
+    assertAll(()->csv(ref),
+        ()->example("csv-key-alternative",rejectedKey()),
+        ()->example("csv-quarantine-total",allHeld()),
+        ()->example("csv-visible-anomalies",visibleWithAnomalies()),
+        this::vocabulary,this::excel);
     try (var files=Files.list(CONTRACT)) {
       assertEquals(names,files.filter(p->p.toString().endsWith(".json"))
           .map(p->p.getFileName().toString()).collect(Collectors.toSet()));
@@ -68,7 +325,10 @@ class ChatbotContractTest {
   }
 
   private JsonNode file(String format,String media,byte[] bytes,boolean confirmed) throws Exception {
-    String key=format.toLowerCase(Locale.ROOT);
+    return file(format.toLowerCase(Locale.ROOT),format,media,bytes,confirmed);
+  }
+
+  private JsonNode file(String key,String format,String media,byte[] bytes,boolean confirmed) throws Exception {
     UUID asset=id(key+"-asset"), profile=id(key+"-profile");
     var p=new ManagedFileProfiler().profile(bytes,media);
     assertEquals(format,p.format());
@@ -89,10 +349,10 @@ class ChatbotContractTest {
     var inventory=paging.inventory(units.inventory(media,0,64),0);
     page(key+"-units",CodelistChatProjection.page(inventory,confirmed));
     var unit=units.find(JSON.valueToTree(inventory).at("/units/0/unitRef").asText());
-    var header=units.header(unit,media);
+    var header=units.chatHeader(unit,media);
     int end=unit.columns().size();
     for (int i=0;i<end;i+=2) {
-      var part=paging.unit(units.header(unit,media),unit,Map.of(),"tenant","subject",i,2,null);
+      var part=paging.unit(units.chatHeader(unit,media),unit,Map.of(),"tenant","subject",i,2,null);
       page(key+"-unit-"+i,CodelistChatProjection.page(part,confirmed));
     }
     if (format.equals("CSV")) {
@@ -100,12 +360,15 @@ class ChatbotContractTest {
         var part=paging.chatColumns(retained,"tenant","subject",null,i,2,true);
         assertEquals(first.get("schemaHash"),part.get("schemaHash"));
         assertTrue(paging.matchesSchema(retained,(String)part.get("schemaHash")));
-        page("csv-columns-"+i,part);
+        page(key+"-columns-"+i,part);
       }
-      var pending=paging.chatProfile(retained,null,"tenant","subject",false);
-      example("csv-header-pending",preview(pending,State.PROFILE_AVAILABLE,Reason.PROFILE_READY));
+      if ("csv".equals(key)) {
+        var pending=paging.chatProfile(retained,null,"tenant","subject",false);
+        example("csv-header-pending",preview(pending,State.PROFILE_AVAILABLE,Reason.PROFILE_READY));
+      }
     }
-    return JSON.valueToTree(new SourceUnitProfiles.Reference(profile,1,unit.ref(),(String)header.get("schemaHash")).asMap());
+    var ref=new SourceUnitProfiles.Reference(profile,1,unit.ref(),(String)header.get("schemaHash"));
+    return JSON.valueToTree(units.resolveChat(ref).asMap());
   }
 
   private void page(String name,Map<String,Object> part) throws Exception {
@@ -114,8 +377,8 @@ class ChatbotContractTest {
 
   private void receipts() throws Exception {
     var handoff=id("handoff");
-    example("picker",CodelistChatProjection.receipt(Map.of("handoffId",handoff,"state","PENDING","issuedAt",NOW,
-        "waitUntil",UNTIL,"observationVersion","1","pickerUrl","https://ouf.example/trusted-human/managed-files/?handoff="+handoff)));
+    example("picker",CodelistChatProjection.receipt(ManagedFileChatHandoff.issued("https://ouf.example",
+        handoff,Instant.parse(NOW),Instant.parse(UNTIL))));
     example("picker-wait",handoff(Map.of("state","PENDING","status","PENDING","issuedAt",NOW,"waitUntil",UNTIL,"observationVersion","1")));
     example("picker-staged",handoff(Map.of("state","STAGED","status","STAGED","issuedAt",NOW,"waitUntil",UNTIL,
         "observationVersion","2","assetId",id("csv-asset"),"mediaType","text/csv")));
@@ -149,18 +412,11 @@ class ChatbotContractTest {
   }
 
   private static ObjectNode pin(ObjectNode source,RowCsvReaderProofs proofs) {
-    var pin=JSON.createObjectNode().put("tenant","tenant").put("sourceId",SOURCE).put("practiceRef",PRACTICE.toString())
-        .put("assetId",id("csv-asset").toString()).put("profileHash",hash(source))
-        .put("fileHash",source.at("/observed/fileHash").textValue()).put("version",1).put("state","ACTIVE")
-        .put("eligibleFrom",NOW).put("generation","urn:ouf:catalog:1");
-    pin.set("unitProfileRef",source.get("unitProfileRef"));
-    pin.set("contracts",JSON.valueToTree(RowV2.CONTRACTS));
-    pin.putObject("catalog").put("hash",hash(JSON.valueToTree("catalog"))).put("version","1")
-        .put("publicationSetId",id("catalog").toString());
-    if (proofs!=null) {
-      pin.set("typedColumns",proofs.marker());
-      pin.putArray("extensions").add("ouf.codelist.v3");
-    }
+    var pin=RowCsvPractice.initialPin("tenant",PRACTICE,id("csv-asset"),source,proofs,NOW);
+    pin.put("generation","urn:ouf:catalog:1");
+    try { pin.set("catalog",new RowCsvAccessTest().basis.required("catalog")); }
+    catch (Exception failure) { throw new AssertionError(failure); }
+    if (proofs!=null) pin.putArray("extensions").add("ouf.codelist.v3");
     return RowCsvPractice.technicalPin(pin,true);
   }
 
@@ -168,11 +424,101 @@ class ChatbotContractTest {
     return RowCsv.prove(SOURCE,unit,"1",",",csv.getBytes(UTF_8),RowCsvReaderProofs.V3,new RowCsvReaderProofs.PartialRule(950,10));
   }
 
+  private void excel() throws Exception {
+    byte[] bytes;
+    try (var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook();var out=new java.io.ByteArrayOutputStream()) {
+      var sheet=book.createSheet(SHEET);
+      var heading=sheet.createRow(0);
+      heading.createCell(0).setCellValue("Codice");
+      heading.createCell(1).setCellValue("Nota");
+      var row=sheet.createRow(1);
+      row.createCell(0).setCellValue("001");
+      row.createCell(1).setCellValue(CELL);
+      book.write(out);
+      bytes=out.toByteArray();
+    }
+    var reader=new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()
+        .withProperty("ouf.onboarding.source-time-zone","Europe/Rome")
+        .withProperty("ouf.onboarding.row-model.csv-reader-proofs-v1","true")).excel();
+    var selection=reader.preview(bytes,"xlsx",0,1);
+    var converted=reader.confirm(bytes,"xlsx",selection.choice());
+    assertEquals(RowCsv.digest(converted.csv()),converted.origin().tableHash());
+    assertEquals(converted.origin().columns().stream().map(ExcelTables.Column::name).toList(),
+        new CsvFormatAdapter().previewHeader(converted.csv()));
+    var ref=file("xlsx-confirmed","CSV","text/csv",converted.csv(),true);
+    var separator=new ManagedFileProfiler().profile(converted.csv(),"text/csv").metadata().get("delimiter").toString();
+    var source=RowCsv.source("csv-"+id("excel"),ref,"1",separator,converted.csv());
+    example("xlsx-confirmed-source",CodelistChatProjection.csvSource(source,null));
+  }
+
+  private void vocabulary() throws Exception {
+    var exchange=parse(Files.readAllBytes(Path.of("contracts/ouf.codelist-exchange.v3/vectors.json")));
+    var request=exchange.at("/VERIFY_ABSTAIN/request/body");
+    var failure=assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.response(
+        request.get("proposal"),request.get("evidence"),exchange.at("/VERIFY_ABSTAIN/response/body")));
+    var abstain=example("csv-vocabulary-abstain",ChatbotWire.rejected(failure));
+    assertEquals("CODELIST_ABSTAIN",abstain.path("code").asText());
+    var model=exchange.at("/CHECK_I/request/body/evidence/model");
+    var summary=CodelistEvidence.summary(exchange.at("/ARTIFACT_I_receipt/response/body/content"));
+    var original=exchange.at("/PROPOSE/request/body/Arguments/basis").<ObjectNode>deepCopy();
+    original.set("source",CodelistChatProjection.source(model.get("source")));
+    RowCsvReaderBinding.references(original);
+    assertEquals(model.path("revision"),original.path("revision"));
+    var controlled=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
+    RowCsvPractice.verifiedRow(controlled,model,hash(original),RECEIPT,JSON.createArrayNode().add(summary));
+    assertTrue(controlled.at("/codelistSummaries/0/schemeIri").isTextual());
+    example("csv-row-vocabulary",controlled);
+  }
+
+  private void partialQuarantine() throws Exception {
+    String csv="sigla,titolo\nA,x\nA,x\nB,z\n";
+    var source=csvProofs(csv).source();
+    var basis=new RowCsvAccessTest().basis;
+    basis.set("source",source);
+    var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
+    var out=new LinkedHashMap<String,Object>();
+    RowCsvPractice.describeVersion(out,PRACTICE,source,"IN_REVIEW",4,1);
+    out.put("humanReviewPending",true);
+    out.put("reviewUrl","https://ouf.example/trusted-human/onboarding/?challenge="+id("challenge"));
+    out.put("expiresAt",UNTIL);
+    out.put("next",SourceApiConversation.waitStep(Map.of("reviewUrl",out.get("reviewUrl"),"expiresAt",UNTIL,
+        "practiceRef",PRACTICE.toString()),"APPROVE_OR_REJECT","SOURCE_REVIEW","Controlla la scheda."));
+    out.put("rowOutcome",new RowCsvRowOutcome.Decision(basis,RowCsvRowOutcome.of(basis.get("plan"),rows),null));
+    var reply=example("csv-quarantine-partial",ChatbotWire.workflow("review-read",CsvPracticeState.IN_REVIEW.observe(out)));
+    assertEquals("PARTIAL",reply.at("/rowOutcome/status").asText());
+    assertEquals("THS",reply.at("/rowOutcome/questions/0/answeredIn").asText());
+  }
+
+  private void meaningChange(ObjectNode original,ObjectNode offers,RowCsvReaderProofs proofs,ObjectNode alternative) throws Exception {
+    var command=RowCsvMeaningsTest.command(offers);
+    command.withObject("/columns/2").set("optionId",alternative.get("optionId"));
+    var choices=RowCsvMeaningsTest.parseChoice(command).columns();
+    var changed=RowCsvMeanings.compose(original,offers,choices,JSON.createObjectNode());
+    assertEquals(2,changed.required("revision").intValue());
+    var privateCopy=changed.deepCopy();
+    RowCsvReaderBinding.restore(privateCopy,proofs.source(),proofs);
+    RowDraft.readers(privateCopy,proofs);
+    RowCsv.freeze(privateCopy,CSV.getBytes(UTF_8),RowCsvChoices.NONE,null,true,proofs.rule());
+    var plan=new CsvMeaningHistory.Plan(offers,changed,1,JSON.createObjectNode());
+    var out=new LinkedHashMap<String,Object>();
+    RowCsvPractice.describeVersion(out,PRACTICE,proofs.source(),"VERIFYING",5,2);
+    out.put("next",RowCsvPractice.recorded());
+    out.put("basisHash",hash(changed));
+    out.put("meaningChange",CsvMeaningHistory.change(plan,2,original,choices,offers));
+    out.put("meaningReview",new CsvMeaningHistory.Snapshot(CsvMeaningHistory.State.VERIFYING,choices).summary(offers));
+    var reply=example("csv-meaning-change",ChatbotWire.workflow("review-read",CsvPracticeState.PREPARING.observe(out)));
+    assertFalse(reply.at("/meaningChange").has("basis"));
+    assertEquals(hash(original),reply.at("/meaningChange/originBasisHash").asText());
+    assertEquals(hash(changed),reply.at("/meaningChange/basisHash").asText());
+    assertEquals(alternative.get("optionId"),reply.at("/meaningChange/columns/2/optionId"));
+  }
+
   private void csv(JsonNode unit) throws Exception {
     var proofs=prove(unit,CSV);
     var source=proofs.source();
     var stored=pin(source,proofs);
-    var compact=CodelistChatProjection.csvPin(stored,source,proofs);
+    var meta=table(CSV).unit().evidence();
+    var compact=CodelistChatProjection.csvPin(stored,source,proofs,meta);
     var response=CodelistChatProjection.csvSource(source,proofs);
     example("csv-open",ChatbotWire.workflow("create",RowCsvPractice.opened(PRACTICE,source)));
     var draft=new LinkedHashMap<String,Object>();
@@ -187,8 +533,8 @@ class ChatbotContractTest {
     renewal.put("challengeStatus","EXPIRED");
     renewal.put("expiresAt",UNTIL);
     renewal.put("receiptRef",RECEIPT);
-    renewal.put("next",RowCsvPractice.renewStep(PRACTICE,SOURCE,BATCH,SourceUnitProfiles.Reference.parse(unit),4,id("expired")));
-    example("csv-pin",CodelistChatProjection.csvPin(pin(source,null),source,null));
+    renewal.put("next",RowCsvPractice.renewStep(PRACTICE,SOURCE,BATCH,SourceUnitProfiles.chatTable(source),4,id("expired")));
+    example("csv-pin",CodelistChatProjection.csvPin(pin(source,null),source,null,meta));
     example("csv-source",CodelistChatProjection.csvSource(source,null));
     example("csv-pin-typed",compact);
     example("csv-source-typed",response);
@@ -199,45 +545,58 @@ class ChatbotContractTest {
     var changed=prove(unit,CSV.replace("42","57"));
     assertNotEquals(proofs.marker(),changed.marker());
     assertEquals(response,CodelistChatProjection.csvSource(changed.source(),changed));
-    assertEquals(compact,CodelistChatProjection.csvPin(pin(changed.source(),changed),changed.source(),changed));
-    assertThrows(IllegalArgumentException.class,()->CodelistChatProjection.csvPin(stored,changed.source(),changed));
+    assertEquals(compact,CodelistChatProjection.csvPin(pin(changed.source(),changed),changed.source(),changed,table(CSV.replace("42","57")).unit().evidence()));
+    assertThrows(IllegalArgumentException.class,()->CodelistChatProjection.csvPin(stored,changed.source(),changed,meta));
     var inconsistent=source.deepCopy();
     ((ObjectNode)inconsistent.at("/observed/columns/Codice")).put("distinctCount",2);
-    assertThrows(IllegalArgumentException.class,()->CodelistChatProjection.csvPin(pin(inconsistent,null),inconsistent,null));
+    assertThrows(IllegalArgumentException.class,()->CodelistChatProjection.csvPin(pin(inconsistent,null),inconsistent,null,meta));
     var large=prove(unit,CSV.replace("42","2147483648"));
     assertTrue(CodelistChatProjection.csvSource(large.source(),large)
         .at("/readerProofs/columns/1/requiresBigInteger").asBoolean());
-    var model=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("analysisId",id("analysis").toString()).put("revision",1);
-    model.set("source",response.get("source"));
-    model.set("catalog",stored.get("catalog"));
-    var leaves=model.putObject("plan").putArray("leaves");
-    for (var field:source.at("/projection/header")) leaves.addObject().put("field",field.asText());
-    ((ObjectNode)model.get("plan")).putArray("groups").addObject().put("id","record");
-    String basis=hash(model);
+    var proposal=typedBasis(proofs);
+    var offers=typedOffers(proposal);
+    var other=offers.withObject("/columns/2/options/0").deepCopy().put("label","Altra data");
+    other.withObject("/leaf/target").put("propertyIri","urn:fixture:dataAlternativa");
+    offers.withArray("/columns/2/options").add(RowCsvMeaningsTest.sign(other));
+    RowCsvMeanings.validate(proposal,offers,proofs);
+    var args=JSON.createObjectNode().put("expectedVersion",1).put("expectedRevision",0).put("batchId",BATCH)
+        .put("practiceRef",PRACTICE.toString()).put("commandKey",id("propose").toString());
+    args.set("analysisId",proposal.required("analysisId"));
+    args.set("basis",proposal);
+    args.set("meaningOffers",offers);
+    example("csv-proposal-typed",args);
+    String basis=hash(proposal);
+    var selected=proposal.deepCopy();
+    RowCsvReaderBinding.restore(selected,source,proofs);
+    var draftModel=RowDraft.first(UUID.fromString(args.path("analysisId").asText()),stored,source,selected,null);
+    RowDraft.readers(draftModel,proofs);
+    var frozen=RowCsv.freeze(draftModel,CSV.getBytes(UTF_8),RowCsvChoices.NONE,null,true,proofs.rule());
+    var callback=new RowCsvSemanticFixture().attest(JSON.createObjectNode().set("basis",draftModel),false);
+    var model=(ObjectNode)callback.get("model");
+    RowModel.validate(model,callback.get("manifest"));
     renewal.put("basisHash",basis);
     example("csv-review-renew",ChatbotWire.workflow("review-read",CsvPracticeState.IN_REVIEW.observe(renewal)));
     example("csv-propose",RowCsvPractice.commandResult(PRACTICE,2,"VERIFYING"));
-    var lookup=RowCsvPractice.reconciliation(hash(JSON.valueToTree(List.of("PROPOSE",basis))));
+    var lookup=RowCsvPractice.reconciliation(RowIntent.original("PROPOSE",args).digest());
     example("csv-reconcile-unknown",lookup);
     example("csv-reconcile",RowCsvPractice.reconciled(lookup,PRACTICE,3,"PASS"));
-    model.set("source",source);
-    model.putObject("result").put("status","PASS");
     var row=RowCsvPractice.rowStatus(BATCH,PRACTICE,2);
     example("csv-row-wait",row);
     row=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
     RowCsvPractice.verifiedRow(row,model,basis,RECEIPT,null);
+    row.set("rowOutcome",new RowCsvRowOutcome.Decision(model,RowCsvRowOutcome.of(model.get("plan"),frozen.rows()),null).summary);
     example("csv-row-verified",row);
-    ((ObjectNode)model.get("result")).put("status","BLOCKED");
+    var failed=model.deepCopy();
+    failed.withObject("/result").put("status","BLOCKED");
+    var rule=failed.withObject("/result/rules/0");
+    rule.put("status","FAIL").put("severity","ERROR").put("counterexample",CELL).remove("proof");
+    rule.putArray("fields").add("Quantita");
+    RowModel.validate(failed,callback.get("manifest"));
     var blocked=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
-    RowCsvPractice.verifiedRow(blocked,model,basis,RECEIPT,null);
+    RowCsvPractice.verifiedRow(blocked,failed,basis,RECEIPT,null);
     example("csv-row-blocked",blocked);
-    ((ObjectNode)model.get("result")).put("status","PASS");
-    var summaries=JSON.createArrayNode();
-    summaries.addObject().put("contract","ouf.codelist.summary.v3").put("field","Codice").put("status","VERIFIED")
-        .put("distinct",1).put("sample",CELL);
-    var controlled=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
-    RowCsvPractice.verifiedRow(controlled,model,basis,RECEIPT,summaries);
-    example("csv-row-vocabulary",controlled);
+    meaningChange(proposal,offers,proofs,other);
+    partialQuarantine();
     var review=new LinkedHashMap<String,Object>();
     RowCsvPractice.describeVersion(review,PRACTICE,source,"CHANGES_REQUESTED",5,1);
     review.put("basisHash",basis);
