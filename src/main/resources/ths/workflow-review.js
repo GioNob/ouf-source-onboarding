@@ -4117,8 +4117,7 @@
         if (!canApprove(item) || termVerificationWaiting(card)) return readMeaning(item);
         if (!card.meaningReview.sameFile && canApprove(item) && !card.meaningReview.settled && item.article.meanings.ready()) return queueMeanings(item);
       }
-      const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
-      status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
+      reviewStatus();
     }
     catch (error) {
       for (const item of cards.values()) item.unverified=true;
@@ -4131,6 +4130,10 @@
       }
     }
     finally { busy = false; controls(); ThsSession.idle?.(); }
+  }
+  function reviewStatus() {
+    const hasBatch = semantic && [...cards.values()].some(item => !item.checkbox);
+    status(selected().some(item=>item.card.csvPractice) ? 'Scheda della tabella aggiornata.' : hasBatch ? 'Scheda di revisione aggiornata.' : 'Esamina le proposte. Approvazione e pubblicazione o attivazione sono decisioni distinte.');
   }
   async function decide(action,personal=false) {
     const items = selected(); if (busy || !items.length) return;
@@ -4362,8 +4365,9 @@
         job.recheck=true;
         return runMeaning(item,job);
       }
-      for (const id of ids) await load(id);
+      for (const id of ids) if (!await load(id)) return;
       controls();
+      if (!cards.get(ids[0])?.card.meaningReview) reviewStatus();
     },{busy:()=>busy && !pendingAccess,suspend(status){
       if (status) pendingSearch=null;
       clearTimeout(accessTimer);

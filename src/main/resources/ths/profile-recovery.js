@@ -133,7 +133,7 @@
     const delay=ThsSession.backoff(monitor.reads);
     timer=setTimeout(poll,ThsSession.pollDelay?.(job,delay) ?? delay);
   }
-  ThsSession.monitor(()=>monitor ? poll() : refresh(),{busy:()=>busy});
+  ThsSession.monitor(()=>monitor ? poll() : refresh(),{busy:()=>busy,accessScope});
   async function poll(){
     if(!monitor||busy)return;
     clearTimeout(timer);

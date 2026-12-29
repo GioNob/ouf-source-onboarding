@@ -168,6 +168,10 @@ test('il file su internet: avviso prima, attesa, poi conferma, senza comandi rim
     await page.getByText('Il file non è più su internet.').waitFor({timeout:15000});
     assert.equal(await page.locator('#open-data').isVisible(),false);
     await picture(page,'8-tolto-da-internet');
+    const again=await visit();
+    await again.getByText(/Ritirata il/).waitFor();
+    await again.getByText('Il file non è più su internet.').waitFor();
+    assert.equal(await again.locator('#open-data').isVisible(),false);
   });
 });
 

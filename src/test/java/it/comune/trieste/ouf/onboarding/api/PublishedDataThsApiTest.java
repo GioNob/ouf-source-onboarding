@@ -215,7 +215,7 @@ class PublishedDataThsApiTest {
       doAnswer(call->{
         call.<ObjectNode>getArgument(0).set("verifiedTerms",labels);
         return true;
-      }).when(terms).verify(any(),any());
+      }).when(terms).verify(any(),eq("Bearer human"),any());
       replacement.set(wide.toString());
       var result=api.rows(request);
       assertThat(result.getStatusCode().value()).isEqualTo(200);

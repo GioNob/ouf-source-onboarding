@@ -564,12 +564,12 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const transport=raw('transport.js'),session=raw('session.js'),page=raw('published-data.js');
   same(transport,'357e77503dd4c8f39ebcaff0c9bb472658c526c989cfb5bf3725c113f176f0b7',
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
-  same(session,'800dd061e11c676d49c5766e1912bca74cda8f718d19759d21f23b3ce14965d9',
-    '9864d20ae93fa2639f807c5ea2e764af349b75f4575783236d8e8767e62f6895');
-  same(page,'b2810d4fdd161ed0247340726fbf7739e8045707e611f51a7d09bb112ca498cc',
-    'e4a6d37dea6beed165b3e3f4f64cde3d94592bdc722d0a099b5b114730d8b085');
-  same(raw('open-data.js'),'6d656b2af4db176edb952ec1dd3d34f08c7f37ee1c3773d2f58aa049bc23b1de',
-    '559337aabd97b3df2d30039348ca1c66e2a3e84feb6446a302baf85533cce18e');
+  same(session,'3915fd118fd6da19c305acf3b9d862921362c06007e41047ab745ba71b32390a',
+    '4d2585178105881b0076c8992382e981be1f547e707930b395f7a02a0238a2db');
+  same(page,'8248d0928436678a0db7d627d9bfcc4eb726ae2e130d6443155ad4c8bf5f038c',
+    'dc3dd585270197fd1a7d658e0678e3f8766afe404055353b3498f571612df92a');
+  same(raw('open-data.js'),'599fe19497c9476846f45062e5d835810e92a0a325d63730f6ee539a76b93ca2',
+    'f4770532990e200e3a0cb39c065b23e870cc02ff61cb2fd3863a0f3a4f06ff6e');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
