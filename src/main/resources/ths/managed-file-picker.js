@@ -190,19 +190,20 @@ if (excel) {
   header.oninput=changed;
   header.onchange=()=>form.requestSubmit();
 }
-// Only this explicit refusal proves no upload took place. A lost reply still goes to the receipt.
-async function excelRequest(path,options,key) {
-  const slot='ouf-excel-busy-v1:'+key;
+// Preview is read-only. Only a proven refusal can repeat a submission.
+async function readerRequest(path,options,key) {
+  const slot='ouf-file-reader-v1:'+key;
   let job;
   try { job=JSON.parse(sessionStorage.getItem(slot)); } catch { /* Tab only. */ }
   job ??= {start:Date.now(),attempt:0,due:0};
   const end=job.start+86400000;
   const cancel=field('cancelRetry');
   const directKey=direct;
+  const confirming=!!options.headers['X-Excel-Choice'];
   while (job.attempt<128 && Math.max(job.due,Date.now())<end) {
     if (job.due>Date.now()) {
       retrying=true;
-      status.textContent='Lettore Excel occupato. Riprovo automaticamente.';
+      status.textContent=confirming?'Lettore Excel occupato. Riprovo automaticamente.':'Lettore occupato o non disponibile. Riprovo automaticamente.';
       ThsSession.turn('retry',status.textContent);
       const resume=await new Promise(resolve=>{
         const timer=setTimeout(()=>resolve(true),job.due-Date.now());
@@ -222,24 +223,33 @@ async function excelRequest(path,options,key) {
     if (ThsSession.state==='stale') return null;
     if (Date.now()>=end) break;
     if (job.attempt) {
-      const confirming=!!options.headers['X-Excel-Choice'];
       status.textContent=confirming?'Riprovo il caricamento…':'Riprovo la lettura…';
       ThsSession.turn(confirming?'uploading':'reading',status.textContent);
     }
-    if (options.headers['X-Excel-Choice']) {
+    if (confirming) {
       direct=directKey;
       receipt(true);
     }
     job.attempt++;
     try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
-    const response=await ThsSession.fetch(path,{...options,
-      signal:globalThis.AbortSignal?.timeout(Math.max(1,Math.min(65000,end-Date.now())))});
-    if (response.status!==429 || (await response.json().catch(()=>null))?.code!=='ONB_EXCEL_BUSY') {
-      try { sessionStorage.removeItem(slot); } catch { /* Tab only. */ }
-      return response;
+    let response, data;
+    try {
+      response=await ThsSession.fetch(path,{...options,
+        signal:globalThis.AbortSignal?.timeout(Math.max(1,Math.min(65000,end-Date.now())))});
+      if (!confirming && response.ok) data=await response.json();
+    } catch (error) {
+      if (confirming || !ThsSession.interrupted(error)) throw error;
+      response=undefined;
     }
-    receipt(false);
-    const hint=response.headers?.get('Retry-After');
+    const wait=confirming
+      ? response.status===429 && (await response.json().catch(()=>null))?.code==='ONB_EXCEL_BUSY'
+      : !response || ThsSession.temporary(response.status);
+    if (!wait) {
+      try { sessionStorage.removeItem(slot); } catch { /* Tab only. */ }
+      return confirming || !response.ok ? response : {ok:true,status:response.status,data};
+    }
+    if (confirming) receipt(false);
+    const hint=response?.headers?.get('Retry-After');
     const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
     job.due=Math.max(after,Date.now()+Math.ceil(ThsSession.backoff(job.attempt-1)));
     try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
@@ -256,12 +266,12 @@ async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
     params.set('sheet',sheet.value);
     if (header.value) params.set('header',header.value);
   }
-  const response=await excelRequest('/trusted-human/managed-files/upload?'+params,{
+  const response=await readerRequest('/trusted-human/managed-files/upload?'+params,{
     method:'POST',credentials:'same-origin',cache:'no-store',
     headers:{...edits,'Content-Type':format.mediaType,[csrfHeader]:csrfToken},body:file
   },'preview:'+hash);
   if (!response) return;
-  const data=await response.json().catch(()=>({}));
+  const data=response.ok ? response.data : await response.json().catch(()=>({}));
   if (!response.ok) {
     status.textContent=([422,429].includes(response.status) && data.detail) || 'Non posso leggere il file. Verifica la sessione e il formato.';
     ThsSession.turn('file',status.textContent);
@@ -393,10 +403,11 @@ if (!attached) form.addEventListener('submit', async event => {
     const hash = 'sha256:' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
     if (csv && (preview || hash!==proposal?.hash)) {
       const url='/trusted-human/managed-files/upload?preview=1'+(handoff?'&handoff='+encodeURIComponent(handoff):'');
-      const response=await ThsSession.fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',
-        headers:{'Content-Type':format.mediaType,[csrfHeader]:csrfToken},body:file});
-      const data=response.ok && await response.json();
-      if (!data.columns?.length) {
+      const response=await readerRequest(url,{method:'POST',credentials:'same-origin',cache:'no-store',
+        headers:{'Content-Type':format.mediaType,[csrfHeader]:csrfToken},body:file},'preview:'+hash);
+      if (!response) return;
+      const data=response.data;
+      if (!data?.columns?.length) {
         status.textContent='Non riesco a leggere i nomi delle colonne. Controlla la prima riga del CSV.';
         return ThsSession.turn('file',status.textContent);
       }
@@ -416,7 +427,7 @@ if (!attached) form.addEventListener('submit', async event => {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: { ...choice, ...(direct?{'X-Upload-Receipt':direct}:{}), 'Content-Type': format.mediaType, 'X-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
     };
-    const response=workbook?await excelRequest(uploadPath,options,'confirm:'+proposal.fingerprint):await ThsSession.fetch(uploadPath,options);
+    const response=workbook?await readerRequest(uploadPath,options,'confirm:'+proposal.fingerprint):await ThsSession.fetch(uploadPath,options);
     if (!response) return;
     if (response.status===429 && (extension==='zip' || extension==='gpkg')) {
       const problem=await response.json().catch(()=>null);
@@ -470,7 +481,7 @@ if (!attached) form.addEventListener('submit', async event => {
       }
     }
     if (!response.ok) {
-      if ([400,413,415,422].includes(response.status) || response.headers?.get('X-OUF-Startup')==='waiting') {
+      if ([400,413,415,422].includes(response.status)) {
         receipt(false);
         if (workbook) changed();
         status.textContent='File non accettato. Verifica il file prima di riprovare.';

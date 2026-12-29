@@ -62,15 +62,16 @@ class ThsErrors {
   }
 
   static ResponseEntity<String> html(int status) {
-    String title = status == 503 ? "In attesa del servizio" : "Errore " + status;
-    String guidance = switch (status) {
-      case 503 -> "La pagina si aggiornerà automaticamente. Prima di confermare una decisione, verifica lo stato.";
+    boolean waiting=it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(status);
+    String title = waiting ? "In attesa del servizio" : "Errore " + status;
+    String guidance = waiting ? "La pagina si aggiornerà automaticamente. Prima di confermare una decisione, verifica lo stato."
+        : switch (status) {
       case 403 -> "Accesso negato. Verifica con l’amministratore che il tuo account possa esaminare questa richiesta.";
       case 404 -> "Pagina non trovata. Riapri il collegamento alla richiesta dalla conversazione OUF.";
       default -> "La richiesta non è disponibile. Riapri la scheda e verifica lo stato prima di confermare una decisione.";
     };
     var reply = ResponseEntity.status(status);
-    if (status == 503) reply.header("Refresh", Integer.toString(java.util.concurrent.ThreadLocalRandom.current().nextInt(10, 16)));
+    if (waiting) reply.header("Refresh", Integer.toString(java.util.concurrent.ThreadLocalRandom.current().nextInt(10, 16)));
     return reply.header("Content-Type", "text/html;charset=UTF-8")
         .header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").header("X-Content-Type-Options", "nosniff")
         .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")

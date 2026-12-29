@@ -1,5 +1,6 @@
 const test=require('node:test'), assert=require('node:assert/strict');
 const source=require('node:fs').readFileSync('src/main/resources/ths/permissions.js','utf8');
+const temporary=require('node:vm').runInNewContext(require('./ths-asset.cjs')('session.js')+'\nThsSession.temporary',{location:{}});
 for(const batch of [false,true])for(const scenario of ['committed','pending','changed','expired','revoked','exhausted',...(batch?['missing','member','database','configuration','feedback','removed','logout']:[])]){
  test((batch?'politica CSV: ':'rinnovo con interruzione: ')+scenario,async()=>{
   const nodes=[],fields=new Map(),storage=new Map(),calls=[];
@@ -24,7 +25,7 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
    if(scenario==='missing')card.entries.pop();
    if(scenario==='member')card.entries[5].size++;
   }
-  const ThsSession={limit:(b,d)=>b.disabled=d,turn(){},bind(){},async fetch(url,options){
+  const ThsSession={temporary,limit:(b,d)=>b.disabled=d,turn(){},bind(){},async fetch(url,options){
    calls.push(options.method||'GET');
    if(scenario==='logout'&&options.method==='POST'){
     assert.ok(url.endsWith('/logout'));

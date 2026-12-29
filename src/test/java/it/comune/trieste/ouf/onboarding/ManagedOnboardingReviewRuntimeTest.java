@@ -1613,8 +1613,9 @@ class ManagedOnboardingReviewRuntimeTest {
 
   @SuppressWarnings("unchecked") private UUID draft(){
     byte[] csv="id,name\n1,Test\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    UUID asset=(UUID)files.register(null,"object://fixture/review.csv",hashes.ofBytes(csv),"text/csv",csv.length,"test-human","retention://test").get("asset_id");
+    UUID asset=(UUID)files.registerOwned(null,"object://fixture/review.csv",hashes.ofBytes(csv),"text/csv",csv.length,"test-human","retention://test","test-tenant").get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/review-sample.json").get("profile_id");
+    confirmCsv(files,asset,profile,"test-tenant",human.subject());
     var draft=files.onboard(asset,profile,"review-test","Test CSV","Test owner","urn:test:Object",List.of("test@1"),List.of("id"),human,"c");
     UUID version=(UUID)draft.get("onboarding_version_id");
     var config=(Map<String,Object>)onboarding.version("review-test",version).get("configuration");

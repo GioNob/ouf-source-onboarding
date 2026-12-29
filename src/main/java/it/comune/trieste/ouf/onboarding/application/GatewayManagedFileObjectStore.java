@@ -32,6 +32,7 @@ public class GatewayManagedFileObjectStore implements ManagedFileObjectStore {
       if(System.nanoTime()-deadline>=0)throw new java.net.SocketTimeoutException("Bounded managed read deadline");
       if(count<0)break;if(count==0)continue;bytes.write(buffer,0,count);
       if(bytes.size()>expectedSize)throw new IllegalArgumentException("Gateway object exceeds the registered size");}
+    if(contentLength>=0 && bytes.size()<contentLength) throw new java.io.EOFException();
     return bytes.toByteArray();
   }
 }

@@ -95,7 +95,7 @@
       card=response;render();
       message(action==='budget'?'Budget concesso. L’analisi resta ferma: verifica la revisione, poi scegli Avvia il recupero.':action==='resume'?'Recupero avviato sullo stesso job. Verifico l’esito entro una finestra finita.':'Recupero annullato; storia e risultati conservati.');
       if(action==='resume'&&!['SUCCEEDED','FAILED','CANCELLED'].includes(card.status))monitor={start:Date.now(),reads:0};
-    }catch(error){verify=!error.status||[408,409,412,425,429,502,503,504].includes(error.status);message(accessFailure(error,true)||'Esito non confermato. Nessun invio viene ripetuto automaticamente: aggiorna lo stato o riconcilia la stessa richiesta.');}
+    }catch(error){verify=!error.status||([409,412].includes(error.status) || ThsSession.temporary(error.status));message(accessFailure(error,true)||'Esito non confermato. Nessun invio viene ripetuto automaticamente: aggiorna lo stato o riconcilia la stessa richiesta.');}
     finally{busy=false;controls();if(verify)return refresh(true);if(ownershipDone){await refresh(true);if(card)message('Associazione registrata. Il job resta fermo; esamina separatamente il budget e poi l’avvio.');}if(monitor)schedule();}}
   function schedule(){
     clearTimeout(timer);

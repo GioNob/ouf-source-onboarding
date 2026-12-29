@@ -142,9 +142,59 @@ public class ManagedFileChatHandoff {
     return ids.isEmpty() ? LEGACY_PENDING : result(ids.getFirst(), tenant, subject);
   }
 
-  /** Called by the authenticated picker after Gateway has checked the exact upload digest. */
-  public void confirmHeader(UUID asset,String tenant,String subject,String digest,List<String> names) {
-    files.confirmHeader(asset,tenant,subject,digest,names);
+  /** Only the authenticated picker may bind a receipt to an exact choice of bytes and columns. */
+  public record Upload(UUID id,String tenant,String subject,String intent) {}
+
+  public Upload upload(UUID id,String tenant,String subject,String digest,String media,String name,String choice,String edits) {
+    return new Upload(id,tenant,subject,files.uploadIntent(digest,media,name,choice,edits));
+  }
+
+  public void prepare(Upload upload) {
+    if(db.update("update "+TABLE+"""
+         set upload_intent=? where handoff_id=? and tenant_id=? and subject_id=? and not receipt_retired
+           and (upload_intent is null or upload_intent=?)
+           and ((state='PENDING' and wait_until>?) or state='STAGED')
+        """,upload.intent(),upload.id(),upload.tenant(),upload.subject(),upload.intent(),Timestamp.from(now()))!=1)
+      throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+  }
+
+  /** A client-supplied receipt alone cannot confirm a header. Verify the THS binding against the actual bytes. */
+  public Map<String,Object> registered(Upload upload) {
+    return registered(upload,false);
+  }
+
+  private Map<String,Object> registered(Upload upload,boolean lock) {
+    var rows=db.query("select * from "+TABLE+"""
+         where handoff_id=? and tenant_id=? and subject_id=? and upload_intent=? and not receipt_retired
+        """+(lock?" for update":""),Receipt::read,upload.id(),upload.tenant(),upload.subject(),upload.intent());
+    if(rows.isEmpty()) throw conflict("ONB_HANDOFF_UNAVAILABLE");
+    var row=rows.getFirst();
+    if("STAGED".equals(row.state())) {
+      files.requireTenantOwner(row.asset(),upload.tenant(),upload.subject());
+      return files.asset(row.asset());
+    }
+    if(!"PENDING".equals(row.state()) || !now().isBefore(row.until())) throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+    return null;
+  }
+
+  /** Storage has already finished. Only database operations run under this receipt lock. */
+  public Map<String,Object> register(Upload upload,String digest,List<String> header,
+                                     java.util.function.Supplier<Map<String,Object>> create) {
+    return tx.execute(ignored->{
+      var previous=registered(upload,true);
+      if(previous!=null) return previous;
+      var asset=create.get();
+      UUID id=(UUID)asset.get("asset_id");
+      if(ManagedFileContentInspector.CSV.equals(asset.get("media_type")))
+        files.confirmHeader(id,upload.tenant(),upload.subject(),digest,header);
+      else files.requireTenantOwner(id,upload.tenant(),upload.subject());
+      var at=Timestamp.from(now());
+      if(db.update("update "+TABLE+"""
+           set state='STAGED',asset_id=?,completed_at=?,observation_version=observation_version+1
+           where handoff_id=? and state='PENDING' and observation_version=1 and wait_until>?
+          """,id,at,upload.id(),at)!=1) throw conflict("ONB_HANDOFF_EXPIRED");
+      return asset;
+    });
   }
 
   public void complete(UUID id, UUID asset, String tenant, String subject) {
@@ -260,7 +310,7 @@ public class ManagedFileChatHandoff {
         """, cutoff);
     // Keep the issued ID and command binding: an old URL must never become an unissued legacy ID.
     db.update("update " + TABLE + """
-         set receipt_retired=true, asset_id=null, code=null
+         set receipt_retired=true, asset_id=null, code=null, upload_intent=null
          where handoff_id in (select handoff_id from ouf_onboarding.managed_file_handoff
            where not legacy and not receipt_retired and completed_at<=?
            order by completed_at limit 64 for update skip locked)

@@ -28,6 +28,15 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
         .setSkipHeaderRecord(true).setDuplicateHeaderMode(DuplicateHeaderMode.ALLOW_ALL).get();
   }
 
+  // Commons CSV includes the complete first row in its missing-name exception.
+  private static CSVParser open(String text,char separator) throws IOException {
+    try {
+      return CSVParser.parse(text,format(String.valueOf(separator),'"'));
+    } catch (IllegalArgumentException invalidHeader) {
+      throw new IllegalArgumentException("headers must be non-empty and unique");
+    }
+  }
+
   @Override public Profile profile(byte[] bytes) {
     return profile(bytes,false);
   }
@@ -37,10 +46,8 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
   /** The tally, if any, counts the same rows. It never changes the profile. */
   Profile profile(byte[] bytes,boolean v2,RowCsvTally tally) {
     String text=decode(bytes);
-    char separator=delimiter(text,v2);
-    CSVFormat format=format(String.valueOf(separator),'"');
-    // validateHeaders rejects duplicates with the retained, data-free profiling diagnostic.
-    try(CSVParser parser=CSVParser.parse(text,format)) {
+    char separator=delimiter(text);
+    try(CSVParser parser=open(text,separator)) {
       List<String> headers=parser.getHeaderNames();validateHeaders(headers);
       if(tally!=null)tally.attempt(()->tally.header(headers,String.valueOf(separator)));
       List<Set<String>> distinct=new ArrayList<>(headers.size());
@@ -48,15 +55,17 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       String[] types=new String[headers.size()];boolean[] nullable=new boolean[headers.size()];
       int[] present=new int[headers.size()];
       List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,out=0,maxCellChars=0;
+      var isolated=new LinkedHashMap<String,String>();
       for(CSVRecord record:parser) {
-        if(v2 && RowCsv.empty(record,headers.size(),text))continue;
+        // Ordinary ingestion counts full-width records even when all their cells are empty.
+        if((v2 || !record.isConsistent()) && RowCsv.empty(record,headers.size(),text))continue;
         if(rows>=limits.maxRows()){rows++;continue;} // Only counted, to tell how many they are.
-        boolean readable=!v2 || RowCsvRows.unreadable(record,headers)==null;
-        if(tally!=null)tally.attempt(()->tally.accept(record,readable));
-        if(!readable) {out++;rows++;continue;}
-        if(!v2 && !record.isConsistent())
-          throw new IllegalArgumentException(record.size()>headers.size()
-              ?"CSV row exceeds declared headers":"CSV row shorter than declared headers");
+        var reason=RowCsvRows.unreadable(record,headers);
+        if(tally!=null)tally.attempt(()->tally.accept(record,reason==null));
+        if(reason!=null) {
+          isolated.put(Long.toString(record.getRecordNumber()),reason.name());
+          out++;rows++;continue;
+        }
         Map<String,String> example=sample.size()<5?new LinkedHashMap<>():null;
         for(int c=0;c<headers.size();c++) {
           String raw=record.get(c);
@@ -86,12 +95,17 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
         boolean repeated=seen.size()<present[c];
         if (!repeated && seen.stream().anyMatch(v->!java.text.Normalizer.isNormalized(v,java.text.Normalizer.Form.NFC)))
           repeated=seen.stream().map(v->java.text.Normalizer.normalize(v,java.text.Normalizer.Form.NFC)).distinct().count()<present[c];
-        textKeys.add(present[c]<rows?(repeated?"MISSING_AND_REPEATED":"MISSING"):(repeated?"REPEATED":"COMPLETE_UNIQUE"));
+        textKeys.add(present[c]<rows-out?(repeated?"MISSING_AND_REPEATED":"MISSING"):(repeated?"REPEATED":"COMPLETE_UNIQUE"));
         retainDistinct(values,headers.get(c),distinct.get(c));
         distinct.set(c,null);
       }
-      return new Profile("CSV",Map.of("encoding","UTF-8","delimiter",String.valueOf(separator),
-          "headerRow",1,"rows",rows,"textKeys",textKeys,"columns",headers.size(),"maxCellChars",maxCellChars),List.copyOf(columns),List.copyOf(keys),List.copyOf(sample),
+      var metadata=new LinkedHashMap<String,Object>(Map.of("encoding","UTF-8","delimiter",String.valueOf(separator),
+          "headerRow",1,"rows",rows,"textKeys",textKeys,"columns",headers.size(),"maxCellChars",maxCellChars));
+      if(!isolated.isEmpty()) {
+        metadata.put("usableRows",rows-out);
+        metadata.put("isolatedRows",isolated);
+      }
+      return new Profile("CSV",Map.copyOf(metadata),List.copyOf(columns),List.copyOf(keys),List.copyOf(sample),
           Map.of(FLAT_PROFILE,values));
     } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);
     } catch(UncheckedIOException e) {throw broken(e);}
@@ -115,7 +129,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     long rows=0;
     try {
       String text=decode(bytes);
-      try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter(text,true)),'"'))) {
+      try(var parser=open(text,delimiter(text))) {
         for(var row:parser)if(!RowCsv.empty(row,parser.getHeaderNames().size(),text))rows++;
       }
     } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return;} // The profile tells why.
@@ -129,7 +143,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
 
   List<String> previewHeader(byte[] bytes) {
     String text=decode(bytes);
-    try (var parser=CSVParser.parse(text,format(String.valueOf(delimiter(text,true)),'"'))) {
+    try (var parser=open(text,delimiter(text))) {
       var names=parser.getHeaderNames();
       validateHeaders(names);
       return List.copyOf(names);
@@ -137,7 +151,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
   }
 
   // Count only outside quoted fields of the first logical record.
-  private char delimiter(String text,boolean v2) {
+  private char delimiter(String text) {
     int comma=0,semicolon=0;
     boolean quoted=false;
     for(int i=0;i<text.length();i++) {
@@ -154,13 +168,11 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     // A wrong separator misreads most rows. A few of them are defects of those rows, not of the separator.
     if(comma>0 && semicolon>0) {
       char other=preferred==','?';':',';
-      if(v2) {
-        var first=misread(text,preferred,Long.MAX_VALUE);
-        if(first.wrong()) {
-          var second=misread(text,other,first.broken()?Long.MAX_VALUE:first.misread());
-          if(!second.broken() && (first.broken() || second.misread()<first.misread()))return other;
-        }
-      } else if(!consistent(text,preferred))return other;
+      var first=misread(text,preferred,Long.MAX_VALUE);
+      if(first.wrong()) {
+        var second=misread(text,other,first.broken()?Long.MAX_VALUE:first.misread());
+        if(!second.broken() && (first.broken() || second.misread()<first.misread()))return other;
+      }
     }
     return preferred;
   }
@@ -176,7 +188,7 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
   /** How many rows do not fit the table with this separator. It stops at the limit. */
   private Fit misread(String text,char delimiter,long limit) {
     long misread=0,rows=0;
-    try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
+    try(var parser=open(text,delimiter)) {
       var header=parser.getHeaderNames();
       for(var row:parser) {
         if(RowCsv.empty(row,header.size(),text))continue;
@@ -186,17 +198,5 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       }
       return new Fit(misread,rows,false);
     } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return new Fit(misread,rows,true);}
-  }
-
-  private boolean consistent(String text,char delimiter) {
-    try(var parser=CSVParser.parse(text,format(String.valueOf(delimiter),'"'))) {
-      int count=0;
-      for(var row:parser) {
-        // Enough to choose it: the profile then tells that the file has too many rows.
-        if(++count>limits.maxRows())return true;
-        if(!row.isConsistent())return false;
-      }
-      return true;
-    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return false;}
   }
 }

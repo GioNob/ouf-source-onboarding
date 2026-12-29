@@ -233,7 +233,7 @@
             if (typeof candidate === 'string' && /^[A-Z][A-Z0-9_]{1,159}$/.test(candidate)) code = ` · ${candidate}`;
           } catch (_) { /* Never render arbitrary upstream response content. */ }
         }
-        if ([408,425,429,502,503,504].includes(response.status)) { submitting=false; return await load(); }
+        if (ThsSession.temporary(response.status)) { submitting=false; return await load(); }
         throw new Error(`Conferma respinta (HTTP ${response.status}${code}). Aggiorna e verifica di nuovo il pacchetto.`);
       }
       const result = await response.json(); submitting = false; await load();

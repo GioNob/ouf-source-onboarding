@@ -90,7 +90,7 @@
     try{
       ThsSession.turn('saving');
       const response=await ThsSession.fetch(url+'/decisions',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-OUF-CSRF':review.csrfToken},body:JSON.stringify(body)});
-      if(!response.ok && [408,425,429,502,503,504].includes(response.status)) return refresh();
+      if(!response.ok && ThsSession.temporary(response.status)) return refresh();
       if(!response.ok)throw new Error(response.status===409?'I contributi sono cambiati. Ricarica il confronto prima di decidere.':response.status===403?'Sessione o permessi non validi. Riapri la revisione.':`Decisione non registrata (${response.status}).`);
       const result=await response.json();ThsSession.turn('done');review.state='RESOLVED';$('choices').disabled=true;$('reason').disabled=true;status(`Decisione registrata. Riferimento: ${result.decisionId}`);
     }catch(error){ThsSession.turn('unknown');status(error.message);if (['TypeError','TimeoutError','SyntaxError'].includes(error.name)) await refresh();}

@@ -15,8 +15,13 @@ final class ThsAssets {
 
   static byte[] read(String name) throws IOException {
     byte[] body = new ClassPathResource("ths/" + name).getContentAsByteArray();
-    if (!PAGE_SCRIPTS.contains(name)) return body;
-    byte[] session = new ClassPathResource("ths/session.js").getContentAsByteArray();
+    if (PAGE_SCRIPTS.contains(name)) return join(read("session.js"),body);
+    if ("session.js".equals(name) || "source-api-credential.js".equals(name))
+      return join(new ClassPathResource("ths/transport.js").getContentAsByteArray(),body);
+    return body;
+  }
+
+  private static byte[] join(byte[] session,byte[] body) {
     byte[] separator = {10, ';', 10}; // newline, statement terminator, newline
     byte[] out = new byte[session.length + separator.length + body.length];
     System.arraycopy(session, 0, out, 0, session.length);

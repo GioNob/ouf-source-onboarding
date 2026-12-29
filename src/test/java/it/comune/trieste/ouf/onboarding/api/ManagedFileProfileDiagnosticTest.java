@@ -11,7 +11,10 @@ class ManagedFileProfileDiagnosticTest {
  @Test void fixedCategoriesDistinguishReadAndAnalysisWithoutLeakingEvidence(){
   var examples=Map.of("CSV must be valid UTF-8 text","CSV_ENCODING_INVALID","headers must be non-empty and unique","CSV_HEADERS_INVALID","invalid CSV","CSV_SYNTAX_INVALID","Gateway object read failed with status 401","OBJECT_READ_AUTHENTICATION_REQUIRED","Gateway object read failed with status 403","OBJECT_READ_FORBIDDEN","Staged content hash does not match downloaded content","FILE_HASH_MISMATCH","Onboarding workload token is unavailable","WORKLOAD_CREDENTIAL_UNAVAILABLE");
   examples.forEach((detail,expected)->assertThat(ManagedFileMcpApi.profileFailureCategory(detail)).isEqualTo(expected));
-  for(Object unknown:Arrays.asList(null,123,"https://secret.invalid/path?token=PRIVATE_CANARY","invalid CSV PRIVATE_CANARY","x".repeat(513),"Gateway object read failed with status 500"))
+  assertThat(ManagedFileMcpApi.profileFailureCategory("Gateway object read temporary transport failure")).isEqualTo("OBJECT_READ_UNAVAILABLE");
+  for(int status:new int[]{408,425,429,500,507,599})
+   assertThat(ManagedFileMcpApi.profileFailureCategory("Gateway object read failed with status "+status)).isEqualTo("OBJECT_READ_UNAVAILABLE");
+  for(Object unknown:Arrays.asList(null,123,"https://secret.invalid/path?token=PRIVATE_CANARY","invalid CSV PRIVATE_CANARY","x".repeat(513),"Gateway object read failed with status 600"))
    assertThat(ManagedFileMcpApi.profileFailureCategory(unknown)).isEqualTo("UNCLASSIFIED");
  }
  @Test void ownedFailedJobReturnsCategoryButNoRawDetailOrControlReferences(){

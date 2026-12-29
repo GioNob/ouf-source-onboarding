@@ -91,7 +91,7 @@
         busy(false);
         return;
       }
-      if (![408,425,429,502,503,504].includes(response.status)) return ThsSession.turn('unknown');
+      if (!ThsSession.temporary(response.status)) return ThsSession.turn('unknown');
       const hint=response.headers.get('Retry-After');
       after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
     } catch (error) {

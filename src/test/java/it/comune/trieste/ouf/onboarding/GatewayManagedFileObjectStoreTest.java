@@ -31,7 +31,7 @@ class GatewayManagedFileObjectStoreTest {
   }
   @Test void transientHttpIsExplicitAndRetryAfterIsBoundedAndNotLeaked(){
     Instant now=Instant.parse("2026-10-27T00:00:00Z");
-    for(int status:new int[]{429,502,503,504})assertThat(ManagedFileObjectReadFailure.http(status,"120",now).retryAfter()).isEqualTo(Duration.ofSeconds(120));
+    for(int status:new int[]{408,425,429,500,502,503,504,507,599})assertThat(ManagedFileObjectReadFailure.http(status,"120",now).retryAfter()).isEqualTo(Duration.ofSeconds(120));
     assertThat(ManagedFileObjectReadFailure.http(503,"Tue, 27 Oct 2026 00:03:00 GMT",now).retryAfter()).isEqualTo(Duration.ofMinutes(3));
     for(var asked:java.util.Map.of("PRIVATE_TOKEN_CANARY",0,"999999",999999,"2678401",86400,"99999999999999999999",86400,"-5",0,
         "Mon, 26 Oct 2026 00:00:00 GMT",0).entrySet()){
@@ -40,7 +40,29 @@ class GatewayManagedFileObjectStoreTest {
       assertThat(failure.retryAfter()).as(asked.getKey()).isEqualTo(Duration.ofSeconds(asked.getValue()));
       assertThat(failure.getMessage()).doesNotContain(asked.getKey());
     }
-    for(int status:new int[]{400,401,403,404,409,422,500})assertThat(ManagedFileObjectReadFailure.http(status,null,now).retryable()).isFalse();
+    for(int status:new int[]{400,401,403,404,409,422,499,600})assertThat(ManagedFileObjectReadFailure.http(status,null,now).retryable()).isFalse();
+  }
+  @Test void connectionLostDuringBodyIsRetryableAndTheNextReadCanFinish(@TempDir Path tmp)throws Exception{
+    var token=Files.writeString(tmp.resolve("token"),"fixture");
+    var builder=RestClient.builder();
+    var server=MockRestServiceServer.bindTo(builder).build();
+    var uri="https://gateway.test/content?ref=object://fixture";
+    for(int code:new int[]{500,507}) server.expect(requestTo(uri)).andRespond(request->
+        new MockClientHttpResponse(new byte[0],code));
+    server.expect(requestTo(uri)).andRespond(request->new MockClientHttpResponse(new java.io.InputStream(){
+      public int read()throws java.io.IOException{throw new java.net.SocketException();}
+    },HttpStatus.OK));
+    server.expect(requestTo(uri)).andRespond(request->{
+      var reply=new MockClientHttpResponse(new byte[]{1},200);
+      reply.getHeaders().setContentLength(2);
+      return reply;
+    });
+    server.expect(requestTo(uri)).andRespond(withSuccess(new byte[]{1,2},MediaType.APPLICATION_OCTET_STREAM));
+    var store=new GatewayManagedFileObjectStore(builder,"https://gateway.test","/content",token);
+    for(int i=0;i<4;i++)assertThatThrownBy(()->store.read("object://fixture",2))
+        .isInstanceOfSatisfying(ManagedFileObjectReadFailure.class,f->assertThat(f.retryable()).isTrue());
+    assertThat(store.read("object://fixture",2)).containsExactly(1,2);
+    server.verify();
   }
   @Test void readsStagedContentOnlyThroughTheConfiguredGatewayRoute(@TempDir Path tmp)throws Exception{Path token=tmp.resolve("token");Files.writeString(token,"first-token\n");RestClient.Builder builder=RestClient.builder();MockRestServiceServer server=MockRestServiceServer.bindTo(builder).build();byte[] expected="id,name\n1,A\n".getBytes();server.expect(requestTo("https://gateway.test/internal/object-storage/v1/content?ref=object://staging/a.csv")).andExpect(header("Authorization","Bearer first-token")).andRespond(withSuccess(expected,MediaType.APPLICATION_OCTET_STREAM));var store=new GatewayManagedFileObjectStore(builder,"https://gateway.test","/internal/object-storage/v1/content",token);assertThat(store.read("object://staging/a.csv",expected.length)).isEqualTo(expected);server.verify();}
 

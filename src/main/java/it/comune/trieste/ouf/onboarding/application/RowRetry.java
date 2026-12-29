@@ -19,6 +19,22 @@ public final class RowRetry {
     return status==408 || status==425 || status==429 || serverError(status);
   }
 
+  /** Typed evidence only. A trust/configuration failure wins over a nested disconnect. */
+  public static boolean interruptedTransport(Throwable failure) {
+    var seen=Collections.newSetFromMap(new IdentityHashMap<Throwable,Boolean>());
+    boolean interrupted=false;
+    for(var cause=failure;cause!=null && seen.add(cause);cause=cause.getCause()) {
+      if(cause instanceof javax.net.ssl.SSLException || cause instanceof java.net.UnknownHostException) return false;
+      if(cause instanceof java.net.SocketException || cause instanceof java.net.SocketTimeoutException
+          || cause instanceof java.net.http.HttpTimeoutException || cause instanceof java.io.EOFException
+          || cause instanceof java.nio.channels.ClosedChannelException
+          || cause instanceof org.apache.hc.core5.http.NoHttpResponseException
+          || cause instanceof org.apache.hc.core5.http.ConnectionClosedException
+          || cause instanceof org.apache.hc.core5.http.TruncatedChunkException) interrupted=true;
+    }
+    return interrupted;
+  }
+
   static final int DAY=86400;
 
   /** A month is the longest delay that a service can ask for. Further than that it is a mistake: look again in a day. */

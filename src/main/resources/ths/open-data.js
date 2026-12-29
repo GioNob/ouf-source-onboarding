@@ -278,7 +278,7 @@ function internetNotice(parent,kind,count) {
       exposureChanged();
       persistStop();
     } catch (e) {
-      removal.halted=typeof e==='number' && e!==408 && e!==429 && e<500;
+      removal.halted=typeof e==='number' && !ThsSession.temporary(e);
       removal.due=Date.now()+Math.max(wait,retryHint);
     } finally {
       removing=false;
@@ -338,7 +338,7 @@ function internetNotice(parent,kind,count) {
         } else {
           guide('unknown');
           message('Salvataggio non confermato. Verifico lo stato senza ripetere l’invio.',true);
-          if ([408,425,429,502,503,504].includes(e) || ['TypeError','TimeoutError','SyntaxError'].includes(e?.name))
+          if (ThsSession.temporary(e) || ['TypeError','TimeoutError','SyntaxError'].includes(e?.name))
             await refresh(false,false,null,true);
           else failure(e);
         }
@@ -1020,7 +1020,7 @@ function internetNotice(parent,kind,count) {
       } else {
         area.hidden=false;
         failure(e,()=>refresh(editing,force));
-        if (([408,425,429,502,503,504].includes(e) || ['TypeError','TimeoutError'].includes(e?.name)) && polls<128) {
+        if ((ThsSession.temporary(e) || ['TypeError','TimeoutError'].includes(e?.name)) && polls<128) {
           guide('retry');
           const delay=Math.max(readAfter-Date.now(),ThsSession.backoff?.(polls) || 5000);
           polls++;

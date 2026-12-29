@@ -1,10 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const script = fs.readFileSync(path.resolve(__dirname, '../../src/main/resources/ths/source-api-credential.js'), 'utf8');
+const script = require('./ths-asset.cjs')('source-api-credential.js').toString();
 
 function surface(response) {
   let submit;
@@ -57,6 +55,15 @@ test('THS sends the credential only in the bounded secure request body', async (
   assert.equal(await page.submit(), true);
   assert.equal(page.field.value, '');
   assert.equal(page.feedback.textContent, '');
+});
+
+test('riconcilia il deposito dopo un guasto senza ripetere la scrittura', async()=>{
+  for(const status of [500,507,599]) {
+    const page=surface(()=>({ok:false,status}));
+    assert.equal(await page.submit(),true);
+    assert.equal(page.field.value,'');
+  }
+  assert.equal(await surface(()=>{throw new TypeError('offline');}).submit(),true);
 });
 
 test('a lost custody response clears the field and does not display the exception', async () => {

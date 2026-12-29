@@ -115,6 +115,33 @@ class ManagedFilePickerPageTest {
   final ManagedFileContentInspector inspector = new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment());
   final ManagedFileContentInspector.Format csvFormat = inspector.requireFormat("text/csv");
 
+  @Test void libraryDiagnosticsNeverEnterProblemsOrCsvHeaders() throws Exception {
+    var handler=new ProblemHandler();
+    var request=new MockHttpServletRequest("POST","/trusted-human/managed-files/upload");
+    var csv="MARKER_A,,MARKER_B\n1,2,3".getBytes(StandardCharsets.UTF_8);
+    var error=catchThrowableOfType(IllegalArgumentException.class,()->inspector.csvHeader(csv));
+    assertThat(error).hasMessage("headers must be non-empty and unique");
+    assertThatThrownBy(()->new it.comune.trieste.ouf.onboarding.application.ManagedFileProfiler().profile(csv,"text/csv"))
+        .hasMessage("headers must be non-empty and unique");
+    assertThat(new ObjectMapper().writeValueAsString(handler.bad(error,request).getBody()))
+        .doesNotContain("MARKER_A","MARKER_B");
+  }
+
+  @Test void unrelatedLibraryAndValidationMessagesArePrivate() throws Exception {
+    var handler=new ProblemHandler();
+    var request=new MockHttpServletRequest();
+    var bad=handler.bad(new NumberFormatException("MARKER_A"),request).getBody();
+    var errors=new org.springframework.validation.BeanPropertyBindingResult(new Object(),"fixture");
+    errors.addError(new org.springframework.validation.FieldError("fixture","value","MARKER_B"));
+    var failure=mock(org.springframework.web.bind.MethodArgumentNotValidException.class);
+    when(failure.getBindingResult()).thenReturn(errors);
+    var validation=handler.validation(failure,request).getBody();
+    for(var body:java.util.List.of(bad,validation)){
+      assertThat(body.getTitle()).isEqualTo("ONB_BAD_REQUEST");
+      assertThat(new ObjectMapper().writeValueAsString(body)).doesNotContain("MARKER_A","MARKER_B");
+    }
+  }
+
   // The Gateway removes X-OUF-* from the browser request: the name travels outside the reserved headers.
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={
@@ -137,19 +164,10 @@ class ManagedFilePickerPageTest {
     assertThatThrownBy(()->page.upload(request,digest,null)).hasMessageContaining("ONB_HEADER_NOT_CONFIRMED");
   }
 
-  @Test void uploadCarriesTheFileNameToTheGateway() throws Exception {
+  @Test void uploadCarriesTheReceiptAndFileNameToTheGateway() throws Exception {
     byte[] csv="id\n1\n".getBytes(StandardCharsets.UTF_8);
     var asset=java.util.UUID.randomUUID();
-    var names=new java.util.concurrent.LinkedBlockingQueue<String>();
-    var gateway=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
-    gateway.createContext("/api/managed-sources/v1/files",exchange->{
-      exchange.getRequestBody().readAllBytes();
-      names.add(String.valueOf(exchange.getRequestHeaders().getFirst("X-File-Name")));
-      byte[] reply=("{\"asset_id\":\""+asset+"\"}").getBytes(StandardCharsets.UTF_8);
-      exchange.sendResponseHeaders(201,reply.length);
-      try (var out=exchange.getResponseBody()) { out.write(reply); }
-    });
-    gateway.start();
+    var receipt=java.util.UUID.randomUUID();
     try {
       var login=mock(OAuth2AuthenticationToken.class);
       when(login.getAuthorizedClientRegistrationId()).thenReturn("ouf-ths");
@@ -160,10 +178,18 @@ class ManagedFilePickerPageTest {
       var clients=mock(OAuth2AuthorizedClientService.class);
       when(clients.loadAuthorizedClient("ouf-ths","persona")).thenReturn(new OAuth2AuthorizedClient(registration,"persona",
           new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,"human",Instant.now(),Instant.now().plusSeconds(60))));
-      var page=new ManagedFilePickerPage("http://127.0.0.1:"+gateway.getAddress().getPort()+"/api/managed-sources/v1/files",
-          false,clients,mock(TrustedActorResolver.class),new ObjectMapper(),
-          mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class),inspector);
+      var handoffs=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);
+      when(handoffs.reserveUpload(any(),any(),any())).thenReturn(receipt);
+      when(handoffs.registered(any())).thenReturn(java.util.Map.of("asset_id",asset));
+      var page=spy(new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
+          false,clients,mock(TrustedActorResolver.class),new ObjectMapper(),handoffs,inspector));
       for (String name:new String[]{"Societ%C3%A0%2C%20elenco.csv",null,"non ammesso"}) {
+        var connection=mock(java.net.HttpURLConnection.class);
+        doReturn(connection).when(page).openUpload();
+        var out=new java.io.ByteArrayOutputStream();
+        when(connection.getOutputStream()).thenReturn(out);
+        when(connection.getResponseCode()).thenReturn(201);
+        when(connection.getInputStream()).thenReturn(new ByteArrayInputStream(("{\"asset_id\":\""+asset+"\"}").getBytes(StandardCharsets.UTF_8)));
         var request=new MockHttpServletRequest("POST","/trusted-human/managed-files/upload");
         request.setAttribute("ouf.permissionThsSession",true);
         request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,
@@ -172,12 +198,15 @@ class ManagedFilePickerPageTest {
         request.setContent(csv);
         String digest=it.comune.trieste.ouf.onboarding.application.ExcelTables.digest(csv);
         request.addHeader("X-Confirmed-CSV",digest);
+        request.addHeader("X-Upload-Receipt",java.util.UUID.randomUUID().toString());
         if (name!=null) request.addHeader("X-File-Name",name);
         assertThat(page.upload(request,digest,null).getStatusCode().value()).isEqualTo(201);
+        verify(connection).setRequestProperty("X-Upload-Receipt",receipt.toString());
+        if(name!=null && !name.contains(" ")) verify(connection).setRequestProperty("X-File-Name",name);
+        else verify(connection,never()).setRequestProperty(eq("X-File-Name"),any());
+        assertThat(out.toByteArray()).isEqualTo(csv);
       }
-      assertThat(names).containsExactly("Societ%C3%A0%2C%20elenco.csv","null","null");
     } finally {
-      gateway.stop(0);
       SecurityContextHolder.clearContext();
     }
   }

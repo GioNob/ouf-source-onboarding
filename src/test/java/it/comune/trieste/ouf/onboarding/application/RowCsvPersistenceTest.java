@@ -3759,7 +3759,7 @@ class RowCsvPersistenceTest {
     private static void notCurrent() {
       try {
         RowControlGateway.refused(409,new java.io.ByteArrayInputStream("{\"code\":\"UDP_AUTHORITY_NOT_CURRENT\"}".getBytes()));
-      } catch(java.io.IOException impossible) { throw new java.io.UncheckedIOException(impossible); }
+      } catch(InterruptedException stopped) { Thread.currentThread().interrupt(); throw new IllegalStateException(stopped); }
     }
 
     public String fingerprint(ObjectNode event,String recipient) { return hash(JSON.getNodeFactory().textNode(recipient)); }

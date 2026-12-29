@@ -90,7 +90,7 @@
           return;
         }
         if (!response.ok) {
-          if (response.status>=500) {
+          if (ThsSession.temporary(response.status)) {
             resumeAt=waitUntil(response);
             throw new Error();
           }
@@ -187,7 +187,7 @@
         return;
       }
       if (!response.ok) {
-        if ([408,425,429,502,503,504].includes(response.status)) {
+        if (ThsSession.temporary(response.status)) {
           resumeAt=waitUntil(response);
           return retry();
         }
@@ -659,12 +659,7 @@
               REJECTED:'Hai rifiutato l’apertura.',CONFIRMED:'Hai confermato le colonne.'};
             return refresh(feedback[answer.result]);
           }
-          if (![408,425,429,502,503,504].includes(response.status)) {
-            if (response.status>=500) {
-              job.halted=true;
-              sessionStorage.setItem(slot,JSON.stringify(job));
-              return refresh('Invio non confermato. Controlla la pubblicazione.');
-            }
+          if (!ThsSession.temporary(response.status)) {
             if (response.status===401) {
               submitting=false;
               deniedJob=job.id;
@@ -722,7 +717,7 @@
         {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
       if (turn!==generation) return;
       if (!response.ok) {
-        if (opening && [408,425,429,502,503,504].includes(response.status)) return wait(true,waitUntil(response));
+        if (opening && ThsSession.temporary(response.status)) return wait(true,waitUntil(response));
         if (response.status===409) {
           const code=(await response.json().catch(()=>null))?.code;
           if (turn!==generation) return;
@@ -737,7 +732,7 @@
             return;
           }
         }
-        if (again && [408,425,429,502,503,504].includes(response.status)) return watch();
+        if (again && ThsSession.temporary(response.status)) return watch();
         submitting=false;
         visibility.hidden=response.status===403 || response.status===404;
         ThsSession.publication?.('visibility','unknown');

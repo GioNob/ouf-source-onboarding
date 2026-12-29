@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 
@@ -143,10 +144,7 @@ class AnalysisMandateRights implements MandateAuthority, Configured.Owner {
       throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
     } catch (ExecutionException e) {
       if (e.getCause() instanceof Failure failure) throw failure;
-      if (e.getCause() instanceof java.net.http.HttpTimeoutException
-          || e.getCause() instanceof java.net.ConnectException
-          || e.getCause() instanceof java.net.SocketException
-          || e.getCause() instanceof java.io.EOFException) throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
+      if (RowRetry.interruptedTransport(e)) throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
       throw new Failure(RIGHTS_EVIDENCE_INVALID);
     } catch (TimeoutException e) {
       pending.cancel(true);
@@ -154,7 +152,7 @@ class AnalysisMandateRights implements MandateAuthority, Configured.Owner {
     }
     long received = System.nanoTime();
     if (response.statusCode() == 401 && bearer != null) throw new Failure(HUMAN_AUTHENTICATION_REQUIRED);
-    if (List.of(429, 502, 503, 504).contains(response.statusCode())) {
+    if (RowRetry.temporary(response.statusCode())) {
       throw new Failure(CURRENT_RIGHTS_UNAVAILABLE, response.headers().firstValue("Retry-After")
           .filter(AnalysisMandateRights::validRetryAfter).orElse(null));
     }

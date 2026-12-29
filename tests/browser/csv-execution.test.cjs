@@ -1,5 +1,6 @@
 const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs');
 const view=name=>fs.readFileSync('src/main/resources/ths/'+name+'.js','utf8');
+const {temporary}=require('node:vm').runInNewContext(view('transport')+'\nThsTransport',{location:{}});
 test('CSV approval has no manual activation and explains what follows',()=>{
   const script=view('workflow-review');
   assert.match(script,/canComplete.*!item.card.csvPractice/);
@@ -212,7 +213,7 @@ test('CSV edits are grouped, replay the same key and load the attested card with
     history:{replaceState(){}},controls(){},canApprove:()=>true,status(){},crypto:{randomUUID:()=> 'key'},
     setTimeout(fn,ms){timer=()=>{time+=ms;return fn();};},clearTimeout(){timer=null;},
     render(id,data){cards.set(id,{...data,flags:[]});},
-    ThsSession:{async fetch(path,options){
+    ThsSession:{temporary,async fetch(path,options){
       requests.push({path,options});
       assert.ok(item.editing && item.article.inert);
       if(requests.length===1)return response(202,{state:'VERIFYING'});
@@ -267,7 +268,7 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
-    ThsSession:{limit:(b,d)=>b.disabled=d,limited:b=>b.disabled,bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
+    ThsSession:{temporary,limit:(b,d)=>b.disabled=d,limited:b=>b.disabled,bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),

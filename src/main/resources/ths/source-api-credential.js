@@ -22,12 +22,13 @@ form.addEventListener('submit', async event => {
       },
       body
     });
-    if (response.ok || response.status === 409 || response.status === 503) {
+    if (response.ok || response.status === 409 || ThsTransport.temporary(response.status)) {
       location.reload();
     } else {
       feedback.textContent = 'La credenziale non è stata salvata. Riapri il modulo per verificare lo stato.';
     }
-  } catch {
+  } catch (error) {
+    if (ThsTransport.interrupted(error)) return location.reload();
     feedback.textContent = 'Esito non disponibile. Riapri il modulo per verificare il deposito.';
   } finally {
     body.fill(0);

@@ -350,7 +350,7 @@
    }catch(error){
     if(!(error instanceof TypeError)&&error.name!=='TimeoutError')throw error;
    }
-   if(r&&!(r.status===503&&(r.headers.get('Retry-After')||r.headers.get('X-OUF-Permission-Wait')==='database'||r.headers.get('X-OUF-Startup')==='waiting'))){
+   if(r&&!ThsSession.temporary(r.status)){
     if(!action){
      if(r.ok)globalThis.sessionStorage?.removeItem?.(key);
      return r;

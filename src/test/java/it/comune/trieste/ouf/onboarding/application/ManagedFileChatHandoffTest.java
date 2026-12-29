@@ -50,6 +50,81 @@ class ManagedFileChatHandoffTest {
         "text/csv", 42, USER, "retention://fixture", TENANT).get("asset_id");
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={true,false})
+  void registrationSurvivesLostCreatedResponseAndPickerRestart(boolean direct) throws Exception {
+    var key=UUID.randomUUID();
+    var id=direct?owner.reserveUpload(key,TENANT,USER):issue();
+    var csv="a,b\n1,2\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var digest=ExcelTables.digest(csv);
+    var store=org.mockito.Mockito.mock(ManagedFileStagingStore.class);
+    String ref="object://fixture/"+UUID.randomUUID();
+    org.mockito.Mockito.when(store.put(org.mockito.Mockito.any(),org.mockito.Mockito.anyLong(),org.mockito.Mockito.anyString()))
+        .thenReturn(ref,ref+"-second");
+    var actors=org.mockito.Mockito.mock(it.comune.trieste.ouf.onboarding.api.TrustedActorResolver.class);
+    org.mockito.Mockito.when(actors.requireHuman(org.mockito.Mockito.any(),org.mockito.Mockito.anyString()))
+        .thenReturn(new OnboardingService.Actor(USER,"HUMAN_USER"));
+    var api=new it.comune.trieste.ouf.onboarding.api.ManagedFileStagingApi(store,files,
+        new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),actors);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"handoffs",owner);
+    assertThatThrownBy(()->api.upload(request(id,csv),digest)).isInstanceOf(DomainFailure.class);
+    owner.prepare(owner.upload(id,TENANT,USER,digest,"text/csv",null,null,null));
+    var first=api.upload(request(id,csv),digest);
+    UUID asset=(UUID)first.getBody().get("asset_id");
+    // Discard the response. No callback to the picker or to complete().
+    var restarted=at(10);
+    var observed=direct?restarted.uploadResult(key,TENANT,USER):restarted.result(id,TENANT,USER);
+    assertThat(observed).containsEntry("status","STAGED").containsEntry("assetId",asset).containsEntry("observationVersion","2");
+    assertThat(files.confirmed(asset,java.util.List.of("a","b"))).isTrue();
+    assertThat(api.upload(request(id,csv),digest).getBody()).containsEntry("asset_id",asset);
+    var changed="a,b\n1,3\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThatThrownBy(()->api.upload(request(id,changed),ExcelTables.digest(changed))).isInstanceOf(DomainFailure.class);
+    org.mockito.Mockito.verify(store).put(org.mockito.Mockito.any(),org.mockito.Mockito.anyLong(),org.mockito.Mockito.anyString());
+    assertThat(db.queryForObject("select count(*) from ouf_onboarding.managed_file_asset where staging_ref in (?,?)",
+        Integer.class,ref,ref+"-second")).isOne();
+  }
+
+  @Test void registrationRollbackAndConcurrentRetries() throws Exception {
+    var id=issue();
+    var digest="sha256:"+"a".repeat(64);
+    var upload=owner.upload(id,TENANT,USER,digest,"text/csv",null,null,null);
+    owner.prepare(upload);
+    String ref="object://fixture/"+UUID.randomUUID();
+    java.util.function.Supplier<Map<String,Object>> create=()->files.registerOwned(null,ref,digest,"text/csv",42,
+        USER,"retention://fixture",TENANT);
+    assertThatThrownBy(()->owner.register(upload,digest,java.util.List.of(),create)).isInstanceOf(DomainFailure.class);
+    assertThat(db.queryForObject("select count(*) from ouf_onboarding.managed_file_asset where staging_ref=?",Integer.class,ref)).isZero();
+    assertThat(owner.result(id,TENANT,USER)).containsEntry("state","PENDING");
+    assertThatThrownBy(()->owner.prepare(owner.upload(id,TENANT,"other",digest,"text/csv",null,null,null)))
+        .isInstanceOf(DomainFailure.class);
+    var start=new CyclicBarrier(2);
+    var calls=new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.Callable<Object> register=()->{
+      start.await(5,TimeUnit.SECONDS);
+      return at(1).register(upload,digest,java.util.List.of("a"),()->{
+        calls.incrementAndGet();
+        return create.get();
+      }).get("asset_id");
+    };
+    try(var pool=Executors.newFixedThreadPool(2)){
+      var first=pool.submit(register);
+      var second=pool.submit(register);
+      assertThat(first.get(15,TimeUnit.SECONDS)).isEqualTo(second.get(15,TimeUnit.SECONDS));
+    }
+    assertThat(calls).hasValue(1);
+    assertThat(at(2).result(id,TENANT,USER)).containsEntry("state","STAGED").containsEntry("observationVersion","2");
+  }
+
+  private static org.springframework.mock.web.MockHttpServletRequest request(UUID id,byte[] content) {
+    var request=new org.springframework.mock.web.MockHttpServletRequest();
+    request.setAttribute(it.comune.trieste.ouf.authorization.ServletAuthorization.TRUSTED_PRINCIPAL,
+        it.comune.trieste.ouf.authorization.TestAuthorization.principal(USER,"HUMAN",java.util.Set.of("ouf.managed-source.file.upload")));
+    request.setContentType("text/csv");
+    request.setContent(content);
+    request.addHeader("X-Upload-Receipt",id.toString());
+    return request;
+  }
+
   @Test void directUploadReceiptIsSingleUseAndScopedToTheUploader() {
     var key=UUID.randomUUID();
     var upload=owner.reserveUpload(key,TENANT,USER);

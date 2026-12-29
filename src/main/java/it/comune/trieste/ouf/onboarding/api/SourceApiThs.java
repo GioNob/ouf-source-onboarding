@@ -18,7 +18,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.*;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
@@ -148,10 +147,8 @@ public class SourceApiThs {
   @GetMapping("/form.js")
   ResponseEntity<byte[]> javascript(HttpServletRequest request) throws IOException {
     principal(request);
-    try (var input = new ClassPathResource("ths/source-api-credential.js").getInputStream()) {
-      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.valueOf("text/javascript"))
-          .header("X-Content-Type-Options", "nosniff").body(input.readAllBytes());
-    }
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.valueOf("text/javascript"))
+        .header("X-Content-Type-Options","nosniff").body(ThsAssets.read("source-api-credential.js"));
   }
 
   @PostMapping(value = "/api/credential/{id}", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)

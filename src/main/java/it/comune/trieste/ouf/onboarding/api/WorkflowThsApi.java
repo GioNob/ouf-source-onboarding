@@ -2,6 +2,7 @@ package it.comune.trieste.ouf.onboarding.api;
 
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import it.comune.trieste.ouf.onboarding.application.RowCsvAccess;
 import it.comune.trieste.ouf.onboarding.application.RowCsvMeanings;
 import jakarta.servlet.http.HttpServletRequest;
@@ -75,8 +76,6 @@ public class WorkflowThsApi {
   @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.css",MediaType.valueOf("text/css"));}
   @GetMapping("/api/{id}") public ResponseEntity<?> card(@PathVariable String flow,@PathVariable UUID id,HttpServletRequest request)throws Exception{
     String access=token(request);var response=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
-    if (response.statusCode()>=500 && response.statusCode()<600 && response.retryAfter().matches("[0-9]{1,10}"))
-      return ResponseEntity.status(503).header("Retry-After",response.retryAfter()).cacheControl(CacheControl.noStore()).build();
     // An accepted access command invalidates the old challenge. Supply a fresh
     // session CSRF token for reconciliation without exposing the obsolete card.
     if ("onboarding".equals(flow) && response.statusCode()==412) {
@@ -146,8 +145,6 @@ public class WorkflowThsApi {
             .POST(HttpRequest.BodyPublishers.ofByteArray(body));
         if (checked!=null) post.header(RowCsvAccess.CHECKED,checked);
         var result=send(post,access);
-        if (result.statusCode()>=500 && result.statusCode()<600 && result.retryAfter().matches("[0-9]{1,10}"))
-          return ResponseEntity.status(503).header("Retry-After",result.retryAfter()).cacheControl(CacheControl.noStore()).build();
         return upstream(result);
       }
       if(body.length>("changes".equals(action)?52*1024:"confirm".equals(action)?16*1024:4096))throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
@@ -308,7 +305,13 @@ public class WorkflowThsApi {
     return client.getAccessToken().getTokenValue();
   }
   private static ResponseEntity<String> upstream(OwnerResponse response){
-    int status=response.statusCode();if(status<200||status>=500||status>=300&&status<400)
+    int status=response.statusCode();
+    if(RowRetry.temporary(status) && !response.retryAfter().isBlank()) {
+      int seconds=RowRetry.hint(java.util.List.of(response.retryAfter()),java.time.Instant.now());
+      if(seconds>0) return ResponseEntity.status(status).header("Retry-After",Integer.toString(seconds))
+          .cacheControl(CacheControl.noStore()).build();
+    }
+    if(status<200||status>=500||status>=300&&status<400)
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_WORKFLOW_OWNER_UNAVAILABLE");
     var reply=ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore());
     if (response.retryAfter().matches("[0-9]{1,10}")) reply.header("Retry-After",response.retryAfter());

@@ -1,5 +1,8 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff;
+import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.Upload;
+import java.util.UUID;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
 import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables;
@@ -29,6 +32,8 @@ public class ManagedFileStagingApi {
   static final String FILE_NAME="X-File-Name";
   static final String CHOICE="X-Excel-Choice";
   static final String NAMES="X-Excel-Names";
+  static final String RECEIPT="X-Upload-Receipt";
+  @org.springframework.beans.factory.annotation.Autowired private ManagedFileChatHandoff handoffs;
   @org.springframework.beans.factory.annotation.Autowired private CsvBinding binding;
   @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.application.CsvExecutionAccess access;
   private final ManagedFileContentInspector inspector;
@@ -67,6 +72,16 @@ public class ManagedFileStagingApi {
       if(size==0)throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_FILE_SIZE_INVALID","File is empty");
       String hash="sha256:"+java.util.HexFormat.of().formatHex(digest.digest());
       if(declaredHash!=null&&!hash.equals(declaredHash))throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_FILE_HASH_MISMATCH","Upload checksum mismatch");
+      Upload upload=null;
+      String receipt=request.getHeader(RECEIPT);
+      if(receipt!=null) {
+        UUID id=UUID.fromString(receipt);
+        if(!id.toString().equals(receipt) || declaredHash==null) throw new IllegalArgumentException("Invalid receipt");
+        upload=handoffs.upload(id,principal.tenantId(),actor.subject(),hash,format.mediaType(),encodedName,
+            request.getHeader(CHOICE),request.getHeader(NAMES));
+        var existing=handoffs.registered(upload);
+        if(existing!=null) return created(existing);
+      }
       byte[] original=Files.readAllBytes(staged);
       if(format.excel()) {
         var choice=ExcelTables.Choice.parse(request.getHeader(CHOICE));
@@ -77,7 +92,7 @@ public class ManagedFileStagingApi {
         String ref=storage.put(new java.io.ByteArrayInputStream(csv),csv.length,csvFormat.mediaType());
         Map<String,Object> asset;
         try {
-          asset=files.registerExcel(ref,original,table,actor.subject(),principal.tenantId(),fileName);
+          asset=register(upload,ref,hash,null,()->files.registerExcel(ref,original,table,actor.subject(),principal.tenantId(),fileName));
         } catch (RuntimeException failure) {
           // A lost commit reply is not a rollback. Wait for the registering transaction to finish
           // before trusting absence. If reconciliation fails, keep the object for intervention.
@@ -92,7 +107,7 @@ public class ManagedFileStagingApi {
           }
           asset=committed.get();
         }
-        return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
+        return created(asset);
       }
       if(request.getHeader(CHOICE)!=null || request.getHeader(NAMES)!=null)throw ExcelTables.Failure.WRONG_FORMAT.error();
       if(format.spatial()){
@@ -103,7 +118,7 @@ public class ManagedFileStagingApi {
         String ref=storage.put(new java.io.ByteArrayInputStream(bytes),bytes.length,output.mediaType());
         Map<String,Object> asset;
         try {
-          asset=files.registerSpatial(ref,original,table,actor.subject(),principal.tenantId(),fileName);
+          asset=register(upload,ref,hash,null,()->files.registerSpatial(ref,original,table,actor.subject(),principal.tenantId(),fileName));
         } catch(RuntimeException failure){
           var committed=files.reconcileSpatial(ref,table.origin(),actor.subject(),principal.tenantId());
           if(committed.isEmpty()){
@@ -119,15 +134,28 @@ public class ManagedFileStagingApi {
           result.put("spatialNotice",(count==0?"":"Righe isolate: "+count+". ")+
               String.join(" ",notes.stream().limit(10).toList()));
         }
-        return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(result);
+        return created(result);
       }
       inspector.verify(format,original);
+      var header=upload!=null && ManagedFileContentInspector.CSV.equals(format.mediaType())?inspector.csvHeader(original):null;
       String ref;
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}
-      var asset=files.registerOwned(null,ref,hash,format.mediaType(),size,actor.subject(),"retention://managed-files/30d",principal.tenantId(),fileName);
-      return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
+      return created(register(upload,ref,hash,header,()->files.registerOwned(null,ref,hash,format.mediaType(),original.length,
+          actor.subject(),"retention://managed-files/30d",principal.tenantId(),fileName)));
     } catch(NoSuchAlgorithmException e){throw new IllegalStateException("SHA-256 unavailable",e);}
       finally {Files.deleteIfExists(staged);}
+  }
+  private Map<String,Object> register(Upload upload,String ref,String digest,java.util.List<String> header,
+                                      java.util.function.Supplier<Map<String,Object>> create) {
+    if(upload==null) return create.get();
+    var asset=handoffs.register(upload,digest,header,create);
+    // A concurrent registration won after the preflight. Each put has its own fresh reference.
+    if(!ref.equals(asset.get("staging_ref"))) storage.delete(ref);
+    return asset;
+  }
+
+  private static ResponseEntity<Map<String,Object>> created(Map<String,Object> asset) {
+    return ResponseEntity.created(URI.create("/api/onboarding/v1/managed-files/"+asset.get("asset_id"))).body(asset);
   }
 
   @GetMapping(path="/api/internal/v1/onboarding/managed-files/content",produces="application/octet-stream")

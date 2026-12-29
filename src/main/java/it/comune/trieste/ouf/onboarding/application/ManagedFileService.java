@@ -147,6 +147,10 @@ public class ManagedFileService {
   @org.springframework.beans.factory.annotation.Autowired private it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry apiPolicy;
   private final ManagedGeometryPreview geometryPreview;
   public ManagedFileService(JdbcClient db,ObjectMapper json,CanonicalHash hashes,ManagedFileProfiler profiler,TransactionTemplate tx,OnboardingService onboarding,ManagedProfileJobs profileJobs,ManagedPreviewPaging previewPaging,@Lazy ManagedOnboardingReviewService reviews,ManagedValueMapPreparation valueMaps,ManagedGeometryPreview geometryPreview){this.reviews=reviews;this.valueMaps=valueMaps;this.db=db;this.json=json;this.hashes=hashes;this.profiler=profiler;this.tx=tx;this.onboarding=onboarding;this.profileJobs=profileJobs;this.previewPaging=previewPaging;this.geometryPreview=geometryPreview;}
+  String uploadIntent(String digest,String media,String name,String choice,String edits) {
+    return hashes.of(Arrays.asList(digest,media,name,choice,edits));
+  }
+
   public Map<String,Object> register(String sourceId,String stagingRef,String contentHash,String mediaType,long size,String uploadedBy,String retentionRef){
     return registerBound(sourceId,stagingRef,contentHash,mediaType,size,uploadedBy,retentionRef,null,null);
   }
@@ -1208,11 +1212,18 @@ public class ManagedFileService {
 
   // Lookups can outlast a client request. Verify outside the command transaction, then compare
   // against the immutable profile again under the asset lock before persisting any result.
+  private Map<String,Object> draftProfile(DraftInput input) {
+    var file=fileProfile(input.assetId(),input.profileId());
+    if ("CSV".equals(file.get("format")) && !schemaNames(input.assetId(),file))
+      throw conflict("ONB_HEADER_NOT_CONFIRMED","Header confirmation required in THS");
+    return selectedProfile(file,input.selectedLayer(),input.pin());
+  }
+
   private CompiledDraft checkReaders(DraftInput input,OnboardingService.Actor actor,String tenant,PrincipalContext principal){
     requireOwner(input.assetId(),actor.subject());
     if(tenant!=null)requireTenantOwner(input.assetId(),tenant,actor.subject());
     var asset=asset(input.assetId());
-    var profile=selectedProfile(fileProfile(input.assetId(),input.profileId()),input.selectedLayer(),input.pin());
+    var profile=draftProfile(input);
     scopedAsset(asset,unitRef(profile),input.sourceId(),principal);
     var compiled=input.compile(asset,profile);
     onboarding.checkDraftReaders(compiled.configuration(),compiled.profiles());
@@ -1225,7 +1236,7 @@ public class ManagedFileService {
     String sourceId=input.sourceId();
 
     if(tenant!=null)requireTenantOwner(assetId,tenant,actor.subject());
-    var profile=selectedProfile(fileProfile(assetId,profileId),input.selectedLayer(),input.pin());
+    var profile=draftProfile(input);
     var asset=scopedAsset(asset(assetId),unitRef(profile),sourceId,principal);
     UUID parent=redraftParent(asset,profileId,sourceId,name,owner,tenant,actor);
     UUID replace=replaceDraft && parent==null && tenant!=null && sourceId.equals(asset.get("source_id"))

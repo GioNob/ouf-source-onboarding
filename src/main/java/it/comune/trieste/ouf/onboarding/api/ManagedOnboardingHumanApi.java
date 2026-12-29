@@ -105,7 +105,7 @@ public class ManagedOnboardingHumanApi {
         problem.put("code",domain.code());
         for (String key:java.util.List.of("missing","conflicts","conflictReasons","replacementChallengeId","state"))
           if (domain.properties().containsKey(key)) problem.put(key,domain.properties().get(key));
-        if (domain.status().is4xxClientError() && domain.status().value()!=429)
+        if (domain.status().is4xxClientError() && !it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(domain.status().value()))
           return ResponseEntity.status(domain.status()).cacheControl(CacheControl.noStore()).body(problem);
       }
       return reviewFailure(failure);

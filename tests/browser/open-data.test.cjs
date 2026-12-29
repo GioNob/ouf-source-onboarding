@@ -41,7 +41,7 @@ function start(data,preview={},io={}) {
     }
     return {ok:true,json:async()=>({})};
   };
-  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{fetch,limit:(button,disabled)=>button.disabled=disabled,publication:(...args)=>io.turn=args},CustomEvent,Event,document,location:{search:'?practice='+practice},
+  vm.runInNewContext(asset('open-data.js').toString('utf8'),{ThsSession:{temporary:vm.runInNewContext(asset('session.js')+'\nThsSession.temporary',{location:{}}),fetch,limit:(button,disabled)=>button.disabled=disabled,publication:(...args)=>io.turn=args},CustomEvent,Event,document,location:{search:'?practice='+practice},
     Date:io.clock || Date,sessionStorage,URLSearchParams,AbortSignal,crypto:require('node:crypto'),confirm:io.confirm || (()=>true),
     setTimeout:io.setTimeout || (fn=>timers.push(fn)),clearTimeout:io.clearTimeout || (()=>{})});
   const all=n=>[n,...n.children.flatMap(all)];
@@ -559,8 +559,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'5d354fcb5ae62578dc16e6c93f9961a9a5b7b7d27a45d12c244f1f9e356655bc',
-    '8b2d81d8a5c5a79cfab5caa2e00beb2335ffd6670624f3c168e08ae5cda3ba02');
+  same(asset('published-data.js'),'06162ecb2c91a3be954ba2417e8526ed5cbf1ba0e5110d12de4f16d31f8dd265',
+    '621e4d6e493937aff5b3bcd9cc466296e926947c2dc1d2b6e3d9b82b55cda38f');
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
     'bebc937ec20819f6e5f14c37e5b318c08d14fbed012eb718581853f7274f16b3');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),

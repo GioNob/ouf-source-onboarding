@@ -301,6 +301,8 @@ const ThsSession = (() => {
     button.focus();
   }
 
+  const {temporary,interrupted}=ThsTransport;
+
   // Page reads only. A single timer per attempt, also when the tab becomes visible.
   const readersInFlight=new Map(), readBudgets=new Map();
   async function read(url,{afterWrite=false,...options}={}) {
@@ -348,10 +350,13 @@ const ThsSession = (() => {
       let response;
       try {
         response=await request(url,{...options,signal:AbortSignal.timeout(Math.max(1,Math.min(30000,end-Date.now())))},true);
+        // A transport failure can arrive after the headers. Keep the same read budget until EOF.
+        if (response.ok && response.body) await response.clone().arrayBuffer();
       } catch (error) {
-        if (!['TypeError','TimeoutError'].includes(error.name)) throw error;
+        if (!interrupted(error)) throw error;
+        response=undefined;
       }
-      if (response && ![408,425,429,502,503,504].includes(response.status)) {
+      if (response && !temporary(response.status)) {
         readBudgets.delete(key);
         try { sessionStorage.removeItem(key); } catch { /* No storage. */ }
         return response;
@@ -398,5 +403,5 @@ const ThsSession = (() => {
     return response;
   }
   turn('reading');
-  return {fetch: request, read, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, refresh, get state(){return state;}};
+  return {fetch: request, read, temporary, interrupted, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, refresh, get state(){return state;}};
 })();

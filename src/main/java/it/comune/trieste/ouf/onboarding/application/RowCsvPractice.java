@@ -1902,7 +1902,7 @@ public class RowCsvPractice {
     if (failure instanceof RowDelivery.Transient pending) return Duration.ofSeconds(pending.retryAfter);
     if (failure instanceof SourceApiFetchPort.Failure f && (f.transientFailure() || f.retryAfter()!=null))
       return Objects.requireNonNullElse(f.retryAfter(),Duration.ZERO);
-    if (failure instanceof DomainFailure f && (f.status().value()==503 || f.status().value()==429 || "SOURCE_ADMISSION_DENIED".equals(f.code()))
+    if (failure instanceof DomainFailure f && (RowRetry.temporary(f.status().value()) || "SOURCE_ADMISSION_DENIED".equals(f.code()))
         && Boolean.TRUE.equals(f.properties().get("retryable"))) {
       var delay=f.properties().getOrDefault("retryAfter",0);
       if (delay instanceof Number n && n.longValue()>=0) return Duration.ofSeconds(n.longValue());

@@ -57,6 +57,23 @@ class ManagedUnitBindingRuntimeTest {
         List.of("id"),fields,null,actor,"fixture",key,TENANT,null,null,null,null,pin);
   }
 
+  @Test void directDraftNeedsTheSameConfirmedCsvHeaderAsChat() {
+    var bytes="id\n1\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    UUID asset=register(bytes,"text/csv");
+    UUID profile=(UUID)files.profile(asset,bytes,"object://samples/fixture").get("profile_id");
+    var fields=List.of(new ManagedFileService.FieldDecision("id","INCLUDE","RESTRICTED","urn:fixture:id","IDENTITY",null,null,null));
+    Runnable direct=()->files.onboard(asset,profile,"fixture-direct","Fixture","owner","urn:fixture:class",
+        List.of("core@1"),List.of("id"),fields,null,actor,"fixture",TENANT);
+    assertCode(()->direct.run(),"ONB_HEADER_NOT_CONFIRMED");
+    assertCode(()->create(files,asset,profile,null,"fixture-direct","first"),"ONB_HEADER_NOT_CONFIRMED");
+    assertThat(files.asset(asset).get("source_id")).isNull();
+    for(var table:List.of("source","onboarding_version","managed_file_onboarding_attempt"))
+      assertThat(db.sql("select count(*) from ouf_onboarding."+table).query(Integer.class).single()).isZero();
+    confirmCsv(files,asset,profile,TENANT,SUBJECT);
+    direct.run();
+    assertThat(firstSource(asset)).isEqualTo("fixture-direct");
+  }
+
   private String firstSource(UUID asset) {
     return db.sql("select source_id from ouf_onboarding.managed_file_asset where asset_id=:a")
         .param("a",asset).query(String.class).single();

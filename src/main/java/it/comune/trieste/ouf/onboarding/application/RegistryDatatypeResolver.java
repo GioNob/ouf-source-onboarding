@@ -69,9 +69,7 @@ final class RegistryDatatypeResolver implements DatatypeResolver {
         catch(JsonProcessingException malformed){throw unresolved();}
       });
     }catch(ResourceAccessException failure){
-      for(Throwable cause=failure;cause!=null;cause=cause.getCause())
-        if(cause instanceof ConnectException || cause instanceof SocketTimeoutException
-            || cause instanceof java.net.http.HttpTimeoutException)throw unavailable(0);
+      if(RowRetry.interruptedTransport(failure))throw unavailable(0);
       throw unresolved();
     }catch(RestClientException|IllegalArgumentException failure){throw unresolved();}
   }

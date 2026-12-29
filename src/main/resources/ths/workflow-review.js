@@ -415,7 +415,7 @@
       let response,data;
       try {
         response=await ThsSession.fetch(path,{...options,signal,credentials:'same-origin'});
-        if (response.status>=500 && response.status<600) return suspend('temporary',response);
+        if (ThsSession.temporary(response.status)) return suspend('temporary',response);
         if (!post && actorOf(response)!==pending.actor) return suspend('refused');
         const stale=kind==='resume' && response.status===412;
         if (!response.ok && !stale) {
@@ -492,7 +492,7 @@
 
   // One journal per challenge. Keep the immutable request separate from later edits.
   const meaningSlot=id=>'ouf-csv-meanings-v1:'+id;
-  const meaningTemporary=({status})=>status===408 || status===429 || status>=500 && status<600;
+  const meaningTemporary=({status})=>ThsSession.temporary(status);
   const meaningInvalid=({status})=>[400,413,422].includes(status);
   const meaningDenied='Non hai più l’autorizzazione per modificare questa pratica.';
   function meaningClosed(card) {
@@ -1894,9 +1894,9 @@
     }
     if ([401,404].includes(status)) book.columns.clear(); // Whoever is reading now has not been recognised.
     const checking=status===412 && data?.state==='VERIFYING';
-    if (checking || response && !response.ok && !meaningTemporary(response) || status===500) {
+    if (checking || response && !response.ok && !meaningTemporary(response)) {
       if (!checking) {
-        book.again=status===500;
+        book.again=false;
         book.stale=status===412 ? current.challenge_id : null;
         book.message=({401:'Accedi di nuovo per vedere i valori.',404:'Non puoi vedere i valori di questa scheda.',
           409:'Il file nel deposito non è più quello della pratica: i valori non si possono mostrare.',
@@ -2045,9 +2045,9 @@
     const code=response?.status;
     if (response?.ok && data) return {data};
     const checking=code===412 && data?.state==='VERIFYING';
-    const wait=checking || !response || response.ok || meaningTemporary(response) && code!==500;
+    const wait=checking || !response || response.ok || meaningTemporary(response);
     return {wait,checking,after:Number(response?.headers?.get('Retry-After')) || 0,replacement:data?.replacementChallengeId,
-      message:rowProblems[code] || 'Non riesco a leggere le righe del file.',again:code===500};
+      message:rowProblems[code] || 'Non riesco a leggere le righe del file.',again:false};
   }
   async function readRows(book,view) {
     const answer=await askRows(view.source);
@@ -2364,7 +2364,7 @@
       }
       book.view.sync();
       ThsSession.turn?.('unknown');
-      if (!response || [408,425,429,502,503,504].includes(response.status)) return mount();
+      if (!response || ThsSession.temporary(response.status)) return mount();
       status(response && response.status<500 && response.status!==429 ? response.status===403 || response.status===404 ? 'Non puoi rispondere per questa tabella.' :
         'La risposta non è stata accettata. Ricarica la pagina e riprova.' : 'Non so se la risposta è stata registrata. Premi di nuovo «Registra la risposta».',true);
     }
@@ -3458,7 +3458,7 @@
     } catch { /* A lost reply is only a delay. */ }
     item.reading=false;
     if (!current()) return;
-    if (response && !response.ok && ![408,425,429,502,503,504].includes(response.status) || response?.ok &&
+    if (response && !response.ok && !ThsSession.temporary(response.status) || response?.ok &&
         (card?.challenge_id!==id || card.configuration_hash!==item.card.configuration_hash)) {
       item.stopped=true;
       return ThsSession.turn?.('unknown');
@@ -3738,7 +3738,7 @@
         for (const item of items) item.unverified=true;
         readFailure=error.httpStatus===410?'expired':'unknown';
       }
-      if (ThsSession.refresh && (['TypeError','TimeoutError','SyntaxError'].includes(error.name) || [408,409,412,425,429,502,503,504].includes(error.httpStatus) && !staleError(error) && error.code!=='THS_REVIEW_TERMS_UNVERIFIED')) {
+      if (ThsSession.refresh && (['TypeError','TimeoutError','SyntaxError'].includes(error.name) || ([409,412].includes(error.httpStatus) || ThsSession.temporary(error.httpStatus)) && !staleError(error) && error.code!=='THS_REVIEW_TERMS_UNVERIFIED')) {
         for (const item of items) item.unverified=true;
         readFailure='unknown';
         ThsSession.turn('unknown');

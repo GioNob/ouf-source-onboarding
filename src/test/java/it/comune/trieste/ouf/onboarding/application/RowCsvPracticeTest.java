@@ -183,11 +183,12 @@ class RowCsvPracticeTest {
     verify(lookup,times(4)).param("t","tenant");
   }
 
-  @Test void historicalWidthAndV2DiagnosticsThroughProfiler() {
+  @Test void structuralDiagnosticsAreIndependentOfTheRowModel() {
     var profiler=new ManagedFileProfiler();
-    for(String csv:List.of("id;val\n1;ok;\n","id;val\n1\n","id;val\n\n"))
-      assertThatThrownBy(()->profiler.profile(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8),"text/csv"))
-          .isInstanceOf(IllegalArgumentException.class);
+    for(String csv:List.of("id;val\n1;ok;\n","id;val\n1\n","id;val\n\n")) {
+      var bytes=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      assertThat(profiler.profile(bytes,"text/csv")).isEqualTo(v2(bytes));
+    }
   }
 
   @Test void v2UsesTheSameClassifierForBothSeparatorCandidates() {
@@ -278,7 +279,7 @@ class RowCsvPracticeTest {
       }
     }
     var shortRow=("id"+sep+"label\n1"+sep+"ok\n2").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertThatThrownBy(()->new CsvFormatAdapter().profile(shortRow)).hasMessage("CSV row shorter than declared headers");
+    assertThat(new CsvFormatAdapter().profile(shortRow)).isEqualTo(v2(shortRow));
     assertThat(RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,shortRow)
         .at("/observed/columns/id/nullCount").intValue()).isEqualTo(1);
   }
@@ -294,11 +295,11 @@ class RowCsvPracticeTest {
     assertThat(profile.columns().getLast().name()).isEqualTo(field);
   }
 
-  @Test void emptyRecordsAreSkippedOnlyInTheV2Projection() {
+  @Test void bothProjectionsSkipEmptyRecords() {
     ObjectNode basis=vector.at("/rounds/1/proposal/basis").deepCopy();
     var csv=vector.path("csv").asText().stripTrailing()+"\n\n";
     var bytes=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    assertThatThrownBy(()->new CsvFormatAdapter().profile(bytes)).hasMessage("CSV row shorter than declared headers");
+    assertThat(new CsvFormatAdapter().profile(bytes)).isEqualTo(v2(bytes));
     assertThat(v2(bytes).metadata()).containsEntry("rows",2);
     var src=basis.get("source");
     basis.set("source",RowCsv.source(src.path("sourceId").asText(),src.path("unitProfileRef"),

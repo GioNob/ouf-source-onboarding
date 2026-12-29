@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 
@@ -225,14 +226,12 @@ final class KeycloakMandateIam implements MandateIam, Configured.Owner {
       pending.cancel(true);
       throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
     } catch (ExecutionException failed) {
-      var cause = failed.getCause();
-      if (cause instanceof java.net.http.HttpTimeoutException || cause instanceof java.net.SocketException
-          || cause instanceof java.io.EOFException) throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
+      if (RowRetry.interruptedTransport(failed)) throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
       throw new Failure(RIGHTS_EVIDENCE_INVALID);
     }
     int status = response.statusCode();
     var headers = response.headers();
-    if (List.of(429,502,503,504).contains(status)) {
+    if (RowRetry.temporary(status)) {
       throw new Failure(CURRENT_RIGHTS_UNAVAILABLE, headers.firstValue("Retry-After")
           .filter(AnalysisMandateRights::validRetryAfter).orElse(null));
     }

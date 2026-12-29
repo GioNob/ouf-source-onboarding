@@ -207,6 +207,10 @@ public class ManagedFileMcpApi {
   static String profileFailureCategory(Object retained) {
     if(!(retained instanceof String detail)||detail.length()>512)return "UNCLASSIFIED";
     if(it.comune.trieste.ouf.onboarding.application.CsvLimits.refused(detail)) return "PROFILE_LIMIT_EXCEEDED";
+    String prefix="Gateway object read failed with status ";
+    if(detail.startsWith(prefix) && detail.substring(prefix.length()).matches("[0-9]{3}")
+        && it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(Integer.parseInt(detail.substring(prefix.length()))))
+      return "OBJECT_READ_UNAVAILABLE";
     return switch(detail) {
       case "CSV must be valid UTF-8 text","CSV must be UTF-8 text" -> "CSV_ENCODING_INVALID";
       case "headers must be non-empty and unique" -> "CSV_HEADERS_INVALID";
@@ -218,10 +222,10 @@ public class ManagedFileMcpApi {
       case "Staged content hash does not match downloaded content" -> "FILE_HASH_MISMATCH";
       case "stagingRef must use object://" -> "OBJECT_REFERENCE_INVALID";
       case "Onboarding workload token is invalid","Onboarding workload token is unavailable" -> "WORKLOAD_CREDENTIAL_UNAVAILABLE";
+      case "Gateway object read temporary transport failure" -> "OBJECT_READ_UNAVAILABLE";
       case "Gateway object read failed with status 401" -> "OBJECT_READ_AUTHENTICATION_REQUIRED";
       case "Gateway object read failed with status 403" -> "OBJECT_READ_FORBIDDEN";
       case "Gateway object read failed with status 404" -> "OBJECT_READ_NOT_FOUND";
-      case "Gateway object read failed with status 429","Gateway object read failed with status 502","Gateway object read failed with status 503","Gateway object read failed with status 504" -> "OBJECT_READ_UNAVAILABLE";
       default -> "UNCLASSIFIED";
     };
   }

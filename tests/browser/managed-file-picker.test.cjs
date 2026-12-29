@@ -5,6 +5,7 @@ const { runInNewContext } = require('node:vm');
 const { webcrypto } = require('node:crypto');
 
 const script = readFileSync('src/main/resources/ths/managed-file-picker.js', 'utf8');
+const {temporary,interrupted}=runInNewContext(require('./ths-asset.cjs')('session.js')+'\nThsSession',{location:{}});
 const csv = {mediaType: 'text/csv', maxBytes: 50};
 const xlsx = {mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', maxBytes: 50};
 const gpkg = {mediaType: 'application/geopackage+sqlite3', maxBytes: 50};
@@ -18,7 +19,7 @@ async function submit(name, formats, size = 3, search = "", preview = {columns:[
     file: {files: [file], dataset: {formats: JSON.stringify(formats)}},
     status: {}, send: {}, result: {}, csvHeader:{replaceChildren(...nodes){this.nodes=nodes;}}
   };
-  const session = {turn:key=>{turn=key;},fetch: async (path, options) => {
+  const session = {temporary,interrupted,turn:key=>{turn=key;},fetch: async (path, options) => {
     calls.push({path, options});
     return {ok: true, json: async () => path.endsWith('/session')
       ? {csrfToken: 'fixture', csrfHeader: 'X-CSRF'}
@@ -36,6 +37,58 @@ async function submit(name, formats, size = 3, search = "", preview = {columns:[
   }
   return {calls, file, turn, status: elements.status.textContent};
 }
+
+test('anteprima CSV sospesa su 5xx e trasporto, senza ripetere una scrittura', async()=>{
+  const file={name:'fixture.csv',size:3,arrayBuffer:async()=>new ArrayBuffer(3)};
+  let submit, now=1000, attempts=0;
+  const waits=[], nodes={upload:{addEventListener:(_,fn)=>submit=fn},file:{files:[file],dataset:{formats:JSON.stringify({csv})}},
+    send:{},status:{},result:{},csvHeader:{replaceChildren(...nodes){this.nodes=nodes;}}};
+  const page=require('./ths-asset.cjs')('session.js')+'\n'+script;
+  runInNewContext(page,{document:{getElementById:id=>nodes[id],createElement:()=>({}),visibilityState:'visible'},
+    window:{location:{search:''}},location:{pathname:'/fixture'},crypto:webcrypto,URLSearchParams,AbortSignal,
+    Date:class extends Date {static now(){return now;}},
+    setTimeout(fn,delay){waits.push(delay);queueMicrotask(()=>{now+=delay;fn();});},clearTimeout(){},
+    fetch:async(path,options)=>{
+      if(path.endsWith('/session'))return Response.json({csrfToken:'fixture',csrfHeader:'X-CSRF'});
+      assert.match(path,/preview/);
+      assert.equal(options.body,file);
+      switch(++attempts){
+        case 1:return new Response('',{status:500,headers:{'Retry-After':'60'}});
+        case 2:return new Response('',{status:507});
+        case 3:throw new TypeError('interrupted');
+        case 4:return {ok:true,status:200,json:async()=>{throw new TypeError('truncated');}};
+        default:return Response.json({columns:['a','b']});
+      }
+    }});
+  await submit({preventDefault(){}});
+  assert.equal(attempts,5);
+  assert.equal(waits[0],60000);
+  assert.equal(nodes.send.textContent,'Conferma e carica');
+});
+
+test('la conferma interrotta rilegge lo stesso allegato senza replicare il POST', async()=>{
+  let submit, now=0, reads=0, writes=0;
+  const nodes={upload:{addEventListener:(_,fn)=>submit=fn},file:{},fileLabel:{},title:{},instructions:{},
+    send:{},status:{},result:{},csvHeader:{replaceChildren(){}}};
+  const search='?assetId=fixture&profileId=original';
+  const context={document:{getElementById:id=>nodes[id],createElement:()=>({}),visibilityState:'visible'},
+    window:{location:{search}},location:{pathname:'/fixture'},URLSearchParams,AbortSignal,
+    Date:class extends Date {static now(){return now;}},
+    setTimeout(fn,delay){queueMicrotask(()=>{now+=delay;fn();});},clearTimeout(){},
+    fetch:async(path,options)=>{
+      assert.ok(path.endsWith(search));
+      if(options.method==='POST') {writes++;return new Response('',{status:500});}
+      if(++reads===1 || reads===3)return new Response('',{status:reads===1?500:507});
+      return Response.json({csrfToken:'fixture',csrfHeader:'X-CSRF',
+        header:{columns:['a'],fingerprint:'sha256:'+'1'.repeat(64),confirmed:reads===4}});
+    }};
+  runInNewContext(require('./ths-asset.cjs')('managed-file-picker.js').toString(),context);
+  for(let i=0;i<50 && !nodes.status.textContent;i++) await new Promise(resolve=>setImmediate(resolve));
+  await submit({preventDefault(){}});
+  assert.equal(writes,1);
+  assert.equal(reads,4);
+  assert.match(nodes.status.textContent,/Nomi confermati/);
+});
 
 for (const [name, formats, type] of [
   ['dati.CsV', {csv, xlsx}, csv], ['dati.gpkg', {gpkg}, gpkg]
@@ -85,7 +138,7 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     nodes.upload.requestSubmit=()=>nodes.upload.onsubmit({preventDefault(){}});
     const help=[];
     let busy=false;
-    const session = {turn:(key,detail)=>help.push([key,detail]),backoff:()=>5000,fetch:async (path,options)=>{
+    const session = {temporary,interrupted,turn:(key,detail)=>help.push([key,detail]),backoff:()=>5000,fetch:async (path,options)=>{
       if(path.endsWith('/session'))return {ok:true,json:async()=>({csrfToken:'fixture',csrfHeader:'X-CSRF'})};
       calls.push({path,options});
       const query=new URLSearchParams(path.split('?')[1]);
@@ -165,12 +218,12 @@ test('solo il rifiuto certo permette di ripetere la conferma, con limiti e inter
     Date:{now:()=>now,parse:()=>0},sessionStorage:{
       getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)
     },
-    ThsSession:{turn(){},backoff:()=>5000,fetch:async()=>{
+    ThsSession:{temporary,interrupted,turn(){},backoff:()=>5000,fetch:async()=>{
       attempts++;
       return {status:429,json:async()=>({code}),headers:{get:()=>null}};
     }},setTimeout(fn,delay){queueMicrotask(()=>{now+=delay;if(cancel) nodes.cancelRetry.onclick();else fn();});},clearTimeout(){}};
   runInNewContext(script,context);
-  const send=()=>context.excelRequest('upload',{body:file,headers:{'X-Excel-Choice':'choice'}},'same');
+  const send=()=>context.readerRequest('upload',{body:file,headers:{'X-Excel-Choice':'choice'}},'same');
   assert.equal((await send()).status,429);
   assert.equal(attempts,1);
   assert.equal(runInNewContext('uncertain',context),true);
@@ -197,13 +250,13 @@ test('anteprima occupata, riapertura, scadenza e revoca durante la pausa', async
       Date:{now:()=>now,parse:()=>0},sessionStorage:{
         getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)
       },
-      ThsSession:{turn(){},get state(){return revoked?'stale':'working';},backoff:()=>5000,fetch:async()=>{
+      ThsSession:{temporary,interrupted,turn(){},get state(){return revoked?'stale':'working';},backoff:()=>5000,fetch:async()=>{
         attempts++;
-        if (attempts===2) return {ok:true,status:200};
+        if (attempts===2) return {ok:true,status:200,json:async()=>({})};
         return {status:429,json:async()=>({code:'ONB_EXCEL_BUSY'}),headers:{get:()=> '14400'}};
       }},setTimeout(fn,delay){pause={fn,delay};}};
     runInNewContext(script,context);
-    return ()=>context.excelRequest('preview',{body:file,headers:{}},'same');
+    return ()=>context.readerRequest('preview',{body:file,headers:{}},'same');
   };
   open()();
   await new Promise(resolve=>setImmediate(resolve));

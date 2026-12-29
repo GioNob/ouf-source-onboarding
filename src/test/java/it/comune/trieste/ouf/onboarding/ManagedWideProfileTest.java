@@ -23,10 +23,17 @@ class ManagedWideProfileTest {
     assertThat(p.sample()).hasSize(3);
     assertThat(p.sample().getFirst()).hasSize(count).containsEntry("campo_"+(count-1),"value");
   }
-  @Test void overflowAndSilentExtraColumnsAreRejected() {
+  @Test void structuralDefectsKeepTheirOrdinalAndDoNotPolluteTheProfile() {
+    var profile=new ManagedFileProfiler().profile("a,b\n1,2\n3\n4,5\na,b\n6,7,8\n".getBytes(StandardCharsets.UTF_8),"text/csv");
+    assertThat(profile.sample()).hasSize(2);
+    assertThat(profile.columns().getFirst().distinctValues()).isEqualTo(2);
+    assertThat(profile.metadata()).containsEntry("rows",5).containsEntry("usableRows",2)
+        .containsEntry("isolatedRows",java.util.Map.of("2","COLUMN_COUNT","4","HEADER_REPEATED","5","COLUMN_COUNT"));
+  }
+  @Test void overflowIsIsolatedAndInvalidHeadersAreRejected() {
     var p=new ManagedFileProfiler();
     assertThatThrownBy(()->p.profile(csv(1025,1,"x"),"text/csv")).hasMessage("column limit exceeded");
-    assertThatThrownBy(()->p.profile("a;b\n1;2;lost\n".getBytes(StandardCharsets.UTF_8),"text/csv")).hasMessage("CSV row exceeds declared headers");
+    assertThat(p.profile("a;b\n1;2;lost\n".getBytes(StandardCharsets.UTF_8),"text/csv").sample()).isEmpty();
     assertThatThrownBy(()->p.profile("a;a\n1;2\n".getBytes(StandardCharsets.UTF_8),"text/csv")).hasMessage("headers must be non-empty and unique");
   }
   @Test void rowAndByteBoundsAreNotAccidentallyExpanded() {

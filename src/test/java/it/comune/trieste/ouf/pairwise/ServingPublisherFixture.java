@@ -31,7 +31,8 @@ public class ServingPublisherFixture {
    if(System.getenv("OUF_R2F_INPUT_DIR")!=null){formats.seed();return;}
    if(System.getenv("OUF_R2E_INPUT")!=null){gpkg.seed();return;}
    var human=new OnboardingService.Actor("fixture-human","HUMAN_USER");
-   byte[] csv="id,name,secret\n1,Alpha,classified-file\n".getBytes(StandardCharsets.UTF_8);UUID asset=(UUID)files.register(null,"object://r2b/input.csv",hashes.ofBytes(csv),"text/csv",csv.length,"fixture-human","retention://30d").get("asset_id");UUID profile=(UUID)files.profile(asset,csv,"object://r2b/profile.json").get("profile_id");
+   byte[] csv="id,name,secret\n1,Alpha,classified-file\n".getBytes(StandardCharsets.UTF_8);UUID asset=(UUID)files.registerOwned(null,"object://r2b/input.csv",hashes.ofBytes(csv),"text/csv",csv.length,"fixture-human","retention://30d","test-tenant").get("asset_id");UUID profile=(UUID)files.profile(asset,csv,"object://r2b/profile.json").get("profile_id");
+    it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv(files,asset,profile,"test-tenant",human.subject());
    var draft=files.onboard(asset,profile,"r2b-file","R2b file","platform","https://example.org/Object",List.of("core@1"),List.of("id"),List.of(field("id"),field("name"),field("secret")),human,"r2b");
    @SuppressWarnings("unchecked")var config=new LinkedHashMap<>((Map<String,Object>)draft.get("configuration"));config.put("semanticReferenceBindings",bindings());enrich(config,true,csv.length);UUID version=(UUID)draft.get("onboarding_version_id");onboarding.patchVersion("r2b-file",version,0,config,human,"r2b");activate(onboarding,"r2b-file",version,1,human);
    onboarding.createSource("r2b-pull","R2b pull","EXTERNAL_API","PULL","platform",Map.of(),human,"r2b");var pull=onboarding.createVersion("r2b-pull",pullExecution(),human,"r2b");activate(onboarding,"r2b-pull",(UUID)pull.get("onboarding_version_id"),0,human);

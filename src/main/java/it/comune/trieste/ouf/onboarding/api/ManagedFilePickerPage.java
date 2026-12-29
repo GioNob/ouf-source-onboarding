@@ -174,6 +174,10 @@ public class ManagedFilePickerPage {
     } finally { if (format.excel() || format.spatial()) FORWARD.release(); }
   }
 
+  HttpURLConnection openUpload() throws IOException {
+    return (HttpURLConnection) uploadUrl.toURL().openConnection();
+  }
+
   private ResponseEntity<Map<String,String>> forward(HttpServletRequest request,String hash,UUID handoff,
       PrincipalContext principal,ManagedFileContentInspector.Format format,OAuth2AuthorizedClient client,
       String choice,long declaredSize) throws IOException {
@@ -184,18 +188,22 @@ public class ManagedFilePickerPage {
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
     }
-    java.util.List<String> csvHeader=null;
     if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
       if (!hash.equals(ExcelTables.digest(verified)))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
-      csvHeader=inspector.csvHeader(verified);
+      inspector.csvHeader(verified);
     }
-    String direct = request.getHeader("X-Upload-Receipt");
-    if (direct != null) {
-      if (handoff != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-      handoff = handoffs.reserveUpload(receiptId(direct), principal.tenantId(), principal.subjectId());
+    String direct = request.getHeader(ManagedFileStagingApi.RECEIPT);
+    if (handoff!=null && direct!=null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    if (handoff==null) {
+      if(direct==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"UPLOAD_RECEIPT_REQUIRED");
+      handoff=handoffs.reserveUpload(receiptId(direct),principal.tenantId(),principal.subjectId());
     }
-    var connection = (HttpURLConnection) uploadUrl.toURL().openConnection();
+    String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
+    if(fileName!=null && !fileName.matches("[!-~]{1,3072}")) fileName=null;
+    var upload=handoffs.upload(handoff,principal.tenantId(),principal.subjectId(),hash,format.mediaType(),fileName,choice,names);
+    handoffs.prepare(upload);
+    var connection = openUpload();
     try {
       connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(5000);
@@ -206,10 +214,10 @@ public class ManagedFilePickerPage {
       connection.setRequestProperty("Authorization", "Bearer " + client.getAccessToken().getTokenValue());
       connection.setRequestProperty("Content-Type", format.mediaType());
       connection.setRequestProperty("X-Content-SHA256", hash);
+      connection.setRequestProperty(ManagedFileStagingApi.RECEIPT,handoff.toString());
       if (format.excel()) connection.setRequestProperty(ManagedFileStagingApi.CHOICE,choice);
       if (names!=null) connection.setRequestProperty(ManagedFileStagingApi.NAMES,names);
-      String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
-      if(fileName!=null && fileName.matches("[!-~]{1,3072}"))connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
+      if(fileName!=null)connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
       try (var target = connection.getOutputStream()) {
         target.write(verified);
       }
@@ -239,8 +247,15 @@ public class ManagedFilePickerPage {
         var refusal=excelRefusal(connection.getErrorStream());
         if (refusal!=null) return ResponseEntity.status(422).cacheControl(CacheControl.noStore()).body(refusal);
       }
-      if (code != 201)
-        throw new ResponseStatusException(HttpStatus.valueOf(code >= 400 && code < 600 ? code : 502), "GATEWAY_UPLOAD_REJECTED");
+      if (code != 201) {
+        var reply=ResponseEntity.status(code >= 400 && code < 600 ? code : 502).cacheControl(CacheControl.noStore());
+        if(it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(code)) {
+          var hint=connection.getHeaderField("Retry-After");
+          if(hint!=null) reply.header("Retry-After",Integer.toString(it.comune.trieste.ouf.onboarding.application.RowRetry.hint(
+              java.util.List.of(hint),java.time.Instant.now())));
+        }
+        return reply.build();
+      }
       try (InputStream body = connection.getInputStream()) {
         byte[] bounded = body.readNBytes(4097);
         if (bounded.length > 4096) throw new IOException("Gateway upload result exceeded limit");
@@ -251,9 +266,9 @@ public class ManagedFilePickerPage {
           throw new IOException("Gateway upload result missing GeoPackage");
         var id = result.path("asset_id").asText();
         if (!id.matches("[0-9a-f-]{36}")) throw new IOException("Gateway upload result missing asset ID");
-        if (format.excel() || csvHeader!=null)
-          handoffs.confirmHeader(UUID.fromString(id),principal.tenantId(),principal.subjectId(),hash,csvHeader);
-        if (handoff != null) handoffs.complete(handoff, UUID.fromString(id), principal.tenantId(), principal.subjectId());
+        var committed=handoffs.registered(upload);
+        if(committed==null || !UUID.fromString(id).equals(committed.get("asset_id")))
+          throw new IOException("Gateway upload receipt unverified");
         var response=new java.util.LinkedHashMap<String,String>();
         response.put("assetId",id);
         response.put("status","STAGED");

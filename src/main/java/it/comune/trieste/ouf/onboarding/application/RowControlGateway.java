@@ -967,7 +967,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
             && Set.of(410,413,422).contains(status)) throw new RowRetry.Definitive("ROW_INSTALL_REFUSED");
         if (periodic) require(noStore,"ROW_RESPONSE");
         if (status==403) throw new SecurityException();
-        if (status==400 || status==409) refused(status,in);
+        if (status==400 || status==409) refused(status,in,retry);
         require(status==200,"ROW_RESPONSE");
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
@@ -984,11 +984,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       throw new IllegalStateException("ROW_CANCELLED");
     } catch (IOException | ExecutionException invalid) {
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
+      if (RowRetry.interruptedTransport(invalid)) throw new RowDelivery.Transient(0);
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {
         if (cause instanceof javax.net.ssl.SSLHandshakeException) throw new RowDelivery.Transient(0);
         if (cause instanceof javax.net.ssl.SSLException) break;
-        if (cause instanceof HttpTimeoutException || cause instanceof EOFException || cause instanceof SocketException
-            || cause instanceof IOException && cause.getCause()==null && (id==null || Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation)))
+        if (cause instanceof IOException && cause.getCause()==null && (id==null || Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation)))
           throw new RowDelivery.Transient(0);
       }
       throw new IllegalStateException("ROW_UNVERIFIED");
@@ -1112,16 +1112,24 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return new SourceApiFetchPort.Failure(kind,Duration.ofSeconds(RowRetry.hint(retry)),code,null,null,status);
   }
 
-  static void refused(int status,InputStream body) throws IOException {
-    var raw=status==409?body.readNBytes(4097):new byte[0];
-    boolean late=false;
-    if(raw.length>0 && raw.length<=4096) {
-      try { late="UDP_AUTHORITY_NOT_CURRENT".equals(parse(raw).path("code").textValue()); }
-      catch(RuntimeException other) { /* Not this answer. */ }
+  static void refused(int status,InputStream body) throws InterruptedException {
+    refused(status,body,List.of());
+  }
+
+  private static void refused(int status,InputStream body,List<String> retry) throws InterruptedException {
+    if(status==409) {
+      ObjectNode problem;
+      try {
+        problem=smallProblem(body);
+      } catch(ExecutionException | TimeoutException incomplete) {
+        throw new RowDelivery.Transient(RowRetry.hint(retry));
+      }
+      if(problem==null) throw new RowDelivery.Transient(RowRetry.hint(retry));
+      // UDP recorded nothing: the decision arrived too early or too late.
+      if("UDP_AUTHORITY_NOT_CURRENT".equals(problem.path("code").textValue()))
+        throw new RowDelivery.Transient(RowRetry.hint(retry),425);
     }
-    // UDP recorded nothing: the decision arrived too early or too late. The same one is sent again while valid.
-    if(late) throw new RowDelivery.Transient(0,425);
-    periodicError(status,List.of());
+    periodicError(status,retry);
   }
 
   static void verifyToken(Jwt jwt,Route route,String issuer,String audience) {

@@ -445,7 +445,7 @@
       } catch (error) {
         if (error.code === disabledCode) throw error;
         const conflict = [409, 412].includes(error.httpStatus);
-        const ambiguous = !error.httpStatus || error.httpStatus >= 500 || error.httpStatus === 408;
+        const ambiguous = !error.httpStatus || ThsSession.temporary(error.httpStatus);
         if (error.retryAfter || (!conflict && !ambiguous)) throw error;
         const message = ambiguous ? 'Esito non confermato. Controlla la scheda aggiornata prima di decidere ancora.' : error.message;
         try { await load(0); }

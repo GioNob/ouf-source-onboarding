@@ -188,7 +188,7 @@
       }
       response = null;
     }
-    if (!response || [408,425,429,502,503,504].includes(response.status)) {
+    if (!response || ThsSession.temporary(response.status)) {
       const hint = response?.headers.get('Retry-After');
       const delay = ThsSession.backoff(job.attempt-1);
       job.next = Math.ceil(Math.max(Date.now()+delay, /^\d+$/.test(hint) ? Date.now()+1000*Number(hint) : Date.parse(hint)||0));

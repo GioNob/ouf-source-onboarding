@@ -50,6 +50,25 @@ test('ogni pagina riceve una sola copia della fascia', () => {
   }
 });
 
+test('stessa attesa per tutti i 5xx, senza estenderla ai dinieghi',()=>{
+  const {temporary}=vm.runInNewContext(asset('session.js')+'\nThsSession',{location:{}});
+  for(let status=400;status<=600;status++)
+    assert.equal(temporary(status),[408,425,429].includes(status) || status>=500 && status<600,String(status));
+});
+
+test('ogni pagina riprende la lettura interrotta dopo gli header',async()=>{
+  let reads=0;
+  const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    document:{addEventListener(){},removeEventListener(){}},location:{pathname:'/test'},AbortSignal,
+    setTimeout:fn=>setImmediate(fn),clearTimeout:clearImmediate,
+    fetch:async()=>++reads===1
+      ?new Response(new ReadableStream({start(out){out.error(new TypeError('interrupted'));}}))
+      :new Response('{"ok":true}')
+  });
+  assert.deepEqual(await (await session.read('data')).json(),{ok:true});
+  assert.equal(reads,2);
+});
+
 test('la lettura rispetta Retry-After, riprende in primo piano e si ferma sul diniego', async()=>{
   const storage=new Map(), listeners=new Set(), timers=new Map();
   let time=100000, calls=0;
@@ -60,7 +79,7 @@ test('la lettura rispetta Retry-After, riprende in primo piano e si ferma sul di
     Date:class extends Date {static now(){return time;}},
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout:fn=>timers.delete(fn),
-    fetch:async()=>new Response('',{status:++calls===3?403:503,headers:calls===1?{'Retry-After':'60'}:{}})
+    fetch:async()=>new Response('',{status:[500,507,403][calls++],headers:calls===1?{'Retry-After':'60'}:{}})
   });
   const result=session.read('card');
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
