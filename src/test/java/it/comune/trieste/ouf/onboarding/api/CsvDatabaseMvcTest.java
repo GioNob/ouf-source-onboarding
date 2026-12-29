@@ -86,6 +86,7 @@ class CsvDatabaseMvcTest {
   @MockitoBean JdbcClient db;
   @MockitoBean RuntimePublicationEnvelope envelopes;
   @MockitoBean CsvExecutionAccess access;
+  @MockitoBean it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff handoffs;
   @MockitoBean RowExchange exchange;
   @MockitoBean RowIngestionDecision decisions;
   @MockitoBean AuthorizationPolicyRegistry policies;
