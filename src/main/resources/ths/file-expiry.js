@@ -46,6 +46,7 @@
       return row;
     }));
     byId('history').hidden = !term.changes.length;
+    byId('changes').textContent=term.historyTruncated?'Ultime 20 modifiche. Ce ne sono altre.':'Modifiche fatte';
     byId('status').textContent = '';
     busy(false);
   }

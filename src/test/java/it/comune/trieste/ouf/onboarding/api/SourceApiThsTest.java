@@ -20,6 +20,27 @@ import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.security.web.csrf.DefaultCsrfToken;
 
 class SourceApiThsTest {
+  @Test void theLastVisibleNoticeLeadsToTheNextPage() {
+    var notices=mock(SourceApiSchemaNotices.class);
+    var principal=TestAuthorization.principal("alice","HUMAN",Set.of());
+    var controller=new SourceApiThs(null,null,null,null,null,notices);
+    var request=new MockHttpServletRequest();
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,principal);
+    request.setAttribute("ouf.permissionThsSession",true);
+    SecurityContextHolder.getContext().setAuthentication(mock(OAuth2AuthenticationToken.class));
+    try {
+      var window=java.util.stream.IntStream.range(0,21)
+          .mapToObj(i->Map.<String,Object>of("noticeId",new UUID(0,i),"collection","item-"+i)).toList();
+      when(notices.visible(principal.context(),21)).thenReturn(window);
+      assertThat(controller.notices(request).getBody()).contains("?after="+new UUID(0,19)).doesNotContain("item-20");
+      request.setParameter("after",new UUID(0,19).toString());
+      when(notices.visible(principal.context(),21,new UUID(0,19))).thenReturn(List.of(window.getLast()));
+      assertThat(controller.notices(request).getBody()).contains("item-20").doesNotContain("Pagina successiva");
+      request.setParameter("after","tampered");
+      assertThat(controller.notices(request).getStatusCode().value()).isEqualTo(400);
+    } finally { SecurityContextHolder.clearContext(); }
+  }
+
   @Test void provenanceFieldsShowTheProposedLabelSelectedAndAllowOtherLabels() {
     var notices=mock(SourceApiSchemaNotices.class);
     var principal=TestAuthorization.principal("alice","HUMAN",Set.of());

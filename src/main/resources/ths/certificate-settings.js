@@ -116,6 +116,7 @@
     }
     el('history').hidden = !version;
     el('changes').replaceChildren();
+    if (page.historyTruncated) el('changes').append(make('p','Sono mostrate solo le ultime 20 modifiche.'));
     for (const change of page.changes) {
       const list = make('ul');
       list.append(...diff(change.from,change.to));

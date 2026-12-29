@@ -117,7 +117,7 @@ public class UploadedFileExpiry {
   public Map<String,Object> settings(String tenant) {
     var changes=db.sql("""
         select version,previous_days,days,changed_by,changed_at from ouf_onboarding.uploaded_file_term
-        where tenant_id=:t order by version desc limit 20
+        where tenant_id=:t order by version desc limit 21
         """).param("t",tenant).query((r,i)->Map.<String,Object>of("version",r.getInt(1),"from",r.getInt(2),"to",r.getInt(3),
             "by",r.getString(4),"at",r.getTimestamp(5).toInstant().toString())).list();
     var out=new LinkedHashMap<String,Object>();
@@ -127,7 +127,9 @@ public class UploadedFileExpiry {
     out.put("noticeDays",noticeDays);
     out.put("minDays",minDays);
     out.put("maxDays",maxDays);
-    out.put("changes",changes);
+    var window=PageWindow.of(changes,20);
+    out.put("changes",window.items());
+    if(window.more()) out.put("historyTruncated",true);
     return out;
   }
 

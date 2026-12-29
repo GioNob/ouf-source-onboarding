@@ -191,6 +191,7 @@
         while (cursor!=null) {
           if (!cursor || seen.has(cursor)) throw new Error();
           seen.add(cursor);
+          if (!page.items.length) show(panel,'Nessuna voce visibile finora. Continuo a leggere i lavori UDP.');
           const next=await ThsSession.read(url+'?cursor='+encodeURIComponent(cursor),{afterWrite,redirect:'error',
             onPause(){show(panel,'Attendo la prossima pagina dei lavori UDP.');}});
           if (!next.ok) throw new Error();
@@ -204,9 +205,9 @@
       panel.page=page;
       panel.truncated=page.truncated;
       show(panel);
-      if (!page.items.length) {
+      if (!page.items.length && !page.truncated) {
         panel.root.append(element('p',panel.kind==='mandates' ? 'Nessun mandato attivo.' : 'Nessuna scelta richiesta.'));
-      } else if (!page.canWrite) {
+      } else if (page.items.length && !page.canWrite) {
         panel.root.append(element('p',panel.kind==='mandates'
           ? 'Per revocare un mandato, torna al piano da cui hai avviato l’analisi. Qui può revocarlo solo un operatore autorizzato.'
           : 'Puoi consultare le schede. Per intervenire serve un operatore autorizzato.'));

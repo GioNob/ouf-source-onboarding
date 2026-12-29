@@ -105,9 +105,9 @@ public class ManagedFileService {
         where
         """+TENANT_OWNER_PREDICATE+" and (cast(:after as uuid) is null or a.asset_id>cast(:after as uuid)) order by a.asset_id limit :limit")
       .param("tenant",tenant).param("subject",subject).param("after",new SqlParameterValue(Types.OTHER,after)).param("limit",limit+1).query().listOfRows();
-    boolean more=rows.size()>limit;var items=new ArrayList<Map<String,Object>>();
-    var expiries=expiry(rows.stream().map(row->(UUID)row.get("asset_id")).toList());
-    for(var row:rows.subList(0,Math.min(rows.size(),limit))){
+    var window=PageWindow.of(rows,limit);boolean more=window.more();var items=new ArrayList<Map<String,Object>>();
+    var expiries=expiry(window.items().stream().map(row->(UUID)row.get("asset_id")).toList());
+    for(var row:window.items()){
       var item=new LinkedHashMap<String,Object>();item.put("assetId",row.get("asset_id"));item.put("status",row.get("status"));
       item.put("uploadedAt",((java.sql.Timestamp)row.get("created_at")).toInstant().toString());
       item.put("mediaType",row.get("media_type"));
@@ -422,20 +422,32 @@ public class ManagedFileService {
           and (cast(:p as uuid) is null or profile_id=:p) order by version desc limit 1
         """).param("a",asset).param("p",profile,Types.OTHER).query(UUID.class).optional();
     if(profile!=null && selected.isEmpty()) throw invalid("ONB_PROFILE_PAGE_INVALID","Unknown profile");
-    var page=db.sql("""
+    // Spatial issues precede the profile. Never mix that list with another profile's pages.
+    var pages=db.sql("""
         select items::text as items,total from ouf_onboarding.file_isolation_page
         where asset_id=:a and (profile_id=:p or profile_id is null) and page_start=:n
-        """).param("a",asset).param("p",selected.orElse(null),Types.OTHER).param("n",offset).query().listOfRows().stream().findFirst();
+        """).param("a",asset).param("p",selected.orElse(null),Types.OTHER).param("n",offset).query().listOfRows();
     var out=new LinkedHashMap<String,Object>();
-    if(page.isPresent()) out.putAll(jsonRow(page.get(),"items"));
+    if(pages.size()>1) throw conflict("ONB_PROFILE_PAGE_INVALID","Ambiguous isolation page");
+    if(!pages.isEmpty()) out.putAll(jsonRow(pages.getFirst(),"items"));
     else {
       if(offset!=0) throw invalid("ONB_PROFILE_PAGE_INVALID","Unknown page");
+      if(db.sql("""
+          select exists(select from ouf_onboarding.file_isolation_page
+            where asset_id=:a and (profile_id=:p or profile_id is null))
+            or exists(select from ouf_onboarding.file_profile
+            where asset_id=:a and profile_id=:p and (metadata->>'isolatedCount')::bigint>0)
+          """).param("a",asset).param("p",selected.orElse(null),Types.OTHER).query(Boolean.class).single())
+        throw conflict("ONB_PROFILE_PAGE_INVALID","Missing isolation page");
       out.put("items",List.of());
       out.put("total",0);
     }
     selected.ifPresent(id->out.put("profileId",id));
+    int end=Math.addExact(offset,((List<?>)out.get("items")).size());
+    boolean more=end<(int)out.get("total");
     out.put("offset",offset);
-    out.put("hasMore",offset+PAGE_ROWS<(int)out.get("total"));
+    out.put("hasMore",more);
+    if(more) out.put("nextOffset",end);
     return out;
   }
 

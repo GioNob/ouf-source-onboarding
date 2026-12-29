@@ -175,7 +175,7 @@ public class TableReviewThsApi {
         || !text(card.path("phase")) || !card.path("allowedActions").isArray()
         || !card.path("semanticReviewRequired").isBoolean()
         || !items.isArray() || items.size() > settings.pageColumns()
-        || card.hasNonNull("nextCursor") && (!text(card.path("nextCursor")) || !CURSOR.matcher(card.path("nextCursor").asText("")).matches() || items.isEmpty()))
+        || card.hasNonNull("nextCursor") && (!text(card.path("nextCursor")) || !CURSOR.matcher(card.path("nextCursor").asText("")).matches() || card.path("nextCursor").asText().equals(cursor)))
       throw invalidOwner();
     int previous = -1;
     for (JsonNode item : items) {

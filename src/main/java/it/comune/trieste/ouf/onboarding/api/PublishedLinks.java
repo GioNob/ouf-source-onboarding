@@ -136,7 +136,7 @@ final class PublishedLinks {
       var objects=group.required("objects");
       var next=group.required("nextCursor");
       cursor(next);
-      check(objects.isArray() && objects.size()<=50 && (!objects.isEmpty() || !continuation && !next.isNull()));
+      check(objects.isArray() && objects.size()<=50 && (!objects.isEmpty() || continuation || !next.isNull()));
       var section=result.addObject().put("path",identity(root,node));
       section.set("nextCursor",next);
       String route=title(node);

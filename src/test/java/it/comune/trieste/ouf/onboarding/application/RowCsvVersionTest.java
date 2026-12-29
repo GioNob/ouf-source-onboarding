@@ -577,6 +577,8 @@ class RowCsvVersionTest {
     long begin=System.nanoTime();
     var large=rows(split(false,"IDENTITY"),data.toString(),RowCsvChoices.NONE);
     assertEquals(1000,large.counts.get("heldRows").asInt());
+    assertEquals(99_000,large.counts.get("represented").asInt());
+    assertEquals(100_000,large.counts.get("rows").asInt());
     var manifest=CsvComparison.groups(large,(n,g)->assertTrue(size(g)<=1048576));
     assertEquals(100,manifest.count());
     long heap=java.lang.management.ManagementFactory.getMemoryPoolMXBeans().stream()

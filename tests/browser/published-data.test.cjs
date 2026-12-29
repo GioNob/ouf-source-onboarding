@@ -239,3 +239,49 @@ test('the page says how many rows wait and where their reasons are, and nothing 
     }
   }
 });
+
+test('pagina filtrata con cursore, poi ultima oltre diecimila righe',async()=>{
+  const base={...first,count:10001};
+  const pages=Array.from({length:201},(_,i)=>({...base,rows:Array(i===200?1:50).fill(['pari','1']),nextCursor:i===200?null:'p'+i}));
+  const {nodes,urls}=page({...base,rows:[]},...pages);
+  await ready();
+  assert.match(nodes.status.textContent,/prosegu|continu/i);
+  assert.equal(nodes.rows.children.length,50);
+  for (let i=0;i<200;i++) await nodes.more.onclick();
+  assert.equal(nodes.rows.children.length,10001);
+  assert.equal(nodes.more.hidden,true);
+  assert.match(urls.at(-1),/cursor=p199/);
+});
+test('un gruppo filtrato continua anche se la pagina intermedia è vuota',async()=>{
+  const group={title:'Altri',path:'initial',objects:[],nextCursor:'group'};
+  const {nodes,urls}=page({...first,groups:[[group]]},
+    {identity:'id',group:{...group,nextCursor:'g2'}},
+    {identity:'id',group:{...group,objects:[[['Campo','Ultimo']]],nextCursor:null}});
+  await ready();
+  const button=nodes.rows.children[0].children.at(-1).children.at(-1);
+  await button.onclick();
+  assert.match(nodes.status.textContent,/prosegu|continu/i);
+  assert.match(urls.at(-1),/groupCursor=g2/);
+  assert.equal(button.hidden,true);
+});
+test('un cursore ciclico non duplica le righe',async()=>{
+  const {nodes}=page(first,{...first,nextCursor:'b'},first);
+  await ready();
+  await nodes.more.onclick();
+  await nodes.more.onclick();
+  assert.equal(nodes.more.hidden,true);
+  assert.equal(nodes.rows.children.length,0);
+});
+
+test('lettura automatica limitata, il pulsante conserva la posizione e la revoca cancella tutto',async()=>{
+  const empty={...first,rows:[],groups:[],count:10001,heldRows:2};
+  const {nodes,urls}=page(...Array.from({length:10},(_,i)=>({...empty,nextCursor:'c'+i})),403);
+  await ready();
+  assert.ok(urls.length>1 && urls.length<=9);
+  assert.equal(nodes.more.hidden,false);
+  assert.match(nodes.status.textContent,/continu/i);
+  await nodes.more.onclick();
+  assert.match(urls.at(-1),/cursor=c9/);
+  assert.equal(nodes.held.textContent,'');
+  assert.equal(nodes.more.hidden,true);
+});

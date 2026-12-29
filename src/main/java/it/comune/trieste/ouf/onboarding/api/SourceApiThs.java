@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.api;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedActivationCoordinator;
+import it.comune.trieste.ouf.onboarding.application.PageWindow;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
 import it.comune.trieste.ouf.onboarding.application.SourceApiCadence;
 import it.comune.trieste.ouf.onboarding.application.SourceApiConversation;
@@ -53,13 +54,20 @@ public class SourceApiThs {
 
   @GetMapping("/notices")
   ResponseEntity<String> notices(HttpServletRequest request) {
-    var rows = notices.visible(principal(request), 21);
+    var actor=principal(request);
+    String after=request.getParameter("after");
+    if (after!=null && (request.getParameterValues("after").length!=1 ||
+        !after.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))) return ResponseEntity.badRequest().build();
+    var rows=after==null?notices.visible(actor,21):notices.visible(actor,21,UUID.fromString(after));
+    var window=PageWindow.of(rows,20);
     String returnPage = PermissionThsSecurity.takeReturnPage(request);
     String resume = returnPage == null || returnPage.equals(request.getRequestURI()) ? ""
         : "<p><a href=\"" + esc(returnPage) + "\">Continua alla pagina richiesta</a></p>";
+    if (rows.isEmpty() && after!=null) return page("Avvisi sulle fonti API",
+        "<p>Nessun altro avviso accessibile. <a href=\""+ROOT+"/notices\">Torna all’inizio</a></p>"+resume);
     if (rows.isEmpty()) return page("Avvisi sulle fonti API", "<p>Nessun avviso aperto per le fonti accessibili.</p>" + resume);
     var body = new StringBuilder("<ul>");
-    for (var row : rows.subList(0, Math.min(20, rows.size()))) {
+    for (var row : window.items()) {
       body.append("<li><strong>").append(esc(row.get("collection"))).append("</strong> ")
           .append(esc(row.get("sourceName"))).append("<p>Bloccata dal ").append(esc(row.get("since")))
           .append("</p><p>Posizione congelata ").append(esc(row.get("previousCheckpointRef"))).append("</p>");
@@ -87,7 +95,9 @@ public class SourceApiThs {
       body.append("</li>");
     }
     body.append("</ul>");
-    if (rows.size() > 20) body.append("<p>Sono mostrati i primi 20 avvisi.</p>");
+    if (window.more()) body.append("<p>Ci sono altri avvisi. <a href=\"").append(ROOT)
+        .append("/notices?after=").append(esc(window.items().getLast().get("noticeId"))).append("\">Pagina successiva</a></p>");
+    if (after!=null) body.append("<a href=\"").append(ROOT).append("/notices\">Torna all’inizio</a>");
     return page("Avvisi sulle fonti API", body.append(resume).toString());
   }
 

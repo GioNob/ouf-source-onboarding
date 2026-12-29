@@ -85,7 +85,7 @@ public class SourceApiService {
   public Map<String,Object> collections(String tenant, String subject, String bindingRef, int limit, String after, String correlation) {
     requireActor(tenant, subject);
     requireBinding(bindingRef);
-    if (limit < 1 || limit > 50 || after != null && (after.isEmpty() || after.length() > 256))
+    if (limit < 1 || limit > 50 || after != null && !after.matches(SourceApiSchema.COLLECTION_PATTERN))
       throw new DomainFailure(HttpStatus.BAD_REQUEST, "ONB_API_PAGE_INVALID", "Invalid catalogue page");
     if (defaultOwner.isEmpty() || defaultOwner.length() > 256)
       throw failure(HttpStatus.SERVICE_UNAVAILABLE, "ONB_API_DEFAULT_OWNER_REQUIRED", false);

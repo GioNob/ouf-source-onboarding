@@ -83,7 +83,13 @@ public class AuthorizationAdminApi {
   for(var descriptor:input.path("capabilities"))CapabilityRevision.requireJsonInteger(descriptor.path("revision"));
   return service.parse(input,PolicyBundle.class);
  }
- @GetMapping("/capabilities") Object capabilities(@RequestParam(defaultValue="100") int limit,@RequestParam(defaultValue="0") int offset,HttpServletRequest r){actor(r,false);return service.capabilities(limit,offset);}
+ @GetMapping("/capabilities")
+ ResponseEntity<?> capabilities(@RequestParam(defaultValue="100") int limit,@RequestParam(defaultValue="0") int offset,HttpServletRequest r){
+  actor(r,false);
+  var page=service.capabilityPage(limit,offset);
+  return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+      .header("X-OUF-Has-More",Boolean.toString(page.more())).body(page.items());
+ }
  @PostMapping(value="/policies",consumes={MediaType.APPLICATION_JSON_VALUE,"application/*+json"})
  ResponseEntity<?> create(@RequestBody byte[] raw,HttpServletRequest r){
   var input=body(raw);

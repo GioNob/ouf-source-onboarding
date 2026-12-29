@@ -79,6 +79,26 @@ class RowCsvPersistenceTest {
   private static final Map<String,Object> SHARED_METADATA=Map.of(
       "rows",402,"textKeys",List.of("COMPLETE_UNIQUE","COMPLETE_UNIQUE"));
 
+  @Test void anomaliesBeyondTenThousandKeepTheProfileAndNeverTurnAGapIntoZero() {
+    db.sql("""
+        insert into ouf_onboarding.file_isolation_page(asset_id,profile_id,page_start,total,items)
+        select :a,:p,50*(n/50),10001,jsonb_agg(jsonb_build_object('row',n+1,'reason','COLUMN_COUNT') order by n)
+        from generate_series(0,10000) n group by n/50
+        """).param("a",asset).param("p",profile).update();
+    int seen=0;
+    for(int page=0;page<=200;page++) {
+      var slice=files.isolations(asset,profile,seen,tenant,"author");
+      assertThat(slice).containsEntry("profileId",profile).containsEntry("total",10001).containsEntry("hasMore",page<200);
+      for(var row:(List<?>)slice.get("items")) assertThat(((Map<?,?>)row).get("row")).isEqualTo(++seen);
+    }
+    assertThat(seen).isEqualTo(10001);
+    assertThatThrownBy(()->files.isolations(asset,profile,50,tenant,"other")).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->files.isolations(asset,UUID.randomUUID(),50,tenant,"author")).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->files.isolations(asset,profile,51,tenant,"author")).isInstanceOf(DomainFailure.class);
+    db.sql("delete from ouf_onboarding.file_isolation_page where profile_id=:p and page_start=0").param("p",profile).update();
+    assertThatThrownBy(()->files.isolations(asset,profile,0,tenant,"author")).isInstanceOf(DomainFailure.class);
+  }
+
   @Test @Tag("sharedJob") void humanProfileReusedByChatHasTheSamePinAndPagedIsolations() {
     assertThat(source.at("/observed/rowCount").asInt()).isEqualTo(402);
     assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,SHARED_METADATA));

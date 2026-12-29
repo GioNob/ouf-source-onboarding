@@ -733,19 +733,26 @@ function internetNotice(parent,kind,count) {
           decision(parent,text,()=>controls.forEach(p=>{p.value=value;p.onchange();}));
       }
     }
-    async function preview(part,cursor=null) {
+    async function preview(part,cursor=null,positions=new Set(),skipped=0,fromStart=cursor===null) {
       const v=++version;
       const turn=generation;
       stage.replaceChildren();
-      add(stage,'p','Sto leggendo la bozza…');
+      add(stage,'p',skipped?'Pagina vuota. Continuo a leggere la bozza…':'Sto leggendo la bozza…');
       try {
         const data=await request('preview',{cardHash:page.cardHash,draftHash:d.draftHash,part,cursor});
         if (v!==version || turn!==generation) return;
         stage.replaceChildren();
-        if (data.draftHash!==d.draftHash) throw 409;
+        if (data.draftHash!==d.draftHash || (data.nextCursor && positions.has(data.nextCursor))) throw 409;
+        if (data.nextCursor) positions.add(data.nextCursor);
+        if (!data.items.length && data.nextCursor && skipped<8) {
+          return preview(part,data.nextCursor,positions,skipped+1,fromStart);
+        }
+        if (skipped) add(stage,'p','Lettura continuata dopo una pagina vuota.');
         errors?.replaceChildren();
         add(stage,'h3',({FILE:'Il file che uscirà',HELD:'Righe da decidere',OUT:'Righe escluse dalla regola o dalla tua scelta'})[part]);
-        if (!data.items.length) add(stage,'p','Nessuna riga.');
+        if (!data.items.length) add(stage,'p',data.nextCursor
+          ? 'Nessuna riga visibile in questa pagina. Continua con la pagina successiva.'
+          : cursor ? 'Nessun’altra riga visibile.' : 'Nessuna riga.');
         else if (part==='HELD') {
           add(stage,'p',validity+' I pulsanti di gruppo valgono per questa pagina.');
           const groups=new Map();
@@ -789,9 +796,9 @@ function internetNotice(parent,kind,count) {
           }
         } else table(stage,data,data.items,part);
         if (part==='OUT' && !input.rows?.length) add(stage,'p',validity);
-        if (data.nextCursor) button(stage,'Pagina successiva',()=>preview(part,data.nextCursor));
-        if (part==='FILE' && !cursor) viewed=true;
-        if (part==='OUT' && cursor===null) viewedOut=true;
+        if (data.nextCursor) button(stage,'Pagina successiva',()=>preview(part,data.nextCursor,positions,0,fromStart));
+        if (part==='FILE' && fromStart && (data.items.length || !data.nextCursor)) viewed=true;
+        if (part==='OUT' && fromStart && (data.items.length || !data.nextCursor)) viewedOut=true;
         confirmFile();
       } catch (e) {
         if (v!==version || turn!==generation) return;
@@ -799,7 +806,7 @@ function internetNotice(parent,kind,count) {
         confirmArea.replaceChildren();
         viewed=false;
         confirmFile();
-        failure(e,()=>preview(part,cursor),()=>choices(seen,[...decisions.values()],accepted));
+        failure(e,()=>preview(part,cursor,positions,skipped,fromStart),()=>choices(seen,[...decisions.values()],accepted));
       }
     }
     for (const [part,name] of [['FILE','Vedi il file'],['HELD','Righe da decidere'],['OUT','Righe escluse']]) {
@@ -834,6 +841,7 @@ function internetNotice(parent,kind,count) {
     if (page.history.length) {
       const history=add(actions,'details');
       add(history,'summary','Storia delle modifiche');
+        if (page.historyTruncated) add(history,'p','Sono mostrate solo le ultime 100 modifiche.');
       for (const item of page.history) add(history,'p',[date(item.at),item.actor==='UDP'?'Servizio dati':item.actor,
         labels[item.kind] || 'Modifica',item.reviewOffice?'Dubbio registrato nella pratica':''].filter(Boolean).join(' · '));
     }

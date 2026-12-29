@@ -9,6 +9,7 @@ import java.util.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import it.comune.trieste.ouf.onboarding.application.PageWindow;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -67,7 +68,11 @@ public class AuthorizationAdminService {
    audit("REGISTER_CAPABILITY",target,actor);
   }
  }
- public List<Map<String,Object>> capabilities(int limit,int offset){if(limit<1||limit>200||offset<0||offset>100000)throw new IllegalArgumentException("limit 1..200; offset 0..100000");return capabilities.list(limit,offset);}
+ public List<Map<String,Object>> capabilities(int limit,int offset){return capabilityPage(limit,offset).items();}
+ public PageWindow<Map<String,Object>> capabilityPage(int limit,int offset){
+  if(limit<1||limit>200||offset<0||offset>100000)throw new IllegalArgumentException("limit 1..200; offset 0..100000");
+  return PageWindow.of(capabilities.list(limit+1,offset),limit);
+ }
  public ActivePolicy activePolicy(Actor actor){
   Objects.requireNonNull(actor,"actor");
   var active=registry.active().orElseThrow(()->failure(HttpStatus.CONFLICT,"AUTH_ACTIVE_REQUIRED"));
