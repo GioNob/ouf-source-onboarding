@@ -191,7 +191,7 @@ test('CSV access uses header order, separate personal review and one final decis
   assert.ok(!open.checked && open.disabled);
 });
 
-test('CSV edits are grouped, replay the same key and load the attested card without approval',async()=>{
+test('CSV edits are grouped and the attested card is read without a second POST',async()=>{
   const script=view('workflow-review');
   const source=script.slice(script.indexOf('let accessTimer'),script.indexOf('function csvReview'));
   const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
@@ -213,7 +213,7 @@ test('CSV edits are grouped, replay the same key and load the attested card with
       requests.push({path,options});
       assert.ok(item.editing && item.article.inert);
       if(requests.length===1)return response(202,{state:'VERIFYING'});
-      return response(200,requests.length===2?reply:{card:next});
+      return requests.length===2?response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:'next'}):response(200,{card:next});
     }}};
   require('node:vm').runInNewContext(source,context);
   const rows=[{ordinal:0,box:{checked:true}},{ordinal:1,box:{checked:true},verified:{checked:true}}];
@@ -222,11 +222,11 @@ test('CSV edits are grouped, replay the same key and load the attested card with
   context.queueAccess(old,rows);
   assert.ok(item.editing);
   await timer();await timer();
-  assert.deepEqual(requests.map(r=>r.path),['api/first/access','api/first/access','api/next']);
+  assert.deepEqual(requests.map(r=>r.path),['api/first/access','api/first','api/next']);
   const first=requests[0].options;
   assert.equal(first.headers['X-CSRF'],'proof');
   assert.equal(first.headers['X-OUF-CSV-Personal-Checked'],'1');
-  assert.equal(first.body,requests[1].options.body);
+  assert.equal(requests[1].options.body,undefined);
   assert.deepEqual(JSON.parse(first.body),{commandKey:'key',configurationHash:'hash',expectedVersion:4,openOrdinals:[1]});
   assert.equal(cards.get('next').card,next);
   assert.deepEqual(ids,['next']);
@@ -272,6 +272,7 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
       async fetch(path,options){
         calls.push({path,options});
         // D-219 reads the proposal plan independently of the CSV card and its saved choices.
+        if(browser.termPlan && path.includes('/term-plan')) return browser.termPlan(path,options);
         if(!options.method && path.endsWith('/term-plan'))
           return response(200,{contract:'ouf.csv.term-plan.v1',state:'EDITING',version:0,columns:[],canEdit:true,canSearch:true,canPropose:true});
         return fetch(path,options);
@@ -1030,15 +1031,20 @@ test('a check that ended with the registry unavailable is a fault, not a check',
     assert.match(ui.fields.status.textContent,/Controllo in attesa/);
   }
 });
-test('choices refused as old on an unchanged card wait longer each time',async()=>{
+async function confirmAgain(ui) {
+  assert.equal(ui.timers.size,0);
+  const button=ui.nodes.findLast(n=>n.textContent==='Conferma di nuovo le scelte');
+  assert.ok(button,ui.fields.status.textContent);
+  button.onclick();
+  await ui.tick();
+}
+test('choices refused as old wait for the person after reading the unchanged card',async()=>{
   const ui=await page((path,options)=>options.method?response(412,{code:'THS_REVIEW_STALE_CARD'}):response(200,meaningData(2)));
   choose(ui,'meaning-0-0');choose(ui,'exclude-1');
-  let longest=0;
-  for (let i=0;i<12;i++) {
-    await ui.tick();
-    longest=Math.max(longest,[...ui.timers.values()][0] ?? 0);
-  }
-  assert.ok(longest>=300000,String(longest));
+  await ui.tick();await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.timers.size,0);
+  assert.match(ui.fields.status.textContent,/conferma di nuovo/);
 });
 test('meanings count faults separately from verification polls and respect Retry-After',async()=>{
   const replies=[response(412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'},'40'),
@@ -1065,7 +1071,10 @@ for (const id of [firstId,nextId]) test('meanings settle only after reading the 
   const ready=settledData(id);
   let count=0;
   const ui=await page((path,options)=>{
-    if (!options.method) return response(200,count && path.endsWith(id)?ready:meaningData(2));
+    if (!options.method) {
+      if(count && id===nextId && path.endsWith(firstId)) return response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:id});
+      return response(200,count && path.endsWith(id)?ready:meaningData(2));
+    }
     if (path.endsWith('/confirm')) return response(200,{state:'APPROVED'});
     if (++count===1 && id===nextId) return response(202,{state:'VERIFYING'});
     return id===nextId?success():response(200,{state:'IN_REVIEW',revision:1,version:4,challengeId:id,configurationHash:id});
@@ -1085,7 +1094,7 @@ for (const id of [firstId,nextId]) test('meanings settle only after reading the 
     assert.ok(ui.fields.approve.disabled);
     assert.match(ui.fields.status.textContent,/Sto controllando le tue scelte/);
     await ui.tick();
-    assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
+    assert.equal(posts(ui).length,1);
   }
   assert.equal(ui.context.location.searchParams.get('challenge'),id);
   assert.equal(ui.context.document.activeElement,meaningNode(ui,'exclude-1'));
@@ -1142,7 +1151,7 @@ test('meanings stale selection rebases only matching options, preserves concurre
   assert.ok(meaningNode(ui,'exclude-3').checked);
   assert.match(meaningNode(ui,'conflict-2').textContent,/Scegli di nuovo/);
   assert.equal(meaningNode(ui,'comment-3').value,'Da riesaminare');
-  await ui.tick();
+  await confirmAgain(ui);
   const rebased=JSON.parse(posts(ui)[1].options.body);
   assert.equal(rebased.expectedVersion,9);
   assert.deepEqual(rebased.columns.map(c=>c.ordinal),[1,3]);
@@ -1151,9 +1160,8 @@ test('meanings stale selection rebases only matching options, preserves concurre
 test('meanings resume the identical command through a lost response, hours offline and reload',async()=>{
   let attempts=0;
   const fetch=(path,options)=>{
-    if (!options.method) return response(200,meaningData());
+    if (!options.method) return attempts===1 && attempts++ ?response(429,{},'10800'):response(200,meaningData());
     if (++attempts===1) throw new TypeError();
-    if (attempts===2) return response(429,{},'10800');
     return savedDraft(5,1,5);
   };
   const ui=await page(fetch);
@@ -1162,11 +1170,13 @@ test('meanings resume the identical command through a lost response, hours offli
   const body=posts(ui)[0].options.body;
   assert.ok([...ui.timers.values()][0]>=5000);
   await ui.tick();
-  assert.equal(posts(ui)[1].options.body,body);
+  assert.equal(posts(ui).length,1);
   assert.doesNotMatch([...ui.storage.values()][0],/fresh-token|Altezza/);
   const restored=await page(fetch,ui.storage,ui.time());
   assert.deepEqual([...restored.timers.values()],[10800000]);
   await restored.tick();
+  assert.equal(posts(restored).length,0);
+  await confirmAgain(restored);
   assert.equal(posts(restored)[0].options.body,body);
   assert.equal(restored.storage.size,0);
 });
@@ -1183,14 +1193,16 @@ test('meanings explain refusal and never repeat a forbidden command',async()=>{
 test('meanings recover after eight hours with identical bytes and fresh reads',async()=>{
   let attempts=0,reads=0;
   const ui=await page((path,options)=>{
-    if (!options.method) {reads++;return response(200,meaningData());}
-    return ++attempts<=3?response(503,{},attempts===1?'28800':undefined):savedDraft(5,1,5);
+    if (!options.method) return attempts && ++reads<3?response(503,{}):response(200,meaningData());
+    return ++attempts===1?response(503,{},'28800'):savedDraft(5,1,5);
   });
   choose(ui,'exclude-4');await ui.tick();
   assert.deepEqual([...ui.timers.values()],[28800000]);
   for(let i=0;i<3;i++)await ui.tick();
-  assert.ok(ui.time()>28801000 && reads>=4);
-  assert.equal(attempts,4);
+  assert.ok(ui.time()>28801000 && reads>=3);
+  assert.equal(attempts,1);
+  await confirmAgain(ui);
+  assert.equal(attempts,2);
   assert.equal(new Set(posts(ui).map(p=>p.options.body)).size,1);
   assert.match(ui.fields.status.textContent,/salvate/);
   assert.equal(ui.timers.size,0);
@@ -1205,7 +1217,8 @@ for (const limit of ['time','attempts']) test('ripresa dopo 48 ore e soglia '+li
     ui.storage.set(key,JSON.stringify(job));
   } else assert.equal([...ui.timers.values()][0],86400000);
   const reopened=await page((path,o)=>o.method?savedDraft(5,1,5):response(200,meaningData()),ui.storage,ui.time()+48*3600000);
-  assert.equal(posts(reopened).length,1);
+  assert.equal(posts(reopened).length,0);
+  await confirmAgain(reopened);
   assert.equal(posts(reopened)[0].options.body,posts(ui)[0].options.body);
 });
 for(const [name,bad] of [['non-JSON',{...response(200),async json(){throw new SyntaxError();}}],
@@ -1215,7 +1228,8 @@ test('meanings retry '+name+' after rereading',async()=>{
   const ui=await page((path,options)=>!options.method?response(200,meaningData()):++attempts===1?bad:savedDraft(5,1,5));
   choose(ui,'exclude-4');await ui.tick();await ui.tick();
   const api='api/'+firstId;
-  assert.deepEqual(ui.calls.map(c=>c.path),[api,api+'/term-plan',api+'/meanings',api,api+'/meanings']);
+  assert.deepEqual(ui.calls.map(c=>c.path),[api,api+'/term-plan',api+'/meanings',api,api+'/term-plan']);
+  await confirmAgain(ui);
   assert.equal(posts(ui)[1].options.body,posts(ui)[0].options.body);
   assert.match(ui.fields.status.textContent,/salvate/);
 });
@@ -1282,7 +1296,7 @@ test('meanings keep an edit made during the check: '+name,async()=>{
   assert.equal(/altra finestra/.test(meaningNode(ui,'conflict-2').textContent),elsewhere);
   assert.equal(meaningNode(ui,'public-2').checked,!elsewhere);
   if (elsewhere) return assert.equal(ui.timers.size,0);
-  await ui.tick();
+  await confirmAgain(ui);
   const last=posts(ui).at(-1);
   assert.equal(last.path,'api/'+nextId+'/meanings');
   assert.equal(JSON.parse(last.options.body).columns[2].open,true);
@@ -1472,10 +1486,12 @@ test('meanings only resume after fresh sign-in and keep the original command',as
   assert.equal(ui.timers.size,0);
   const original=JSON.parse([...ui.storage.values()][0]);
   const resumed=await page((path,options)=>options.method?response(503,{}):response(200,meaningData()),ui.storage,ui.time());
+  assert.equal(posts(resumed).length,0);
+  await confirmAgain(resumed);
   assert.equal(posts(resumed)[0].options.body,original.body);
   const pending=JSON.parse([...resumed.storage.values()][0]);
   assert.ok(!('deadline' in pending));
-  assert.equal(pending.attempts,original.attempts+1);
+  assert.equal(pending.attempts,1);
 });
 test('meanings without opening permission cannot carry an earlier public choice',async()=>{
   const data=meaningData(3);
@@ -1498,6 +1514,8 @@ test('meanings recover a conflict returned while reconciling a command after rel
   await ui.tick();
   const resumed=await page((path,options)=>options.method?
     response(422,{code:'CSV_MEANING_CONFLICT',ordinals:[1,2]}):response(200,meaningData(3)),ui.storage,ui.time());
+  assert.equal(posts(resumed).length,0);
+  await confirmAgain(resumed);
   assert.equal(posts(resumed)[0].options.body,posts(ui)[0].options.body);
   assert.equal(resumed.timers.size,0);
   assert.ok(meaningNode(resumed,'private-1')?.checked && meaningNode(resumed,'private-2')?.checked);
@@ -1980,37 +1998,34 @@ for (const fault of ['status','selection']) test('access refuses a fresh card wi
   await ui.fields.approve.onclick();
   assert.equal(ui.calls.length,3);
 });
-test('503 after acceptance, reload with stale challenge and fresh CSRF, same command, no confirmation',async()=>{
+test('503 after acceptance, reload follows the replacement using only reads',async()=>{
   let accepted=false;
   const ui=await page(path=>{
-    if(!path.endsWith('access'))return response(200,reviewData());
+    if(!accepted && !path.endsWith('access'))return response(200,reviewData());
     if(accepted)return response(503,{},'180');
     accepted=true;return response(202,{state:'VERIFYING'});
   });
   await ui.edit();await ui.tick();
   assert.ok([...ui.timers.values()][0]>=180000);
   assert.doesNotMatch(JSON.stringify([...ui.storage]),/fresh-token|titolo/);
-  const resumed=await page(path=>path.endsWith(firstId)?response(412,{code:'THS_REVIEW_STALE_CARD',
-    csrfHeader:'X-CSRF',csrfToken:'renewed'}):path.endsWith('access')?success():response(200,reviewData(nextId,true)),ui.storage,ui.time());
-  assert.ok(!resumed.calls.some(c=>c.options.method==='POST'));
+  const resumed=await page(recovered,ui.storage,ui.time());
   await resumed.tick();
-  const post=resumed.calls.find(c=>c.options.method==='POST');
-  assert.equal(post.options.body,ui.calls[1].options.body);
-  assert.equal(post.options.headers['X-CSRF'],'renewed');
+  assert.ok(!resumed.calls.some(c=>c.options.method==='POST'));
   assert.equal(resumed.calls.at(-1).path,'api/'+nextId);
   assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
   assert.equal(resumed.storage.size,0);
 });
 test('access wait survives reload, refusal stops retries',async()=>{
   for(const status of [503,403]){
-    const fetch=path=>path.endsWith('access')?response(status,{},'5'):response(200,reviewData());
+    let first=true;
+    const fetch=()=>{if(first){first=false;return response(200,reviewData());}return response(status,{},'5');};
     const ui=await page(fetch);await ui.edit();
     if(status===503){
       for(let i=0;i<130;i++) await ui.tick();
       assert.equal([...ui.timers.values()][0],900000);
       const reload=await page(recovered,ui.storage,ui.time()+48*3600000);
       assert.equal(reload.storage.size,0);
-      assert.equal(reload.calls[1].options.body,ui.calls[1].options.body);
+      assert.equal(posts(reload).length,0);
     } else assert.equal(ui.timers.size,0);
   }
 });
@@ -2041,27 +2056,26 @@ for (const name of ['128-01-local','128-02-composite','128-03-property']) {
   });
 }
 
-const reconciliation=['api/'+firstId,'api/'+firstId+'/access','api/'+nextId];
-const recovered=path=>path.endsWith(firstId)?response(200,reviewData()):
-  path.endsWith('access')?success():response(200,reviewData(nextId,true));
+const reconciliation=['api/'+firstId,'api/'+nextId];
+const recovered=path=>path.endsWith(firstId)?response(412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:nextId}):
+  response(200,reviewData(nextId,true));
 const saved=ui=>JSON.parse(ui.storage.get('ouf-csv-access-v1:'+firstId));
 async function pendingAccess() {
-  const ui=await page(path=>path.endsWith('access')?new Promise(()=>{}):recovered(path));
+  const ui=await page(path=>path.endsWith('access')?new Promise(()=>{}):response(200,reviewData()));
   await ui.edit();
   return ui;
 }
 async function checkRecovery(ui) {
-  const accepted=saved(ui)?.receipt;
   const resumed=await page(recovered,ui.storage,ui.time());
-  assert.deepEqual(resumed.calls.map(c=>c.path),accepted?[reconciliation[0],reconciliation[2]]:reconciliation);
-  if (!accepted) assert.equal(resumed.calls[1].options.body,ui.calls[1].options.body);
+  assert.deepEqual(resumed.calls.map(c=>c.path),reconciliation);
+  assert.equal(posts(resumed).length,0);
   assert.equal(resumed.storage.size,0);
   assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
 }
 test('reload reconciles an in-flight POST',async()=>checkRecovery(await pendingAccess()));
 for(const code of ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED','CSV_PROPERTY_ACCESS_CONFLICT'])
   test('a rejected selection can be corrected without replaying '+code,async()=>{
-    const ui=await page(path=>path.endsWith('access')?response(422,{code}):recovered(path));
+    const ui=await page(path=>path.endsWith('access')?response(422,{code}):response(200,reviewData()));
     await ui.edit();
     assert.equal(ui.storage.size,0);
     assert.equal(ui.timers.size,0);
@@ -2093,8 +2107,7 @@ for(const [index,path] of reconciliation.entries()) {
     await waiting.tick();
     assert.equal(waiting.storage.size,0);
     assert.ok(waiting.box().checked && !waiting.fields.approve.disabled);
-    for (const call of waiting.calls.filter(c=>c.options.method==='POST'))
-      assert.equal(call.options.body,before.body);
+    assert.equal(posts(waiting).length,0);
   });
   for(const [cause,failure] of [
     ['denied',response(403,{},'180')],
@@ -2840,4 +2853,99 @@ test('sette risposte con conflitto alle colonne 5 e 6: una sola indicazione e il
   const link=ui.nodes.findLast(n=>n.parent===ui.fields.approvalReason);
   link.onclick();
   assert.equal(ui.context.document.activeElement.id,'column-4');
+});
+
+test('accesso colonne · risposta illeggibile seguita dalla scheda verificata, senza reinvio',async()=>{
+  let sent=false;
+  const ui=await page(path=>{
+    if(sent)return recovered(path);
+    if(!path.endsWith('/access'))return response(200,reviewData());
+    sent=true;
+    return {...response(200),async json(){throw new SyntaxError();}};
+  });
+  await ui.edit();
+  await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.deepEqual(ui.calls.slice(-2).map(c=>c.path),reconciliation);
+  assert.ok(ui.box().checked);
+});
+test('accesso colonne · conferma esplicita sullo stesso contenuto conserva la chiave',async()=>{
+  const ui=await page(path=>path.endsWith('/access')?response(503,{}):response(200,reviewData()));
+  await ui.edit();await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.match(ui.fields.status.textContent,/conferma di nuovo/);
+  await ui.edit();
+  assert.equal(posts(ui).length,2);
+  assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
+});
+
+const termView=extra=>response(200,{contract:'ouf.csv.term-plan.v1',version:7,originalChallenge:firstId,...extra});
+test('piano · la vecchia pagina segue lo stop MCP senza avanzare ancora',async()=>{
+  let destination;
+  const location=new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId);
+  location.replace=url=>destination=url;
+  const ui=await page(()=>response(412,{code:'THS_REVIEW_STALE_CARD',csrfHeader:'X-Test',csrfToken:'fixture'}),
+    new Map(),1000,firstId,{location,termPlan:()=>termView({state:'CANCELLED',targetStop:'INCOMPATIBLE',replacementChallengeId:nextId})});
+  assert.equal(destination,'?challenge='+nextId);
+  assert.equal(posts(ui).length,0);
+});
+for(const [targetStop,action] of [['INCOMPATIBLE',/Scegli un altro significato/],['CATALOG_CHANGED',/Ricontrolla le scelte/],
+  ['VERIFICATION_FAILED',/Controlla la pratica e i permessi/]])
+test('piano · la nuova scheda restituisce la scelta alla persona per '+targetStop,async()=>{
+  const ui=await page(()=>response(200,meaningData(2,nextId)),new Map(),1000,nextId,{
+    termPlan:()=>termView({state:'CANCELLED',canEdit:true,targetStop,replacementChallengeId:nextId})});
+  assert.match(ui.nodes.map(n=>n.textContent).join(' '),action);
+  assert.equal(ui.timers.size,0);
+  assert.equal(posts(ui).length,0);
+});
+test('piano · decisione già pubblicata e scheda diversa non inviano nuove scelte',async()=>{
+  const ui=await page(()=>response(200,meaningData(2,nextId)),new Map(),1000,nextId,{
+    termPlan:()=>termView({state:'CANCELLED',detached:true,published:true,canEdit:true})});
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.match(text,/Significati pubblicati.*Verifica le colonne/);
+  assert.doesNotMatch(text,/Proposta interrotta/);
+  assert.equal(ui.timers.size,0);
+  assert.equal(posts(ui).length,0);
+});
+test('piano · ricevuta mancante, conferma manuale e poi sola lettura dopo il guasto',async()=>{
+  const ui=await page(()=>response(200,meaningData(2)),new Map(),1000,firstId,{
+    termPlan:(path,options)=>options.method?response(503,{}):termView({state:'PREPARING',canPropose:true,reason:'CONFIRM_RETRY'})});
+  assert.equal(ui.timers.size,0);
+  ui.nodes.findLast(n=>n.textContent==='Conferma di nuovo la preparazione').onclick();
+  await flush();await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.ok(JSON.parse(posts(ui)[0].options.body).confirmRetry);
+  assert.equal(ui.calls.at(-1).path,'api/'+firstId+'/term-plan');
+  assert.equal(ui.timers.size,0);
+});
+
+test('piano · la risposta arriva alla scheda originaria già sostituita',async()=>{
+  let reloads=0;
+  const location=new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId);
+  location.reload=()=>reloads++;
+  const ui=await page(()=>response(200,meaningData(2)),new Map(),1000,firstId,{
+    location,termPlan:(path,o)=>o.method?
+      termView({state:'CANCELLED',version:8,detached:true,published:true,canEdit:true}):
+      termView({state:'PUBLISHING',reconciling:true,canReview:true})});
+  await ui.tick();
+  assert.equal(reloads,1);
+  assert.deepEqual(posts(ui).map(c=>c.path),['api/'+firstId+'/term-plan/advance']);
+});
+test('scelta parziale già registrata dopo una risposta persa, senza nuova conferma',async()=>{
+  let saved;
+  const ui=await page((path,o)=>{
+    if(o.method){saved=JSON.parse(o.body);throw new TypeError();}
+    const data=meaningData(5);
+    if(saved){
+      const {ordinal,...choice}=saved.columns[0];
+      data.card.meaningReview.columns[ordinal].choice=choice;
+      data.card.meaningReview.confirmed=1;
+      data.card.lockVersion++;
+    }
+    return response(200,data);
+  });
+  choose(ui,'exclude-4');await ui.tick();await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(ui.timers.size,0);
+  assert.match(ui.fields.status.textContent,/salvate/);
 });

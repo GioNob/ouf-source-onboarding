@@ -184,3 +184,86 @@ test('un controllo ancora in corso dopo 48 ore mantiene il passo lento alla riap
   open().pollDelay('job',null);
   assert.equal(store.size,0);
 });
+
+test('ogni pagina THS elimina il contenuto su diniego anche con una risposta tardiva',async()=>{
+  const fs=require('node:fs');
+  const files=fs.readdirSync('src/main/resources/ths');
+  const pages=files.filter(f=>f.endsWith('.js') && !['session.js','transport.js','reload.js'].includes(f));
+  for(const html of files.filter(f=>f.endsWith('.html') && f!=='open-data.html')) {
+    const page=asset(html).toString();
+    assert.match(page,/<main[ >]/,html);
+    assert.doesNotMatch(page,/<script(?![^>]*\bsrc=)/i,html);
+  }
+  for(const name of pages) {
+    const script=(name==='open-data.js'?asset('published-data.js')+'\n;':'')+asset(name);
+    assert.ok(script.startsWith(asset('session.js').toString()),name);
+    assert.doesNotMatch(script.slice(asset('session.js').toString().length),/(?<!ThsSession\.)\bfetch\s*\(|XMLHttpRequest|sendBeacon/,name);
+    for(const status of [401,403]) {
+      const main={textContent:'SENTINEL VALUE_001',replaceChildren(){this.textContent='';}};
+      let finish;
+      const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+        location:{},AbortSignal,document:{querySelector:()=>main},
+        fetch:url=>url==='slow'?new Promise(resolve=>finish=resolve):new Response(null,{status})
+      });
+      const late=session.fetch('slow').then(r=>{if(r.ok)main.textContent='late';},()=>{});
+      await session.read('page');
+      assert.equal(main.textContent,'',name);
+      assert.equal(main.hidden,true,name);
+      finish(new Response('late'));
+      await late;
+      session.turn('review');
+      assert.equal(main.textContent,'',name);
+      assert.notEqual(session.state,'person',name);
+    }
+  }
+});
+
+test('una sezione in pausa non impedisce di verificare le altre',async()=>{
+  const calls=[];
+  const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    location:{},AbortSignal,document:{},fetch:url=>{
+      calls.push(url);
+      return url==='discovery'?new Promise(()=>{}):new Response(null,{status:403});
+    }
+  });
+  session.read('discovery');
+  session.monitor(()=>session.read('quarantine'));
+  await session.refresh();
+  assert.deepEqual(calls,['discovery','quarantine']);
+});
+
+test('una scrittura incerta richiede prima una lettura riuscita',async()=>{
+  let calls=0;
+  const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    location:{},AbortSignal,document:{},fetch:async()=>new Response(null,{status:[503,503,200,200][calls++]})
+  });
+  const send=()=>session.fetch('save',{method:'POST'});
+  await send();
+  await assert.rejects(send);
+  await session.fetch('state');
+  await assert.rejects(send);
+  await session.read('state');
+  assert.equal((await send()).ok,true);
+  assert.equal(calls,4);
+});
+
+test('letture estranee, anteprime e JSON illeggibile non confermano una scrittura incerta',async()=>{
+  let answer;
+  const session=vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    location:{},AbortSignal,document:{},fetch:async()=>answer
+  });
+  const send=()=>session.fetch('save',{method:'POST',owner:'publication'});
+  answer=new Response(null,{status:503});
+  await send();
+  answer=Response.json({});
+  await session.read('different',{owner:'file'});
+  await assert.rejects(send);
+  await session.fetch('preview',{method:'POST',observation:true,owner:'publication'});
+  await assert.rejects(send);
+  answer=new Response('{',{headers:{'Content-Type':'application/json'}});
+  await session.read('state',{owner:'publication'}).catch(()=>{});
+  await assert.rejects(send);
+  answer=Response.json({status:'PENDING'});
+  await session.read('state',{owner:'publication'});
+  assert.ok((await send()).ok);
+});

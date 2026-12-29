@@ -12,11 +12,13 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** Owner-local profiling transitions; reuse the finite session model of managed readiness. */
+/** The grant expires before activation. Transient waits after activation keep the same session. */
 @Component
 public class ManagedProfileJobs {
+  public static final String RECOVERY_PROFILE="managed-profile-continuous.v2";
+  public static final int START_WITHIN_SECONDS=900;
   public record BudgetDecision(long expectedVersion,long expectedGeneration,String inputBindingHash,
-      String reviewHash,String commandKey,String reason,int maximumAttempts,int maximumElapsedSeconds){}
+      String reviewHash,String commandKey,String reason,String profile,int startWithinSeconds){}
   public record Resume(long expectedVersion,long expectedGeneration,String inputBindingHash,UUID sessionId){}
   public record Cancel(long expectedVersion,long expectedGeneration,String inputBindingHash,String commandKey,String reason){}
   @FunctionalInterface public interface Quarantine {void apply(UUID asset,UUID job,String code,String detail);}
@@ -142,9 +144,9 @@ public class ManagedProfileJobs {
     out.put("expectedVersion",j.get("lock_version"));out.put("expectedGeneration",j.get("generation"));out.put("inputBindingHash",binding(a));out.put("reviewHash",reviewHash(j,a,q));
     out.put("contentHash",a.get("content_hash"));out.put("sizeBytes",a.get("size_bytes"));out.put("mediaType",a.get("media_type"));out.put("uploadedAt",a.get("created_at").toString());
     out.put("lastFailureCategory",Set.of("Gateway object read failed with status 401","Gateway object read failed with status 403").contains(String.valueOf(j.get("last_error")))?"OBJECT_READ_FORBIDDEN":Objects.toString(j.get("failure_class"),"UNCLASSIFIED"));
-    out.put("profile","managed-profile-recovery.v1");out.put("maximumAttempts",3);out.put("maximumElapsedSeconds",900);
+    out.put("profile",RECOVERY_PROFILE);out.put("startWithinSeconds",START_WITHIN_SECONDS);
     out.put("budgetAvailableToGrant",inputCurrent&&eligible(j,q)&&(s.isEmpty()||!"ACTIVE".equals(s.get("state"))||!n.isBefore(instant(s.get("expires_at")))));
-    out.put("canResume",inputCurrent&&!s.isEmpty()&&"ACTIVE".equals(s.get("state"))&&s.get("activated_at")==null&&n.plusSeconds(90).isBefore(instant(s.get("expires_at")))&&eligible(j,q));
+    out.put("canResume",inputCurrent&&!s.isEmpty()&&"ACTIVE".equals(s.get("state"))&&s.get("activated_at")==null&&n.isBefore(instant(s.get("expires_at")))&&eligible(j,q));
     out.put("canCancel",!Set.of("SUCCEEDED","CANCELLED").contains(j.get("state")));
     if(!s.isEmpty()){out.put("sessionId",s.get("session_id"));out.put("sessionState",s.get("state"));out.put("sessionExpiresAt",s.get("expires_at").toString());out.put("sessionBaseAttempts",s.get("base_attempts"));out.put("decisionRef",s.get("decision_ref"));out.put("sessionUsedAttempts",number(j,"attempts")-base(s));}
     out.put("history",db.sql("select job_version,generation,cumulative_attempts,event_type,safe_code,created_at from ouf_onboarding.managed_profile_event where job_id=:j order by job_version desc limit 16").param("j",job).query().listOfRows());
@@ -157,14 +159,14 @@ public class ManagedProfileJobs {
   private void expected(Map<String,Object> j,Map<String,Object> a,long version,long generation,String hash){require(number(j,"lock_version")==version&&number(j,"generation")==generation&&binding(a).equals(hash),"ONB_PROFILE_STALE_REVIEW");}
   public Map<String,Object> grant(UUID assetId,UUID job,String tenant,String subject,BudgetDecision d){return tx.execute(status->{
     require(d!=null,"ONB_PROFILE_DECISION_INVALID");decisionValues(d.expectedVersion(),d.expectedGeneration(),d.inputBindingHash(),d.commandKey(),d.reason());
-    require(d.maximumAttempts()==3&&d.maximumElapsedSeconds()==900,"ONB_PROFILE_DECISION_INVALID");
+    require(RECOVERY_PROFILE.equals(d.profile())&&d.startWithinSeconds()==START_WITHIN_SECONDS,"ONB_PROFILE_DECISION_INVALID");
     commandLock(tenant,subject,d.commandKey());var j=row(assetId,job,true);var a=asset(assetId);String fingerprint=hashes.of(d);
     var prior=db.sql("select * from ouf_onboarding.managed_profile_budget_session where tenant_id=:t and subject_id=:s and command_key=:k")
         .param("t",tenant).param("s",subject).param("k",d.commandKey()).query().listOfRows().stream().findFirst();
     if(prior.isPresent()){require(job.equals(prior.get().get("job_id"))&&fingerprint.equals(prior.get().get("request_hash")),"ONB_PROFILE_COMMAND_CONFLICT");var receipt=new LinkedHashMap<>(card(assetId,job));receipt.put("reconciledSessionId",prior.get().get("session_id"));return receipt;}
     expected(j,a,d.expectedVersion(),d.expectedGeneration(),d.inputBindingHash());require(j.get("input_binding_hash")==null||binding(a).equals(j.get("input_binding_hash")),"ONB_PROFILE_INPUT_RECONCILIATION_REQUIRED");var q=quarantine(assetId,job);var s=session(j);
     require(reviewHash(j,a,q).equals(d.reviewHash()),"ONB_PROFILE_STALE_REVIEW");
-    require(eligible(j,q)&&(s.isEmpty()||!"ACTIVE".equals(s.get("state"))||!now().isBefore(instant(s.get("expires_at"))))&&number(j,"attempts")<=Integer.MAX_VALUE-3,"ONB_PROFILE_RECOVERY_RECONCILIATION_REQUIRED");
+    require(eligible(j,q)&&(s.isEmpty()||!"ACTIVE".equals(s.get("state"))||!now().isBefore(instant(s.get("expires_at"))))&&number(j,"attempts")<Integer.MAX_VALUE,"ONB_PROFILE_RECOVERY_RECONCILIATION_REQUIRED");
     // One retained job per operation: the historical one (NULL) or one XLSX operation (V48, task-62f).
     require(db.sql("select count(*) from ouf_onboarding.file_profile_job where asset_id=:a and operation_key is not distinct from cast(:o as text)").param("a",assetId).param("o",j.get("operation_key")).query(Long.class).single()==1,"ONB_PROFILE_HISTORY_RECONCILIATION_REQUIRED");
     if(!s.isEmpty()&&"ACTIVE".equals(s.get("state")))db.sql("update ouf_onboarding.managed_profile_budget_session set state='EXHAUSTED' where session_id=:s and state='ACTIVE'").param("s",s.get("session_id")).update();
@@ -172,11 +174,12 @@ public class ManagedProfileJobs {
     db.sql("""
         insert into ouf_onboarding.managed_profile_budget_session(session_id,job_id,asset_id,tenant_id,subject_id,command_key,
           request_hash,input_binding_hash,decision_ref,reason,profile,base_attempts,prior_job,prior_session_id,prior_quarantine_id,
-          issued_job_version,issued_generation,maximum_attempts,maximum_elapsed_seconds,issued_at,expires_at,state)
-        select :id,j.job_id,j.asset_id,:tenant,:subject,:key,:hash,:binding,:decision,:reason,'managed-profile-recovery.v1',
-          j.attempts,to_jsonb(j),j.recovery_session_id,:quarantine,j.lock_version+1,j.generation+1,3,900,n.now,n.now+interval '900 seconds','ACTIVE'
+          issued_job_version,issued_generation,start_within_seconds,issued_at,expires_at,state)
+        select :id,j.job_id,j.asset_id,:tenant,:subject,:key,:hash,:binding,:decision,:reason,:profile,
+          j.attempts,to_jsonb(j),j.recovery_session_id,:quarantine,j.lock_version+1,j.generation+1,:window,n.now,n.now+:window * interval '1 second','ACTIVE'
         from ouf_onboarding.file_profile_job j cross join(select clock_timestamp() now)n where j.job_id=:j
         """).param("id",id).param("tenant",tenant).param("subject",subject).param("key",d.commandKey()).param("hash",fingerprint).param("binding",d.inputBindingHash())
+        .param("profile",d.profile()).param("window",d.startWithinSeconds())
         .param("decision",decision).param("reason",d.reason().strip()).param("quarantine",q.get("quarantine_id")).param("j",job).update();
     // Grant only: retain FAILED, attempts, timestamps and the original failure. No job is queued here.
     db.sql("update ouf_onboarding.file_profile_job set recovery_session_id=:s,input_binding_hash=:binding,generation=generation+1,lock_version=lock_version+1 where job_id=:j")
@@ -187,9 +190,10 @@ public class ManagedProfileJobs {
     require(!s.isEmpty()&&d.sessionId().equals(s.get("session_id"))&&subject.equals(s.get("subject_id"))&&tenant.equals(s.get("tenant_id"))&&binding(a).equals(d.inputBindingHash())&&binding(a).equals(s.get("input_binding_hash"))&&binding(a).equals(j.get("input_binding_hash")),"ONB_PROFILE_SESSION_MISMATCH");
     if(s.get("resume_request_hash")!=null){require(fingerprint.equals(s.get("resume_request_hash")),"ONB_PROFILE_COMMAND_CONFLICT");return card(assetId,job);}
     expected(j,a,d.expectedVersion(),d.expectedGeneration(),d.inputBindingHash());
-    require("ACTIVE".equals(s.get("state"))&&now().plusSeconds(90).isBefore(instant(s.get("expires_at")))&&eligible(j,quarantine(assetId,job)),"ONB_PROFILE_RECOVERY_RECONCILIATION_REQUIRED");
-    release.run();db.sql("update ouf_onboarding.managed_profile_budget_session set activated_at=clock_timestamp(),resume_request_hash=:hash where session_id=:s and state='ACTIVE'")
-        .param("hash",fingerprint).param("s",d.sessionId()).update();
+    require("ACTIVE".equals(s.get("state"))&&now().isBefore(instant(s.get("expires_at")))&&eligible(j,quarantine(assetId,job)),"ONB_PROFILE_RECOVERY_RECONCILIATION_REQUIRED");
+    release.run();
+    require(db.sql("update ouf_onboarding.managed_profile_budget_session set activated_at=statement_timestamp(),resume_request_hash=:hash where session_id=:s and state='ACTIVE' and activated_at is null and statement_timestamp()<expires_at")
+        .param("hash",fingerprint).param("s",d.sessionId()).update()==1,"ONB_PROFILE_RECOVERY_RECONCILIATION_REQUIRED");
     db.sql("update ouf_onboarding.file_profile_job set state='READY',completed_at=null,claimed_by=null,lease_until=null,next_attempt_at=clock_timestamp(),generation=generation+1,lock_version=lock_version+1,updated_at=clock_timestamp() where job_id=:j")
         .param("j",job).update();event(job,"RESUMED","ONB_PROFILE_HUMAN_RESUME",subject,tenant,null,null,(UUID)s.get("decision_ref"));return card(assetId,job);
   });}

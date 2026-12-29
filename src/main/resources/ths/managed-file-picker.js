@@ -136,6 +136,10 @@ async function checkUpload() {
       }
       return unlock('Ricevuta scaduta. Scegli il file da caricare.');
     }
+    if (uploadStatus==='NOT_STARTED' && uncertain) {
+      transition('NOT_STARTED');
+      return unlock('Il file non risulta inviato. Controlla il file e conferma di nuovo il caricamento.');
+    }
     if (uploadStatus==='REJECTED') {
       transition('REJECTED');
       return unlock('File non registrato. Puoi scegliere il file corretto.');
@@ -284,7 +288,7 @@ if (excel) {
   header.oninput=changed;
   header.onchange=()=>form.requestSubmit();
 }
-// Preview is read-only. Only a proven refusal can repeat a submission.
+// Preview is read-only. Confirmed uploads never repeat on a timer.
 async function readerRequest(path,options,key,confirming=!!options.headers['X-Excel-Choice']) {
   const slot='ouf-file-reader-v1:'+key;
   let job;
@@ -301,7 +305,7 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
   for (;;) {
     if (job.due>Date.now()) {
       retrying=true;
-      status.textContent=confirming?'Servizio occupato o in avvio. Riprovo automaticamente lo stesso invio.':'Lettore occupato o non disponibile. Riprovo automaticamente.';
+      status.textContent='Lettore occupato o non disponibile. Riprovo automaticamente.';
       ThsSession.turn('retry',status.textContent);
       const resume=await new Promise(resolve=>{
         const timer=setTimeout(()=>resolve(true),job.due-Date.now());
@@ -331,7 +335,7 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
     try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
     let response, data;
     try {
-      response=await ThsSession.fetch(path,{...options,
+      response=await ThsSession.fetch(path,{...options,observation:!confirming,
         signal:globalThis.AbortSignal?.timeout(65000)},true);
       if (!confirming && response.ok) data=await response.json();
     } catch (error) {
@@ -344,18 +348,19 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
       ThsSession.turn('file',status.textContent);
       return null;
     }
-    const startup=response?.status===503 && response.headers?.get?.('X-OUF-Startup')==='waiting';
-    const wait=confirming
-      ? startup || response.status===429 && ['ONB_EXCEL_BUSY','ONB_SHP_BUSY'].includes((await response.json().catch(()=>null))?.code)
-      : !response || ThsSession.temporary(response.status);
+    // Even a startup refusal returns to the receipt check and the person.
+    const wait=!confirming && (!response || ThsSession.temporary(response.status));
     if (!wait) {
+      if(confirming && (response.status===429 || response.status===503)) {
+        const after=response.headers?.get?.('Retry-After');
+        const delay=/^\d+$/.test(after)?1000*Number(after):Date.parse(after)-Date.now();
+        if(delay>0) {
+          status.textContent='Attendo di verificare la ricevuta del caricamento.';
+          await new Promise(resolve=>setTimeout(resolve,delay));
+        }
+      }
       try { sessionStorage.removeItem(slot); } catch { /* Tab only. */ }
       return confirming || !response.ok ? response : {ok:true,status:response.status,data};
-    }
-    if (confirming) {
-      transition('NOT_STARTED');
-      const version=response.headers?.get?.('X-Upload-Version');
-      if (handoff && version) options.headers['X-Upload-Version']=version;
     }
     const hint=response?.headers?.get('Retry-After');
     const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;

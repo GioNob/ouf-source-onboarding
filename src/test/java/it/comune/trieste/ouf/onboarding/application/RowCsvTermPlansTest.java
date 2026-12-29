@@ -180,4 +180,48 @@ class RowCsvTermPlansTest {
     changed.putArray("columns").add(path.p.withObject("/columns/0").put("label","Nuovo nome"));
     assertEquals("EDITING",service().handle(actor,challenge,"save",RowCsvTermCommands.payload(changed),remote).get("state").asText());
   }
+
+  @Test void firstPublicationIsNotThePinForASecondFile() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    var first=path.server.cases.get("published-3").at("/response/terms/0");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    var body=request().put("ordinal",1).put("refresh",true);
+    body.set("revisionId",first.get("revisionId"));
+    service().handle(actor,challenge,"save",RowCsvTermCommands.payload(body),remote);
+    var page=JSON.createObjectNode();
+    page.putArray("missing");
+    page.putArray("terms").add(first);
+    when(remote.published(List.of(first.get("revisionId").asText()))).thenReturn(page);
+    var current=UUID.randomUUID().toString();
+    when(csv.requestTargets(eq(actor),eq(context),any())).thenAnswer(call->{
+      ObjectNode targets=call.getArgument(2);
+      assertFalse(targets.has("publicationSetId"),"only the current catalog lookup can pin the selection");
+      targets.put("publicationSetId",current);
+      return mock(Runnable.class);
+    });
+    assertTrue(advance(remote).path("awaitingCsv").asBoolean());
+    assertEquals(current,journal.at("/meaningTargets/publicationSetId").asText());
+    assertEquals(first.get("revisionId"),journal.at("/meaningTargets/columns/0/revisionId"));
+    verify(remote,never()).command(any(),any(),any());
+  }
+
+  @Test void replacedCsvReconcilesOriginalDecisionWithoutApplyingItToNewColumns() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    seed(path.p.put("sent",true));
+    journal.put("challenge",UUID.randomUUID().toString()).put("practiceVersion",0);
+    when(csv.termPermission(actor,"review","READ")).thenReturn(false);
+    assertThrows(SecurityException.class,()->advance(path.server.gateway));
+    when(csv.termPermission(actor,"review","READ")).thenReturn(true);
+    when(csv.termPermission(actor,"publish","COMMAND")).thenReturn(false);
+    path.server.queue.add("card-DECIDED-APPROVED");
+    var result=advance(path.server.gateway);
+    assertTrue(result.path("published").asBoolean());
+    assertTrue(result.path("canEdit").asBoolean());
+    assertFalse(result.has("awaitingCsv"));
+    assertTrue(journal.has("decisionProof"));
+    verify(csv,never()).requestTargets(any(),any(),any());
+    assertTrue(path.server.queue.isEmpty());
+  }
 }

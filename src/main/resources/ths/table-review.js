@@ -338,6 +338,11 @@
 
   async function request(url, options) {
     const response = await (options?.method ? ThsSession.fetch : ThsSession.read)(url, {credentials: 'same-origin', cache: 'no-store', ...options});
+    if ([401,403].includes(response.status)) {
+      card=semantic=csrf=null;
+      $('view').hidden=true;
+      for (const id of ['class-content','columns','semantic-content','receipt','page-label']) $(id).replaceChildren();
+    }
     const data = await response.json().catch(() => null);
     if (response.ok && data) return data;
     if (response.ok) throw new Error('Risposta incompleta.');
@@ -394,7 +399,7 @@
           if (result.tableRevision !== card.revision) throw new Error('La mappatura è cambiata. Aggiorna la scheda.');
           semantic = result.semantic;
           decisionBytes = result.decisionBytes;
-        } catch (failure) { error = failure; }
+        } catch (failure) { if ([401,403].includes(failure.httpStatus)) throw failure; error = failure; }
       }
       renderSemantic(error);
       if (semantic?.card?.status === 'DECIDED' || card.semanticReviewRequired === false) $('receipt').hidden = true;

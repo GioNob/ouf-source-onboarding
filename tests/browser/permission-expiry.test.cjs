@@ -94,9 +94,17 @@ for(const batch of [false,true])for(const scenario of ['committed','pending','ch
   get('checked').checked=true;
   get('decision').onsubmit({preventDefault(){}});
   await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual(calls,['pending','database','configuration','48 ore'].includes(scenario)?['GET','POST','GET','POST']:['GET','POST','GET']);
+  assert.deepEqual(calls,['GET','POST','GET']);
   if(scenario==='48 ore')assert.equal(time,Date.parse('2026-12-01T00:15:00Z'));
   if(['database','configuration'].includes(scenario))assert.ok(time>=Date.parse('2026-12-01T00:01:00Z'));
+  if(['pending','database','configuration','48 ore'].includes(scenario)){
+    assert.equal(get('checked').checked,false);
+    assert.match(get('status').textContent,/conferma/i);
+    get('checked').checked=true;
+    get('decision').onsubmit({preventDefault(){}});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(calls,['GET','POST','GET','POST']);
+  }
   if(['committed','pending','database','configuration'].includes(scenario))assert.match(get('status').textContent,batch?/Modifica pubblicata/:/Rinnovo pubblicato/);
  });
 }

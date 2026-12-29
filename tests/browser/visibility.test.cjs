@@ -98,9 +98,13 @@ test('il collega non può spuntare le riservate, doppio clic e ricarica conserva
   const job=JSON.parse(stored);
   assert.equal(job.id,p.posts[0].sent.commandId);
   assert.ok(job.due>Date.now());
-  assert.match(p.nodes['visibility-status'].textContent,/Non ancora salvata\. Lascia aperta questa pagina/);
+  assert.match(p.nodes['visibility-status'].textContent,/Nessun invio automatico/);
   storage.set(key,JSON.stringify({...job,due:0}));
   const again=start(data,['CLOSING'],storage);
+  await ready();
+  assert.equal(again.posts.length,0);
+  again.items().find(n=>n.tag==='input').checked=false;
+  again.click('Controlla le modifiche');
   await ready();
   assert.deepEqual(again.posts[0].sent,p.posts[0].sent);
   assert.equal(storage.size,0);
@@ -123,6 +127,10 @@ test('il riavvio conserva la richiesta anche dopo 48 ore e 500 tentativi',async(
   storage.set(key,JSON.stringify({...JSON.parse(stored),attempts:500,started:0,due:0}));
   const clock=class extends Date {static now(){return 48*3600000;}};
   const again=start(view,[503,'CLOSING'],storage,clock);
+  await ready();
+  assert.equal(again.posts.length,0);
+  again.items().find(n=>n.tag==='input').checked=false;
+  again.click('Controlla le modifiche');
   await ready();
   assert.deepEqual(again.posts[0].sent,p.posts[0].sent);
   const job=JSON.parse(storage.get(key));
@@ -191,17 +199,17 @@ test('la fine di una consegna non dice confermato se resta qualcosa da fare',asy
     assert.doesNotMatch(p.nodes['visibility-status'].textContent,/confermato/);
   }
 });
-test('con la sessione scaduta la richiesta non è salvata e riparte dopo l’accesso',async()=>{
+test('con la sessione scaduta la richiesta non riparte dopo l’accesso',async()=>{
   const storage=new Map();
   const p=start(view,[401],storage);
   await ready();
   p.items().find(n=>n.tag==='input').checked=false;
   p.click('Controlla le modifiche');
   await ready();
-  assert.match(p.nodes['visibility-status'].textContent,/Non ancora salvata\. Accedi di nuovo/);
+  assert.match(p.nodes['visibility-status'].textContent,/Accesso scaduto/);
   const again=start(view,['CLOSING'],storage);
   await ready();
-  assert.deepEqual(again.posts[0].sent,p.posts[0].sent);
+  assert.equal(again.posts.length,0);
   assert.equal(storage.size,0);
 });
 

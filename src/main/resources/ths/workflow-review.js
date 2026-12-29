@@ -359,7 +359,7 @@
     const {kind,semanticId,semanticVersion,revisionId,publicationSetId} = ref;
     return {kind,semanticId,semanticVersion,revisionId,publicationSetId};
   }
-  // Debounce only local edits. Poll the identical command, never replay a decision.
+  // Debounce local edits. Once sent, follow the original card by GET only.
   let accessTimer;
   function queueAccess(card,rows) {
     const item=cards.get(card.challenge_id);
@@ -381,6 +381,11 @@
       commandKey:crypto.randomUUID(),openOrdinals:selected.map(r=>r.ordinal)};
     const pending={body:JSON.stringify(command),checked:selected.filter(r=>r.verified?.checked).map(r=>r.ordinal),
       actor:item.actor,attempts:0,started:Date.now(),due:0};
+    const previous=item.retryAccess;
+    delete item.retryAccess;
+    if(previous && pending.actor===previous.actor && JSON.stringify(pending.checked)===JSON.stringify(previous.checked) &&
+        JSON.stringify({...command,commandKey:previous.command.commandKey})===JSON.stringify(previous.command))
+      pending.body=JSON.stringify(previous.command);
     item.article.inert=true;
     busy=true; controls();
     return reconcileAccess(id,pending,item);
@@ -439,9 +444,10 @@
         if (stale && data?.code==='THS_REVIEW_STALE_CARD') return {data,stale};
       } catch (error) {
         const interrupted=['TypeError','AbortError','TimeoutError','NetworkError'].includes(error?.name);
-        return suspend(interrupted?'interrupted':'refused');
+        return suspend(interrupted || post && response?.ok?'interrupted':'refused');
       }
-      if (post && response.status===202 && data?.state==='VERIFYING') return suspend('temporary',response);
+      if (post && response.ok && (response.status!==200 || data?.state!=='IN_REVIEW' || !uuid.test(data.challengeId)))
+        return suspend('temporary',response);
       if (response.status!==200 || !data) return suspend('refused');
       return {data};
     }
@@ -453,37 +459,54 @@
       save();
       const command=JSON.parse(pending.body);
       const signal=AbortSignal.timeout(60000);
-      if (!item) {
+      if (!item || pending.attempts>1) {
         const original=await request('resume',id,signal);
         if (!original) return;
         const {data,stale}=original;
-        if (!stale) {
-          if (data.card?.challenge_id!==id || data.card.configuration_hash!==command.configurationHash ||
-              data.card.lockVersion!==command.expectedVersion || !data.card.columnAccess || !canApprove(data)) throw new Error();
+        if (stale && data.state==='VERIFYING') return suspend('temporary');
+        if (stale && uuid.test(data.replacementChallengeId)) pending.replacement=data.replacementChallengeId;
+        if (!stale && !pending.receipt) {
+          if (data.card?.challenge_id!==id || !data.card.columnAccess || !canApprove(data)) throw new Error();
+          sessionStorage.removeItem(slot);
+          render(id,data);
+          const current=cards.get(id);
+          current.actor=pending.actor;
+          if(command.configurationHash===data.card.configuration_hash && command.expectedVersion===data.card.lockVersion)
+            current.retryAccess={actor:pending.actor,command,checked:pending.checked};
+          busy=false;
+          controls();
+          status('Scheda riletta. Controlla le proprietà indicate e conferma di nuovo le modifiche mancanti.');
+          return;
         }
-        item={csrfHeader:data.csrfHeader,csrfToken:data.csrfToken,flags:[]};
+        if (!pending.receipt && !pending.replacement) return suspend('refused');
+        item ??= {flags:[]};
       }
-      if (!item.csrfHeader || !item.csrfToken) throw new Error();
-      const headers={'Content-Type':'application/json',[item.csrfHeader]:item.csrfToken};
-      if (pending.checked.length) headers['X-OUF-CSV-Personal-Checked']=pending.checked.join(',');
-      status('Verifica delle proprietà in corso. Attendi prima di confermare.');
-      const receipt=pending.receipt ? {data:pending.receipt} : await request('access',id,signal,headers);
-      if (!receipt) return;
-      const result=receipt.data;
-      pending.receipt={state:result.state,challengeId:result.challengeId,configurationHash:result.configurationHash,version:result.version,revision:result.revision};
+      let result=pending.receipt;
+      if (!result && pending.replacement) result={state:'IN_REVIEW',challengeId:pending.replacement};
+      if (!result) {
+        if (!item.csrfHeader || !item.csrfToken) throw new Error();
+        const headers={'Content-Type':'application/json',[item.csrfHeader]:item.csrfToken};
+        if (pending.checked.length) headers['X-OUF-CSV-Personal-Checked']=pending.checked.join(',');
+        status('Verifica delle proprietà in corso. Attendi prima di confermare.');
+        const receipt=await request('access',id,signal,headers);
+        if (!receipt) return;
+        result=receipt.data;
+      }
+      if (!pending.replacement) pending.receipt={state:result.state,challengeId:result.challengeId,configurationHash:result.configurationHash,version:result.version,revision:result.revision};
       save();
       if (result.state!=='IN_REVIEW' || !uuid.test(result.challengeId)) throw new Error();
       const next=result.challengeId;
       const received=await request('review',next,signal);
       if (!received) return;
       const review=received.data, fresh=review.card;
-      if (fresh.challenge_id!==next || fresh.configuration_hash!==result.configurationHash || fresh.lockVersion!==result.version ||
-          fresh.rowModel?.revision!==result.revision || fresh.rowModel?.result?.status!=='PASS' ||
+      if (fresh.challenge_id!==next || !pending.replacement && (fresh.configuration_hash!==result.configurationHash ||
+          fresh.lockVersion!==result.version || fresh.rowModel?.revision!==result.revision) || fresh.rowModel?.result?.status!=='PASS' ||
           !fresh.columnAccess || !canApprove({card:fresh})) throw new Error();
       const fields=new Set(fresh.rowModel.plan.leaves.filter(l=>l.dataAccessLabel==='OPEN').map(l=>l.field));
       const header=fresh.rowModel.source.projection.header;
-      if (fields.size!==command.openOrdinals.length || !command.openOrdinals.every(i=>fields.has(header[i])) ||
-          item.card && JSON.stringify(item.card.rowModel.source.projection.header)!==JSON.stringify(header)) throw new Error();
+      const matches=fields.size===command.openOrdinals.length && command.openOrdinals.every(i=>fields.has(header[i])) &&
+          (!item.card || JSON.stringify(item.card.rowModel.source.projection.header)===JSON.stringify(header));
+      if (!matches && !pending.replacement) throw new Error();
       const focus=document.activeElement?.id;
       if (item.article) { cards.delete(id); cards.set(next,item); }
       render(next,review);
@@ -499,7 +522,8 @@
       ids[0]=next;
       sessionStorage.removeItem(slot);
       busy=false; controls();
-      status('Verifica riuscita. Esamina le differenze e conferma quando sei pronto.');
+      status(matches?'Verifica riuscita. Esamina le differenze e conferma quando sei pronto.':
+        'Le scelte sono cambiate. Verifica la nuova scheda e conferma di nuovo.');
       if (focus && focus!=='approve') $(focus)?.focus();
     } catch { suspend('refused'); }
   }
@@ -607,6 +631,7 @@
       persistMeaning(job);
       return;
     }
+    delete job.recheck;
     meaningStatus(item,'Sto salvando le tue scelte.');
     scheduleMeaning(item,job,Date.now()+600);
   }
@@ -616,8 +641,15 @@
     if (!columns.length) return null;
     const complete=article.meanings.ready() && !pendingRows(rowBook(card)) &&
       (!article.meanings.confirmChoices || item.job.confirmed);
-    return JSON.stringify({contract:'ouf.csv-meaning-selection.v1',configurationHash:card.configuration_hash,
-      expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),complete:!!complete,columns});
+    const body={contract:'ouf.csv-meaning-selection.v1',configurationHash:card.configuration_hash,
+      expectedVersion:card.lockVersion,commandKey:crypto.randomUUID(),complete:!!complete,columns};
+    const prior=item.job.retryBody;
+    delete item.job.retryBody;
+    if (prior) {
+      const previous=JSON.parse(prior);
+      if (JSON.stringify({...body,commandKey:previous.commandKey})===prior) return prior;
+    }
+    return JSON.stringify(body);
   }
   function finishMeaning(item,job,text) {
     restoringMeanings=false;
@@ -756,6 +788,29 @@
       conflict?'Alcune colonne sono cambiate. Controlla le scelte indicate.':
       view.rows.some(r=>r.column.refused && !decided(r.choice))?'Almeno una scelta non è riuscita. Scegli di nuovo nelle colonne indicate.':
       current.article.matchesAccess() && !approvalBlocked(card)?'Scelte verificate. Controllale prima di approvare.':'Scheda aggiornata. Controlla le scelte.');
+    if (job.recheck) {
+      if (!conflict && view.rows.some(r=>r.column.refused && !decided(r.choice))) return;
+      if (!changed && !conflict && !card.meaningReview.settled && !view.ready() && sent.size &&
+          [...sent].every(([ordinal,choice])=>sameChoice(view.rows[ordinal]?.base,choice)))
+        return meaningStatus(current,'Le tue scelte sono salvate. Puoi completare le altre colonne.');
+      if (changed || job.rows || !card.meaningReview.settled && view.ready()) {
+        const retry=meaningJob(current);
+        retry.recheck=true;
+        if (job.id===card.challenge_id && !job.rows && canApprove(current)) retry.retryBody=job.body || job.retryBody;
+        persistMeaning(retry);
+        meaningStatus(current,'Scheda riletta. Controlla le scelte ancora da registrare e conferma di nuovo.');
+        if (!job.rows && !view.confirmChoices && canApprove(current)) {
+          const confirm=element('button','Conferma di nuovo le scelte',view.message.parentNode || current.article);
+          confirm.type='button';
+          confirm.onclick=()=>{
+            if (cards.get(card.challenge_id)!==current || current.editing || busy || !canApprove(current)) return;
+            confirm.disabled=true;
+            queueMeanings(current);
+          };
+        }
+      }
+      return;
+    }
     if (!job.rejected && canApprove(current) && (changed || !card.meaningReview.sameFile && view.ready() && !card.meaningReview.settled)) {
       if (job.stale || job.receipt) {
         const retry=meaningJob(current);
@@ -801,6 +856,7 @@
         if (!read) return;
         const {response,data}=read, fresh=data.card;
         lastResponse=response;
+        if (job.body) job.recheck=true;
         if ([409,412].includes(response.status)) {
           if (data.closed) return stopMeaning(item,job,closedReview(data));
           if (uuid.test(data.replacementChallengeId)) {
@@ -834,7 +890,9 @@
             if (item && JSON.stringify(item.card.rowModel.source.projection.header)!==JSON.stringify(fresh.rowModel.source.projection.header)) throw new Error();
             return replaceMeaning(item,job,data);
           }
-          if (fresh.configuration_hash!==command.configurationHash) throw new Error();
+          // A successful owner read decides what remains to be confirmed. A timer
+          // cannot submit the frozen body, even if its version still matches.
+          if (job.body) return replaceMeaning(item,job,data);
         }
         auth=data;
       }
@@ -856,6 +914,7 @@
       if (response.status===202 && result.state==='VERIFYING' && whole) return waitMeaning(item,job,response,null,true);
       const code=result.code || result.detail;
       if ([409,412].includes(response.status) && (staleError({code}) || ['CSV_REVIEW_STALE','CSV_STALE_VERSION'].includes(code))) {
+        job.recheck=true;
         job.stale=command.expectedVersion;
         job.body=null;
         job.read=uuid.test(result.replacementChallengeId)?result.replacementChallengeId:job.id;
@@ -1054,6 +1113,7 @@
     CSV_TERM_VALUES_INCOMPLETE:incompleteList,
     CSV_TERM_DUPLICATE:'Ci sono nomi o codici uguali. Correggili oppure cerca un significato esistente.',
     CSV_TERM_DECISION_CONFLICT:'La scheda ha già una decisione diversa. Controlla i significati disponibili nella pratica.',
+    CONFIRM_RETRY:'Il catalogo non ha registrato la richiesta. Ricontrolla il gruppo e conferma di nuovo.',
     TERM_REJECTED:'Puoi correggere le definizioni e preparare un nuovo gruppo.',
     CSV_TERM_INTEGRITY:'Il catalogo ha restituito dati incoerenti. Ho sospeso la proposta per una verifica.',
     SEMANTIC_ID_CONFLICT:'Un significato simile è già in preparazione o disponibile. Interrompi la proposta e cerca nel catalogo prima di continuare.',
@@ -1112,7 +1172,7 @@
       }
       let response,data;
       try {
-        response=await ThsSession.fetch(url+path,options);
+        response=await ThsSession.fetch(url+path,{...options,owner:'terms:'+id,observation:!!results});
         data=await response.json();
       } catch { /* Reconcile with the server, including a lost decision response. */ }
       finally { sending=false; root.removeAttribute('aria-busy'); }
@@ -1136,6 +1196,10 @@
       }
       failures=0;
       if (results) return results(data.results);
+      // A late decision belongs to the old card. Follow its owner-provided replacement
+      // before offering edits. Loading the detached result itself must not loop.
+      if (data.detached && data.originalChallenge===id && plan?.state==='PUBLISHING')
+        return location.reload();
       plan=data;
       draw();
       if (payload && !path) {
@@ -1148,7 +1212,7 @@
       group.replaceChildren();
       const {state,columns=[],reason,canEdit,canPublish,itemCount,completedCount}=plan;
       for(const tool of tools) tool.update();
-      if (state==='DONE' && plan.originalChallenge===id && uuid.test(plan.replacementChallengeId) && id!==plan.replacementChallengeId) {
+      if ((state==='DONE' || plan.targetStop) && plan.originalChallenge===id && uuid.test(plan.replacementChallengeId) && id!==plan.replacementChallengeId) {
         location.replace('?challenge='+plan.replacementChallengeId);
         return;
       }
@@ -1157,6 +1221,13 @@
         return later(ThsSession.pollDelay?.('terms:'+id,5000) ?? 5000,()=>request());
       }
       ThsSession.pollDelay?.('terms:'+id,null);
+      if (plan.targetStop) element('p',plan.targetStop==='INCOMPATIBLE'?
+        'Il significato scelto non è compatibile. Scegli un altro significato nella pagina delle colonne.':
+        plan.targetStop==='CATALOG_CHANGED'?'Il catalogo è cambiato. Ricontrolla le scelte nella pagina delle colonne.':
+        'Non ho potuto verificare i significati. Controlla la pratica e i permessi nella pagina delle colonne.',group);
+      if (plan.detached && !plan.choice && !plan.correction)
+        element('p','La scheda è cambiata. Nessuna decisione risulta registrata sul gruppo. Ricontrolla la proposta.',group);
+      if (plan.detached && plan.published) element('p','Significati pubblicati. La scheda è cambiata. Verifica le colonne prima di usarli.',group);
       if (plan.correction) element('p',termProblem(plan.correction)+(plan.fittingItemCount!=null?' In una scheda entrano '+plan.fittingItemCount+' voci.':''),group);
       if (plan.pendingDuplicate) element('p','Un significato simile è in preparazione. I suoi dettagli sono riservati.',group);
       for (const d of plan.publishedDuplicates || []) element('p','Confronta «'+d.label+'» con il significato già pubblicato '+d.semanticId+' prima di decidere.',group);
@@ -1167,14 +1238,18 @@
         ? 'I significati sono stati pubblicati. Il file nel frattempo è cambiato. Controlla quali significati utilizzare.' : termProblem(reason);
       else if (canEdit) {
         help.textContent='Tocca a te. Scegli un significato per ogni colonna. Puoi preparare più proposte e controllarle insieme prima di pubblicarle.';
-        if (state==='CANCELLED') element('p',plan.choice==='REJECTED'?'Hai rifiutato il gruppo.':plan.choice==='CHANGES_REQUESTED'?
+        if (state==='CANCELLED' && !plan.published && !plan.targetStop && !plan.correction) element('p',plan.choice==='REJECTED'?'Hai rifiutato il gruppo.':plan.choice==='CHANGES_REQUESTED'?
           'Hai chiesto modifiche. Puoi preparare una proposta corretta.':'Proposta interrotta.',group);
       } else if (state==='READY') {
-        help.textContent=!plan.canDecide?'La scheda è pronta. Serve una persona autorizzata a decidere.':plan.reconfirm?'La scheda è cambiata o è scaduta. Controlla la nuova scheda e conferma di nuovo.':'Tocca a te. Controlla tutti i significati prima di decidere.';
+        help.textContent=!plan.canDecide?'La scheda è pronta. Serve una persona autorizzata a decidere.':plan.reconfirm?'Non risulta una decisione sulla scheda attuale. Controllala e conferma di nuovo.':'Tocca a te. Controlla tutti i significati prima di decidere.';
         if (plan.canReview && plan.canPropose && plan.expiresAt) later(Math.max(100,Date.parse(plan.expiresAt)-Date.now()),()=>request('/advance',{}));
       }
       else help.textContent=state==='PREPARING' && plan.reconfirm?'Sto rinnovando la scheda. Ti chiederò una nuova conferma.':state==='PREPARING'?'Preparo il gruppo. Ho raccolto '+completedCount+' significati su '+itemCount+'.':
         state==='PUBLISHING'?'Verifico la decisione per tutto il gruppo.':'Controllo i significati pubblicati e aggiorno le scelte.';
+      if (reason==='CONFIRM_RETRY' && plan.canPropose)
+        button(group,'Conferma di nuovo la preparazione',()=>request('/advance',{confirmRetry:true}));
+      if (plan.reconciling && plan.canReview && reason && !['WAITING','LOGIN_REQUIRED'].includes(reason))
+        button(group,'Verifica la decisione nel catalogo',()=>request('/advance',{}));
       if (reason==='LOGIN_REQUIRED' || reason==='REVIEW_REQUIRED' && plan.canReview)
         button(group,'Ricontrolla i permessi e riprendi',()=>request('/advance',{}));
       if (plan.canPropose && !canPublish)
@@ -2708,7 +2783,7 @@
         response=await ThsSession.fetch(source,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
           headers:{'Content-Type':'application/json',[csrfHeader]:csrfToken},
           body:book.request.body});
-      } catch { /* The answer may have arrived: pressing again is safe. */ }
+      } catch { /* Reload the owner state before allowing another answer. */ }
       book.sending=false;
       if (response?.ok || response?.status===412) {
         book.request=null;
@@ -3871,14 +3946,15 @@
     if (!error.csrfHeader || !error.csrfToken) return false;
     const url='api/'+id+'/term-plan';
     const get=async()=>{
-      const reply=await (ThsSession.read || ThsSession.fetch)(url,{cache:'no-store',credentials:'same-origin',redirect:'error'});
+      const reply=await (ThsSession.read || ThsSession.fetch)(url,{owner:'terms:'+id,cache:'no-store',credentials:'same-origin',redirect:'error'});
       return reply.ok ? reply.json() : null;
     };
     let p;
     try { p=await get(); } catch { return false; }
-    if (p?.originalChallenge!==id || !['PUBLISHING','REFRESHING','DONE'].includes(p.state)) return false;
+    if (p?.originalChallenge!==id || !['PUBLISHING','REFRESHING','DONE'].includes(p.state) && !p.targetStop) return false;
     async function resume(plan) {
       if (!plan || plan.originalChallenge!==id) return status('Riapri la pratica per ricontrollare le scelte.',true);
+      if (plan.targetStop && uuid.test(plan.replacementChallengeId)) return location.replace('?challenge='+plan.replacementChallengeId);
       if (['CANCELLED','READY','PREPARING'].includes(plan.state)) return location.reload();
       if (plan.state==='DONE' && uuid.test(plan.replacementChallengeId)) {
         location.replace('?challenge='+plan.replacementChallengeId);
@@ -3896,7 +3972,7 @@
         if (cards.has(id)) return;
         try {
           if (plan.awaitingCsv || due>Date.now()) return resume(await get());
-          const reply=await ThsSession.fetch(url+'/advance',{method:'POST',credentials:'same-origin',redirect:'error',
+          const reply=await ThsSession.fetch(url+'/advance',{owner:'terms:'+id,method:'POST',credentials:'same-origin',redirect:'error',
             headers:{'Content-Type':'application/json',[error.csrfHeader]:error.csrfToken},
             body:JSON.stringify({contract:plan.contract,expectedVersion:plan.version,requestId:crypto.randomUUID()})});
           if ([401,403,404].includes(reply.status)) return status(termProblem(reply.status===401?'LOGIN_REQUIRED':'REVOKED'),true);

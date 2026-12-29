@@ -444,7 +444,7 @@
     });
   }
   // The card is built only from what the server sent with its proof. Reading it changes nothing.
-  let generation=0, reviewed, deniedJob;
+  let generation=0, reviewed;
   const conflicts={
     WITHDRAW_VERSION_CHANGED:'Questa versione è stata sostituita. Apri la pubblicazione corrente.',
     WITHDRAW_COLUMNS_CHANGED:'Sono cambiate le colonne pubbliche o i collegamenti.',
@@ -599,7 +599,7 @@
   function seen(notice) {
     if (read?.at===notice.at) return;
     read=notice;
-    ThsSession.fetch(endpoint+'/seen',{method:'POST',cache:'no-store',redirect:'error',
+    ThsSession.fetch(endpoint+'/seen',{owner:'visibility',method:'POST',cache:'no-store',redirect:'error',
       headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
       body:JSON.stringify({practice,commandId:crypto.randomUUID(),baseNumber:page.state.number,baseHash:page.state.stateHash,
         closedAt:notice.at})}).catch(()=>{});
@@ -624,7 +624,11 @@
   function pending() {
     try { return JSON.parse(sessionStorage.getItem(slot)); } catch { return null; }
   }
-  async function send(path,extra,saved) {
+  function visibilityBasis() {
+    return JSON.stringify([page.owner,page.state?.stateHash,page.state?.number,page.hidden,page.confirmation,
+      page.card?.cardId,page.card?.cardHash,page.withdrawal?.cardId,page.withdrawal?.cardHash]);
+  }
+  async function send(path,extra) {
     if (submitting) return;
     clearTimeout(timer);
     clearTimeout(deliveryTimer);
@@ -634,16 +638,17 @@
     // Only the decision buttons are locked. Reading and protective removal remain available.
     spot=path===WITHDRAW ? leavingNote : note;
     try {
-      const body=saved?.body || {practice,baseNumber:page.state?.number,baseHash:page.state?.stateHash,...extra};
+      const body={practice,baseNumber:page.state?.number,baseHash:page.state?.stateHash,...extra};
       const key=JSON.stringify([path,body]);
       const old=pending();
-      const job=old?.key===key?old:{key,path,body,id:crypto.randomUUID(),attempts:0};
+      const basis=visibilityBasis();
+      const job=old?.key===key && old.basis===basis?old:{key,path,body,id:crypto.randomUUID(),attempts:0,basis};
       if (!slot) throw Error();
       const attempt=async()=>{
         job.started ??= Date.now();
         if (job.due>Date.now()) {
           ThsSession.publication('visibility','retry');
-          message('Non ancora salvata. Lascia aperta questa pagina. Riprovo da solo alle '+when(job.due)+'.');
+          message('Verifico lo stato alle '+when(job.due)+'. Nessun invio automatico.');
           submitting=false;
           // Re-read under the current identity before reconciling the exact saved command.
           deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
@@ -654,7 +659,7 @@
         sessionStorage.setItem(slot,JSON.stringify(job));
         let response;
         try {
-          response=await ThsSession.fetch(address(path),{method:'POST',cache:'no-store',redirect:'error',
+          response=await ThsSession.fetch(address(path),{owner:'visibility',method:'POST',cache:'no-store',redirect:'error',
             headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
             body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(30000)});
           if (response.ok) {
@@ -680,9 +685,9 @@
           if (!ThsSession.temporary(response.status)) {
             if (response.status===401) {
               submitting=false;
-              deniedJob=job.id;
+              sessionStorage.removeItem(slot);
               ThsSession.publication('visibility','unknown');
-              spot.textContent='Non ancora salvata. Accedi di nuovo da questa scheda del browser: poi la invio da solo.';
+              spot.textContent='Accesso scaduto. Accedi e verifica lo stato.';
               return;
             }
             sessionStorage.removeItem(slot);
@@ -708,7 +713,9 @@
         job.due=Math.max(Date.now()+(job.alertOpen?900000:Math.ceil(ThsSession.backoff(job.attempts-1))),response?waitUntil(response):0);
         sessionStorage.setItem(slot,JSON.stringify(job));
         if (job.uncertain) return refresh('Verifico la modifica senza ripetere la decisione.');
-        return attempt();
+        submitting=false;
+        message('Verifico lo stato alle '+when(job.due)+'. Nessun invio automatico.');
+        deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
       };
       await attempt();
     } catch {
@@ -733,7 +740,7 @@
     try {
       ThsSession.publication('visibility','reading','Verifico la visibilità delle colonne.');
       const response=await (opening ? ThsSession.fetch : ThsSession.read)(practice?endpoint+'?'+new URLSearchParams({practice}):'api/publications',
-        {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
+        {owner:'visibility',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
       if (turn!==generation) return;
       if (!response.ok) {
         if (opening && ThsSession.temporary(response.status)) return wait(true,waitUntil(response));
@@ -817,19 +824,23 @@
       if (job && job.body.practice===practice && ['','/confirm','/decide',WITHDRAW].includes(job.path)) {
         const changed=page.withdrawn || page.busy || page.closing || page.state?.stateHash!==job.body.baseHash ||
           page.state?.number!==job.body.baseNumber;
-        if (job.halted) {
+        if (job.halted || !page.csrfToken) {
           ThsSession.publication('visibility','unknown','Ricevuta da verificare. Invio automatico sospeso.');
           return;
         }
-        if (changed) {
+        if (changed || job.basis!==visibilityBasis()) {
           // A command bound to an obsolete base may never be applied to a new one.
           if (timer) return;
           sessionStorage.removeItem(slot);
           message('Lo stato è cambiato. Verifica la pubblicazione aggiornata prima di decidere di nuovo.');
           return;
         }
-        // A refresh in the same document is a read, not a new login.
-        if (job.id!==deniedJob) send(job.path,null,job);
+        if(job.due>Date.now()) {
+          ThsSession.publication('visibility','retry','Attendo di verificare la modifica.');
+          deliveryTimer=setTimeout(()=>refresh(),Math.min(job.due-Date.now(),86400000));
+          return;
+        }
+        message('La modifica non risulta registrata. Ricontrolla le scelte e conferma di nuovo per inviare la stessa richiesta.');
       }
     } catch (error) {
       if (turn!==generation) return;

@@ -4,6 +4,7 @@ const form = document.getElementById('source-credential');
 const secret = document.getElementById('credential');
 const feedback = document.getElementById('source-credential-feedback');
 
+ThsSession.turn('choices','Compila il modulo e conferma il deposito.',secret);
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const button = form.querySelector('button');
@@ -11,7 +12,7 @@ form.addEventListener('submit', async event => {
   const body = new TextEncoder().encode(secret.value);
   secret.value = '';
   try {
-    const response = await fetch(form.action, {
+    const response = await ThsSession.fetch(form.action, {
       method: 'POST',
       credentials: 'same-origin',
       cache: 'no-store',

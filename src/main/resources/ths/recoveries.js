@@ -49,6 +49,7 @@
   }
 
   function show(panel,message) {
+    panel.root.inert=false;
     panel.root.hidden=false;
     panel.root.replaceChildren(element('h2',panel.title));
     for (const text of [panel.notice,message]) if (text) {
@@ -94,7 +95,7 @@
       if (panel.kind==='materialization') {
         panel.busy=true;
         try {
-          const result=await ThsSession.read('api/materialization/'+item.id,{redirect:'error',afterWrite:true,
+          const result=await ThsSession.read('api/materialization/'+item.id,{redirect:'error',accessScope:panel.root,afterWrite:true,
             onPause(){status.textContent='Attendo lo stato aggiornato del lavoro UDP.';}});
           if (!result.ok) throw new Error();
           const fresh=await result.json();
@@ -138,7 +139,7 @@
     try {
       const response=await ThsSession.fetch('api/'+panel.kind+'/'+item.id,{
         method:'POST',headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
-        body:JSON.stringify(command),redirect:'error'
+        body:JSON.stringify(command),redirect:'error',accessScope:panel.root
       });
       if (response.status===204) {
         panel.operation=null;
@@ -166,7 +167,7 @@
     summary();
     try {
       const url='api/'+panel.kind;
-      const result=await ThsSession.read(url,{afterWrite,redirect:'error',onPause(){
+      const result=await ThsSession.read(url,{afterWrite,accessScope:panel.root,redirect:'error',onPause(){
         panel.state='paused';
         show(panel,'Servizio temporaneamente non disponibile. Riprovo automaticamente a leggere lo stato.');
         summary();
@@ -192,8 +193,13 @@
           if (!cursor || seen.has(cursor)) throw new Error();
           seen.add(cursor);
           if (!page.items.length) show(panel,'Nessuna voce visibile finora. Continuo a leggere i lavori UDP.');
-          const next=await ThsSession.read(url+'?cursor='+encodeURIComponent(cursor),{afterWrite,redirect:'error',
+          const next=await ThsSession.read(url+'?cursor='+encodeURIComponent(cursor),{afterWrite,accessScope:panel.root,redirect:'error',
             onPause(){show(panel,'Attendo la prossima pagina dei lavori UDP.');}});
+          if ([401,403].includes(next.status)) {
+            panel.operation=null;
+            panel.state='hidden';
+            return;
+          }
           if (!next.ok) throw new Error();
           const data=await next.json();
           if (!Array.isArray(data.items)) throw new Error();

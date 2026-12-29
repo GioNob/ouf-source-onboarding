@@ -81,7 +81,8 @@ public final class RowCsvTermCommands {
       } catch(Refusal failure) {
         if(!"PROPOSAL_RECEIPT_NOT_FOUND".equals(failure.reason)) throw failure;
         if(pending.path("received").asBoolean()) throw new Refusal("WAITING",Duration.ZERO);
-        // No durable effect. Only the exact reserved owner key and payload may be dispatched.
+        // A missing receipt is not a second human confirmation.
+        if(p.remove("confirmedRetry")==null) throw new Refusal("CONFIRM_RETRY",null);
       }
     } else {
       p.putObject("pending").put("operation",op).put("key",key).set("body",body);
@@ -461,7 +462,7 @@ public final class RowCsvTermCommands {
     if(!"DECIDED".equals(current.path("status").asText())) {
       require(!p.has("decisionReceipt"),INTEGRITY);
       if(expired(current,clock.instant())) { renew(p); return; }
-      if(p.has("stale") || !p.get("hash").equals(current.path("target_content_hash"))) {
+      if(p.has("sent") || p.has("stale") || !p.get("hash").equals(current.path("target_content_hash"))) {
         forgetChoice(p);
         card(p,current,false,clock.instant());
         move(p,READY);
@@ -476,7 +477,7 @@ public final class RowCsvTermCommands {
       current=remote.card(batch);
     }
     require(p.has("sent"),INTEGRITY);
-    if(p.has("stale")) {
+    if(!p.has("decisionReceipt")) {
       for(var row:current.path("items")) if(!p.required("choice").equals(row.path("decision"))) {
         require("DECIDED".equals(current.path("status").asText()),INTEGRITY);
         p.put("conflictingCard",hash(current));
@@ -553,6 +554,6 @@ public final class RowCsvTermCommands {
       }
       default -> throw new IllegalArgumentException(CHANGED);
     }
-    p.remove("pending");
+    p.remove(List.of("pending","confirmedRetry"));
   }
 }

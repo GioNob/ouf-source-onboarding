@@ -185,16 +185,15 @@ final class RowCsvTermPlan {
       var found=published.get("terms").findValues("revisionId");
       require(Collections.frequency(found,item.get("revisionId"))==1 && ids.add(revision),INVALID);
       for(var term:published.get("terms")) if(revision.equals(term.path("revisionId").textValue())) {
-        var set=uuid(term.path("publicationSetId"));
+        // publishedTerms reports the FIRST publication, not the current release.
+        uuid(term.path("publicationSetId"));
         var iri=text(term.path("semanticId"),2048);
         var version=text(term.path("semanticVersion"),128);
         require(java.net.URI.create(iri).isAbsolute() && "ACTIVE".equals(term.path("status").asText())
             && "PROPERTY".equals(term.path("artifactType").asText()) && iri.equals(item.at("/create/semanticId").asText())
             && version.equals(item.at("/create/semanticVersion").asText())
-            && (!p.has("publicationSetId") || set.equals(p.path("publicationSetId").asText()))
-            && (!out.has("publicationSetId") || set.equals(out.get("publicationSetId").asText()))
             && ordinals.add(item.get("ordinal").intValue()),INVALID);
-        out.put("publicationSetId",set);
+        if(p.has("publicationSetId")) out.set("publicationSetId",p.get("publicationSetId"));
         columns.addObject().put("ordinal",item.get("ordinal").intValue()).put("semanticId",iri)
             .put("semanticVersion",version).put("revisionId",revision);
       }

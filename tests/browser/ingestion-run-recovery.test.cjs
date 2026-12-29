@@ -104,7 +104,7 @@ test('50b-B03 rejects invalid links, hides denied runs and reuses the session-ex
   await page.getByRole('status').filter({hasText: 'non identifica'}).waitFor();
   assert.equal(reads, 0);
   await page.goto(url);
-  await page.getByRole('status').filter({hasText: 'non è disponibile per il tuo account'}).waitFor();
+  await page.getByRole('status').filter({hasText: 'Accesso negato'}).waitFor();
   assert.equal(await page.locator('#run').isHidden(), true);
   status = 401;
   await page.reload();

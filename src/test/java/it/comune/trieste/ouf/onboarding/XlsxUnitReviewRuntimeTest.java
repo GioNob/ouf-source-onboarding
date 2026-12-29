@@ -127,7 +127,7 @@ class XlsxUnitReviewRuntimeTest {
     // The budget is per operation: the other operation of the same workbook does not block the recovery (V48).
     var budget=files.grantProfileBudget(asset,job,principal,actor,new ManagedProfileJobs.BudgetDecision(((Number)card.get("expectedVersion")).longValue(),
         ((Number)card.get("expectedGeneration")).longValue(),(String)card.get("inputBindingHash"),(String)card.get("reviewHash"),"grant-two",
-        "Dependency permission repaired; inspect the same immutable input",3,900));
+        "Dependency permission repaired; inspect the same immutable input",ManagedProfileJobs.RECOVERY_PROFILE,900));
     files.resumeProfile(asset,job,principal,actor,new ManagedProfileJobs.Resume(((Number)budget.get("expectedVersion")).longValue(),
         ((Number)budget.get("expectedGeneration")).longValue(),(String)budget.get("inputBindingHash"),(UUID)budget.get("sessionId")));
     run(job,bytes);

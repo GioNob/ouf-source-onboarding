@@ -22,9 +22,15 @@ class ManagedProfileRecoveryApiTest {
     var request=new MockHttpServletRequest("POST","/api/onboarding/v1/managed-files/a/profile-jobs/j/recovery/budget");request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,new TrustedPrincipal(p));TrustedWriteProof.markStatelessBearer(request);
     var actor=new OnboardingService.Actor("alice","HUMAN_USER",Set.of("ouf.managed-source.file.profile","ouf.onboarding.quarantine.release"));
     when(actors.requireHuman(request,"ouf.managed-source.file.profile")).thenReturn(actor);when(actors.requireHuman(request,"ouf.onboarding.quarantine.release")).thenReturn(actor);
-    UUID asset=UUID.randomUUID(),job=UUID.randomUUID();var d=new ManagedProfileJobs.BudgetDecision(0,0,"sha256:"+"a".repeat(64),"sha256:"+"b".repeat(64),"key","Dependency repaired",3,900);
+    UUID asset=UUID.randomUUID(),job=UUID.randomUUID();var d=new ManagedProfileJobs.BudgetDecision(0,0,"sha256:"+"a".repeat(64),"sha256:"+"b".repeat(64),"key","Dependency repaired",ManagedProfileJobs.RECOVERY_PROFILE,900);
     when(files.grantProfileBudget(asset,job,p,actor,d)).thenReturn(Map.of("status","FAILED","cumulativeAttempts",5));
     var result=api.budget(asset,job,d,request);assertThat(result.getHeaders().getCacheControl()).contains("no-store");assertThat(result.getBody()).containsEntry("status","FAILED");
     verify(actors).requireHuman(request,"ouf.onboarding.quarantine.release");verify(files).grantProfileBudget(asset,job,p,actor,d);
+  }
+
+  @Test void commandGrantsContinuousRecoveryWithAStartWindow() {
+    assertThat(ManagedProfileJobs.BudgetDecision.class.getRecordComponents())
+        .extracting(java.lang.reflect.RecordComponent::getName)
+        .contains("profile","startWithinSeconds").doesNotContain("maximumAttempts","maximumElapsedSeconds");
   }
 }
