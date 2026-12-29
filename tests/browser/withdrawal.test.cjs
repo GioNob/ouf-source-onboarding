@@ -179,9 +179,13 @@ test('doppio clic, risposta persa e servizio fermo: lo stesso comando e un solo 
     await start(page).click();
     await motive(page).fill('motivo');
     await confirm(page).dblclick();
-    await page.getByText(/Riprovo da solo/).waitFor();
-    // Closed and opened again in the meantime: the same command goes on.
+    await page.getByText(/Nessun invio automatico/).waitFor();
     await page.reload();
+    await page.getByText(/La modifica non risulta registrata/).waitFor();
+    assert.equal(owner.effects,0);
+    await start(page).click();
+    await motive(page).fill('motivo');
+    await confirm(page).click();
     // The owner confirms withdrawal on the next read. Never send again after that evidence.
     await page.getByText('Ritiro in corso. Sto riprovando da solo.').waitFor({timeout:60000});
     // The browser itself may repeat a request whose connection was cut: what counts is one command, one effect.
@@ -252,7 +256,11 @@ test('un motivo incollato da un documento si ripulisce, e un errore non dà la c
     await page.getByText('Il motivo è conservato: riprova.').waitFor();
     assert.doesNotMatch(await page.locator('main').innerText(),/Può farlo solo/);
     await confirm(page).click();
-    await page.getByText('Può farlo solo chi l’ha approvata.').waitFor();
+    await page.locator('#ths-turn').filter({hasText:'Accesso negato'}).waitFor();
+    assert.ok(await page.locator('main').isHidden());
+    await page.reload();
+    await start(page).click();
+    await paste('Il\u0002significato\fera sbagliato\nriga 2 \ud83d');
     await confirm(page).click();
     await page.getByText('Ritiro in corso. Sto riprovando da solo.').waitFor();
     assert.equal(owner.posts.at(-1).reason,'Il significato era sbagliato\nriga 2  ');

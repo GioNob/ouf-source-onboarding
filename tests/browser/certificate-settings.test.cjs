@@ -86,7 +86,7 @@ test('ora italiana, limiti, eccezioni, conferma e conflitto',async()=>{
 
 test('ora legale, elenco e ripristino dopo attesa con lo stesso comando',async()=>{
   const report={checkedAt:change.at,items:{gateway:{state:'Valido',until:change.at}}};
-  const {dom,calls,timers,advance}=await open([page([change],report),{}, {status:503,after:'20'}, {},page()],
+  const {dom,calls,timers,advance}=await open([page([change],report),{}, {status:503,after:'20'}, page([change],report),{},page()],
     new Map(),'2026-07-12T10:00:00Z');
   assert.match(dom.items.text,/Valido.*12:00/);
   assert.equal(dom.general.inputs[0].value,'1');
@@ -96,7 +96,11 @@ test('ora legale, elenco e ripristino dopo attesa con lo stesso comando',async()
   assert.equal(timers[0].ms,20000);
   assert.match(dom.status.text,/attesa/);
   await advance(20000);
-  assert.equal(calls[2].body,calls[3].body);
+  assert.equal(calls[3].method,undefined);
+  assert.equal(calls.length,4);
+  assert.match(dom.status.text,/conferma/i);
+  await dom.save.onclick();
+  assert.equal(calls[2].body,calls[4].body);
   assert.match(dom.status.text,/salvate/);
 });
 
@@ -119,6 +123,9 @@ test('riapertura durante l’attesa, nessuna nuova chiave',async()=>{
   const next=await open([page([change]),{},page()],first.store);
   assert.equal(next.timers[0].ms,15000);
   await next.advance(15000);
+  assert.equal(next.calls.length,1);
+  assert.match(next.dom.status.text,/conferma/i);
+  await next.dom.save.onclick();
   assert.equal(next.calls[1].body,first.calls[2].body);
   assert.equal(next.store.size,0);
 });

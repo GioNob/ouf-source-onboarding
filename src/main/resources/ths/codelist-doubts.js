@@ -21,7 +21,7 @@
     422: 'Questa pagina non è stata approvata perché le voci proposte sono cambiate. Ricarica per vederle.'
   };
   const count = (n, one, many) => n.toLocaleString('it-IT', {useGrouping: 'always'}) + ' ' + (n === 1 ? one : many);
-  let current, csrf, files = {}, choices = [];
+  let current, csrf, files = {}, choices = [], actor, attempt;
 
   function child(parent, tag, text) {
     const node = document.createElement(tag);
@@ -95,15 +95,16 @@
     busy(false);
   }
 
-  // A temporary failure repeats the identical request. Only a definitive answer ends the attempt.
-  async function send(url, options, done, attempt=0) {
-    ThsSession.turn(attempt?'retry':options.method?'saving':'reading');
-    let after = 0;
+  async function send(url, options, done) {
+    ThsSession.turn(options.method?'saving':'reading');
     try {
       const response = await (options.method ? ThsSession.fetch : ThsSession.read)(url, {
         cache:'no-store', redirect:'error', signal:AbortSignal.timeout(30000), ...options
       });
-      if (response.ok) return await done(await response.json());
+      if (response.ok) {
+        if (!options.method) actor=response.headers.get('X-OUF-Review-Actor');
+        return await done(await response.json());
+      }
       if (Object.hasOwn(messages, response.status)) {
         if ([401,403,404].includes(response.status)) clear();
         else busy(false);
@@ -112,17 +113,25 @@
         return;
       }
       if (!ThsSession.temporary(response.status)) return ThsSession.turn('unknown');
-      const hint=response.headers.get('Retry-After');
-      after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
+      if (options.method) return reconcile(response.headers.get('Retry-After'));
+      ThsSession.turn('unknown');
     } catch (error) {
-      if (!options.method || !['TypeError','TimeoutError','SyntaxError'].includes(error.name)) return ThsSession.turn('unknown');
-      // A broken response can follow a committed approval. Reconcile this list, never advance blindly.
-      return load('?' + new URLSearchParams({list:current.listId,page:current.page}));
+      if (!options.method || ThsSession.denied) return ThsSession.turn('unknown');
+      return reconcile();
     }
-    const delay=ThsSession.backoff(attempt,after);
-    ThsSession.turn('retry');
-    byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola, le scelte restano qui.';
-    retryTimer=setTimeout(() => send(url, options, done, attempt+1), delay);
+  }
+  function reconcile(hint) {
+    const query='?' + new URLSearchParams({list:current.listId,page:current.page});
+    return send('api/page'+query,{afterWrite:true,...(hint?{reconcileAfter:hint}:{})},data=>{
+      render(data);
+      if (attempt?.actor && actor===attempt.actor && attempt.ids.length &&
+          attempt.ids.every(id=>current.items.some(item=>item.doubtId===id && item.state==='DECIDED'))) {
+        attempt=null;
+        byId('status').textContent+=' Le voci selezionate risultano già decise.';
+        return;
+      }
+      byId('status').textContent+=' Stato aggiornato. Controlla i valori ancora aperti prima di confermare di nuovo.';
+    });
   }
   const load = query => send('api/page' + query, {}, render);
 
@@ -130,11 +139,15 @@
     if (ThsSession.state!=='person') return;
     const chosen = choices.filter(c => c.select.value !== '').map(({item, select}) =>
       ({doubtId: item.doubtId, iri: select.value === 'none' ? null : item.options[Number(select.value)].iri}));
+    const intent=JSON.stringify([actor,current,chosen]);
+    if(!actor || attempt?.intent!==intent)
+      attempt={actor,intent,key:crypto.randomUUID(),ids:chosen.map(c=>c.doubtId)};
     const body = JSON.stringify({contract: current.contract, listId: current.listId, page: current.page,
-      commandKey: crypto.randomUUID(), choices: chosen});
+      commandKey: attempt.key, choices: chosen});
     busy(true);
     byId('status').textContent = 'Salvataggio in corso…';
     return send('api/approve', {method: 'POST', headers: {'Content-Type': 'application/json', ...csrf}, body}, async result => {
+      attempt=null;
       const receipt = count(result.saved, 'valore salvato', 'valori salvati') + '. '
         + (result.closedBefore ? count(result.closedBefore, 'valore era già chiuso e resta com’era', 'valori erano già chiusi e restano com’erano') + '. ' : '');
       if (proceed) {
@@ -150,10 +163,6 @@
   }
   byId('stop').onclick = () => approve(false);
   byId('next').onclick = () => approve(true);
-  let retryTimer;
-  ThsSession.monitor(()=>{
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer=null; }
-    return load(location.search);
-  });
+  ThsSession.monitor(()=>load(location.search));
   load(location.search);
 })();

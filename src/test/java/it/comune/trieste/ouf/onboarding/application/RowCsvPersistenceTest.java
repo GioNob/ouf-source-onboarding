@@ -860,6 +860,105 @@ class RowCsvPersistenceTest {
     return input;
   }
 
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess") @Tag("meanings")
+  @org.junit.jupiter.params.provider.ValueSource(strings={"FIT","INCOMPATIBLE","CATALOG_CHANGED"})
+  void reuseEarlierPublicationAndResolveExactlyOnce(String outcome) throws Exception {
+    var challenge=(UUID)meaningCard().get("challengeId");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    ObjectNode term=termIndex.get("urn:fixture:prisma:titolo").deepCopy();
+    term.put("publicationSetId",UUID.randomUUID().toString()).put("status","ACTIVE");
+    var page=JSON.createObjectNode();
+    page.putArray("missing");
+    page.putArray("terms").add(term);
+    when(remote.published(List.of(term.get("revisionId").asText()))).thenReturn(page);
+    var input=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("expectedVersion",0)
+        .put("requestId",UUID.randomUUID().toString()).put("ordinal",1).put("refresh",true);
+    input.set("revisionId",term.get("revisionId"));
+    var saved=termPlans().handle(termActor(),challenge,"save",JSON.writeValueAsBytes(input),remote);
+    var next=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("requestId",UUID.randomUUID().toString());
+    next.set("expectedVersion",saved.required("version"));
+    assertThat(termPlans().handle(termActor(),challenge,"advance",JSON.writeValueAsBytes(next),remote)
+        .path("awaitingCsv").asBoolean()).isTrue();
+    var work=csv.read(user,id,scope.practiceRef());
+    var targets=(JsonNode)work.get("meaningTargets");
+    assertThat(targets.required("publicationSetId")).isEqualTo(release.catalog().required("publicationSetId"));
+    verify(remote,never()).command(any(),any(),any());
+    if(outcome.equals("FIT")) {
+      RowCsvAccessTest.restrict((ObjectNode)vector.at("/rounds/1/proposal/basis"));
+      var proposed=proposal(1).put("commandKey",targets.get("requestId").asText());
+      proposed.withObject("/basis/plan").remove("change");
+      proposed.set("meaningOffers",RowCsvMeaningsTest.offers(proposed.required("basis").deepCopy()));
+      csv.propose(()->user,scope,5,proposed);
+      var binding=new RowModelBinding(RowV2.CONTRACT,proposed.get("batchId").asText(),scope.analysisId().toString());
+      var prepare=new Prepare(id,scope.practiceRef(),7,UUID.randomUUID().toString(),null,null,
+          SourceUnitProfiles.Reference.parse(open.get("unitProfileRef")),binding);
+      var card=csv.prepare(user,prepare,hash(JSON.valueToTree(prepare)));
+      var replacement=(UUID)card.get("challengeId");
+      assertThat(replacement).isNotEqualTo(challenge);
+      assertThat(csv.card(human,replacement,scope.practiceRef())).containsKey("meaningReview");
+      var completed=termPlans().handle(termActor(),replacement,"get",null,remote);
+      assertThat(completed.path("state").asText()).isEqualTo("DONE");
+      assertThat(completed.path("replacementChallengeId").asText()).isEqualTo(replacement.toString());
+      return;
+    }
+    var stop=JSON.createObjectNode().put("targetStop",outcome).put("analysisId",scope.analysisId().toString())
+        .put("practiceRef",scope.practiceRef().toString()).put("batchId",proposal(0).get("batchId").asText())
+        .put("commandKey",targets.get("requestId").asText()).put("expectedVersion",(int)work.get("lockVersion"));
+    for(var key:List.of("originRevision","originBasisHash")) stop.set(key,targets.get(key));
+    int version=stop.get("expectedVersion").intValue();
+    assertThatThrownBy(()->csv.propose(()->user,scope,version,stop.deepCopy().put("originBasisHash","f".repeat(64))))
+        .isInstanceOf(DomainFailure.class);
+    var receipt=csv.propose(()->user,scope,version,stop);
+    assertThat(csv.propose(()->user,scope,version,stop)).isEqualTo(receipt);
+    assertThatThrownBy(()->csv.propose(()->user,scope,version,stop.deepCopy().put("targetStop","VERIFICATION_FAILED")))
+        .isInstanceOf(DomainFailure.class);
+    var replacement=UUID.fromString((String)receipt.get("replacementChallengeId"));
+    assertThat(replacement).isNotEqualTo(challenge);
+    assertThat(csv.card(human,replacement,scope.practiceRef())).containsKey("meaningReview");
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW").doesNotContainKey("meaningTargets");
+    var view=termPlans().handle(termActor(),replacement,"get",null,remote);
+    assertThat(view.path("canEdit").asBoolean()).isTrue();
+    assertThat(view.path("targetStop").asText()).isEqualTo(outcome);
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void lostPublicationSurvivesExpiryAndServiceRestart() throws Exception {
+    var challenge=(UUID)meaningCard().get("challengeId");
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    var c=csv.termContext(termActor(),challenge,false);
+    path.server.lose="decision-APPROVED";
+    path.server.queue.addAll(List.of(RowCsvTermVectorTest.OPEN,path.server.lose));
+    var checkpoint=new ObjectNode[1];
+    assertThatThrownBy(()->RowCsvTermCommands.step(path.p,path.server.gateway,
+        saved->checkpoint[0]=saved.deepCopy(),path.clock)).isInstanceOf(RowCsvTermCommands.Refusal.class);
+    assertThat(path.server.queue).isEmpty();
+    assertThat(checkpoint[0].has("sent")).isTrue();
+    assertThat(checkpoint[0].has("decisionProof")).isFalse();
+    var p=checkpoint[0].put("challenge",challenge.toString()).put("practiceVersion",c.version())
+        .put("originRevision",c.revision()).put("binding",c.binding()).put("originBasisHash",c.basis());
+    db.sql("""
+        insert into ouf_onboarding.csv_term_plan(practice_id,plan_id,challenge_id,version,state,document)
+        values(:p,:id,:c,1,'PUBLISHING',cast(:doc as jsonb))
+        """).param("p",c.practice()).param("id",UUID.fromString(p.get("planId").asText()))
+        .param("c",challenge).param("doc",canonical(p)).update();
+    expireReview();
+    csv.read(user,id,c.practice());
+    var replacement=(UUID)challenge();
+    assertThat(replacement).isNotEqualTo(challenge);
+    var next=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("requestId",UUID.randomUUID().toString())
+        .put("expectedVersion",1);
+    path.server.queue.add("card-DECIDED-APPROVED");
+    var outcome=termPlans().handle(termActor(),replacement,"advance",JSON.writeValueAsBytes(next),path.server.gateway);
+    assertThat(outcome.path("published").asBoolean()).isTrue();
+    assertThat(outcome.path("detached").asBoolean()).isTrue();
+    var another=quantity().put("expectedVersion",outcome.get("version").asLong());
+    assertThat(termPlans().handle(termActor(),replacement,"save",JSON.writeValueAsBytes(another),path.server.gateway)
+        .path("state").asText()).isEqualTo("EDITING");
+    assertThat(path.server.queue).isEmpty();
+  }
+
   @Test @Tag("columnAccess") @Tag("meanings")
   void termWindowsAndSameRequestReplay() throws Exception {
     var challenge=(UUID)meaningCard().get("challengeId");
@@ -2964,6 +3063,8 @@ class RowCsvPersistenceTest {
     assertThat(second.get("configurationHash")).isNotEqualTo(edit.configurationHash());
     var close=selection(second,List.of());
     var next=(UUID)second.get("challengeId");
+    assertThatThrownBy(()->csv.card(human,old,practice)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.properties().get("replacementChallengeId").toString()).isEqualTo(next.toString()));
     csv.access(human,next,practice,close);
     csv.resumeOne(tenant);
     var last=csv.access(human,next,practice,close);

@@ -207,7 +207,10 @@ class RowCsvTermCommandsTest {
       throw new IllegalStateException();
     }));
     assertEquals(0,remote.drafts.size());
-    var after=advance(checkpoint[0],remote);
+    var refused=assertThrows(RowCsvTermCommands.Refusal.class,()->RowCsvTermCommands.step(checkpoint[0],remote,p->{}));
+    assertEquals("CONFIRM_RETRY",refused.reason);
+    assertTrue(remote.drafts.isEmpty());
+    var after=advance(checkpoint[0].put("confirmedRetry",true),remote);
     assertTrue(remote.receipts.containsKey(initial.at("/pending/key").asText()));
     assertEquals(initial.at("/pending/body"),remote.drafts.get(after.at("/items/0/revisionId").asText()));
     assertEquals(1,remote.drafts.size());
@@ -222,7 +225,7 @@ class RowCsvTermCommandsTest {
     assertEquals(0,remote.validations);
   }
 
-  @Test void secondFileUsesTheSamePublishedRevisionWithoutAnotherDraftOrDecision() {
+  @Test void secondFileUsesTheSamePublishedRevisionWithoutAnotherDraftOrDecision() throws Exception {
     var remote=new Semantic();
     String revision=id();
     remote.drafts.put(revision,JSON.createObjectNode().put("semanticId","urn:test:posti"));
@@ -235,14 +238,36 @@ class RowCsvTermCommandsTest {
         "c".repeat(64),"binding",offers,true);
     var p=RowCsvTermPlans.reuse(input,context);
     assertEquals(REFRESHING,state(p));
-    var targets=advance(p,remote).get("meaningTargets");
+    var targets=(ObjectNode)advance(p,remote).get("meaningTargets");
     assertEquals(revision,targets.at("/columns/0/revisionId").asText());
     assertTrue(remote.receipts.isEmpty());
     assertEquals(0,remote.decisions);
     var plan=JSON.createObjectNode().put("rowClassRef",context.domain());
     plan.set("columns",offers);
     var proposed=new CsvMeaningHistory.Plan(plan,null,2,JSON.createObjectNode().put("urn:test:posti","PROPERTY:"+revision));
-    var catalog=JSON.createObjectNode().put("publicationSetId",remote.set);
+    var catalog=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/row-qualification/csv-practice.json"))).withObject("/pin/catalog");
+    var release=new RowSemantic.Release(catalog,JSON.valueToTree("generation-B"));
+    var row=id();
+    var original=JSON.createObjectNode().put(context.domain(),"CLASS:"+row);
+    java.util.function.Function<ObjectNode,ObjectNode> resolve=request->{
+      var reply=request.deepCopy();
+      var terms=reply.putArray("terms");
+      for(var name:request.required("terms")) {
+        boolean domain=context.domain().equals(name.asText());
+        terms.addObject().put("semanticId",name.asText()).put("revisionId",domain?row:revision)
+            .put("artifactType",domain?"CLASS":"PROPERTY").put("semanticVersion","1.0.0")
+            .set("publicationSetId",catalog.get("publicationSetId"));
+      }
+      return reply;
+    };
+    RowCsvPractice.pinTargets(targets,context.domain(),original,release,resolve);
+    assertNotEquals(remote.set,targets.get("publicationSetId").asText());
+    assertEquals(catalog.get("publicationSetId"),targets.get("publicationSetId"));
+    assertThrows(IllegalArgumentException.class,()->RowCsvPractice.pinTargets(targets,context.domain(),original,release,req->{
+      var reply=resolve.apply(req);
+      reply.withObject("/terms/1").put("revisionId",id());
+      return reply;
+    }));
     assertThrows(IllegalArgumentException.class,()->RowCsvPractice.checkTargets(targets,proposed,catalog,context.domain()));
     ((ObjectNode)offers.get(1)).putArray("options").addObject().withObject("/leaf/target")
         .put("node","record").put("propertyIri","urn:test:posti");
@@ -399,5 +424,19 @@ class RowCsvTermCommandsTest {
     else if("hash".equals(condition)) assertEquals(READY,state(advance(p,remote)));
     else assertThrows(IllegalArgumentException.class,()->advance(p,remote));
     assertEquals(0,remote.decisions);
+  }
+
+  @Test void openAfterLostDecisionRequiresAnotherHumanConfirmation() {
+    var remote=new Semantic();
+    var plan=ready(remote,2);
+    RowCsvTermCommands.decide(plan,decision("APPROVED"));
+    var pending=restart(plan.put("sent",true));
+    var checked=advance(pending,remote);
+    assertEquals(0,remote.decisions);
+    assertEquals(READY,state(checked));
+    assertTrue(checked.path("reconfirm").asBoolean());
+    RowCsvTermCommands.decide(checked,decision("APPROVED"));
+    assertTrue(advance(checked,remote).has("decisionProof"));
+    assertEquals(1,remote.decisions);
   }
 }

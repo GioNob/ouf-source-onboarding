@@ -19,7 +19,7 @@ const pages={
   'open-data':['practice='+id,internet,'Rifiuta la bozza'],
   permissions:['proposal='+id,card({proposalId:id,state:'PENDING',proposedHash:'hash',revision:1,after:{capabilityId:'view'}}),'reject'],
   'managed-file-picker':['handoff='+id,{...csrf,uploadStatus:'PENDING'},'send'],
-  'profile-recovery':['asset='+id+'&job='+id,card({status:'FAILED',canResume:true,reviewHash:'hash'}),'resume'],
+  'profile-recovery':['asset='+id+'&job='+id,card({status:'FAILED',sessionId:id,canResume:true,reviewHash:'hash'}),'resume'],
   'ingestion-run-recovery':['runId='+id+'&expectedVersion=1',{...card({state:'PAUSED',control_version:1}),linkCurrent:true},'confirm'],
   'table-review':['tableReviewId='+id,card({phase:'DRAFT',revision:1,items:[],allowedActions:['submit']}),'submit'],
   'codelist-doubts':['', {...csrf,page:{listId:id,page:1,values:1,items:[{doubtId:id,state:'OPEN',options:[{iri:'urn:1'}],context:[],rows:1,complete:true}]}},'stop'],
@@ -31,7 +31,7 @@ const pages={
 
 // No browser, sockets or services. Run each shipped script against the same controlled DOM and clock.
 async function surface(name,search,initialAnswer) {
-  const [query,fixture,write]=pages[name], nodes={},listeners={},timers=new Map(),storage=new Map(),calls=[];
+  const [query,fixture,write]=pages[name] || [], nodes={},listeners={},timers=new Map(),storage=new Map(),calls=[];
   let now=100000,clock,answer=initialAnswer??(()=>fixture);
   class Element {
     constructor(tag) {
@@ -324,15 +324,15 @@ test('il ritiro prevale su una lettura iniziata prima di Togli da internet',asyn
   assert.equal(p.find('Togli da internet'),undefined);
 });
 
-test('dopo un 401 senza scadenza esplicita la visibilità si può rileggere',async()=>{
+test('dopo un 401 la visibilità richiede una nuova apertura autorizzata',async()=>{
   const p=await surface('published-data');
   p.answer((path,options)=>options.method==='POST'?401:visibility);
   p.dispatch('click',p.write());
   await tick();
   assert.equal(p.session.state,'verify');
   await p.session.refresh();
-  assert.equal(p.session.state,'person');
-  assert.equal(p.write().disabled,false);
+  assert.equal(p.session.state,'verify');
+  assert.equal(p.get('main').hidden,true);
   assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
 });
 
@@ -485,4 +485,83 @@ test('Excel · una risposta incoerente non scatena un ciclo di attesa',async()=>
   assert.equal(p.session.state,'verify');
   assert.equal(p.calls.length,1);
   assert.ok(![...p.timers.values()].some(delay=>delay>=5000));
+});
+
+test('scadenza file · il 503 porta al termine corrente senza un secondo salvataggio',async()=>{
+  const p=await surface('file-expiry');
+  p.answer((path,options)=>options.method==='POST'?503:path.includes('preview')?{days:20,earliest:'2026-12-01'}:pages['file-expiry'][1]);
+  p.valid();
+  await p.get('check').onclick();
+  p.get('save').onclick();
+  await tick();
+  if(p.timers.size)await p.retry();
+  assert.deepEqual(p.calls.map(c=>c.method),['GET','GET','POST','GET']);
+  assert.match(p.get('status').textContent,/conferma/i);
+});
+
+test('Recuperi · revoca della quarantena durante Retry-After di Discovery',async()=>{
+  const p=await surface('recoveries','',path=>path.endsWith('/discovery')?
+    Response.json({},{status:503,headers:{'Retry-After':'3600'}}):
+    path.endsWith('/quarantine')?{...csrf,canWrite:true,items:[{id,version:1,reason:'SENTINEL'}]}:403);
+  assert.ok(p.find('SENTINEL') || p.get('quarantine').querySelector('button'));
+  p.answer(()=>403);
+  await p.session.refresh();await tick();
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/quarantine')).length,2);
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/discovery')).length,1);
+  assert.equal(p.get('quarantine').hidden,true);
+  assert.deepEqual(p.get('quarantine').children,[]);
+});
+for(const code of [401,403]) test('Excel · cancella colonne, esempi e ricevute su '+code,async()=>{
+  const p=await surface('table-review');
+  const sections=['columns','semantic-content','receipt','class-content'];
+  for(const name of sections)p.get(name).append(p.doc.createElement('SENTINEL VALUE_001'));
+  p.answer(()=>code);
+  await p.session.refresh();await tick();
+  assert.ok(p.get('view').hidden);
+  for(const name of sections)assert.deepEqual(p.get(name).children,[]);
+});
+test('Profilo · risposta persa, sessione già avviata, nessun invio da riconciliare',async()=>{
+  const p=await surface('profile-recovery');
+  p.answer((path,o)=>o.method?503:card({status:'RUNNING',sessionId:id,canResume:false}));
+  p.valid();p.write().onclick();await tick();await tick();
+  assert.deepEqual(p.calls.map(c=>c.method),['GET','POST','GET']);
+  assert.match(p.get('message').textContent,/avviato/);
+  assert.ok(p.get('reconcile').hidden);
+});
+
+for (const name of Object.keys(pages)) for(const code of [401,403])
+test(name+' · il ritorno alla pagina nasconde i dati su '+code,async()=>{
+  const p=await surface(name);
+  const main=p.get('main');
+  main.append(p.doc.createElement('SENTINEL'));
+  p.answer(()=>code);
+  await p.session.refresh();
+  await tick();
+  if(name==='profile-recovery' && code===403) {
+    for(const id of ['review','ownership-review']) assert.equal(p.get(id).hidden,true);
+    for(const id of ['facts','history','ownership-facts'])assert.deepEqual(p.get(id).children,[]);
+  } else {
+    assert.equal(main.hidden,true);
+    assert.deepEqual(main.children,[]);
+  }
+  assert.notEqual(p.session.state,'person');
+});
+for(const change of ['none','version','actor','preview'])test('scadenza · chiave dopo rilettura e nuova conferma, cambia '+change,async()=>{
+  const posted=[];
+  const p=await surface('file-expiry','',(path,o)=>{
+    if(o.method){posted.push(JSON.parse(o.body));return 503;}
+    const second=posted.length>0;
+    const value=path.includes('preview')?{days:20,earliest:'2026-12-01',files:second&&change==='preview'?2:1}:
+      {...csrf,term:{...pages['file-expiry'][1].term,version:second&&change==='version'?4:3}};
+    return Response.json(value,{headers:{'X-OUF-Review-Actor':(second&&change==='actor'?'b':'a').repeat(64)}});
+  });
+  p.valid();
+  for(let i=0;i<2;i++){
+    await p.get('check').onclick();
+    await p.get('save').onclick();
+    await tick();
+    assert.equal(posted.length,i+1);
+  }
+  assert.equal(posted[0].commandKey===posted[1].commandKey,change==='none');
+  assert.deepEqual(p.calls.map(c=>c.method),['GET','GET','POST','GET','GET','POST','GET']);
 });

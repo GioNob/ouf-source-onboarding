@@ -67,10 +67,18 @@ public final class RowCsvTermPlans {
     return p.has("busyUntil") && Instant.now().isBefore(Instant.parse(p.get("busyUntil").asText()));
   }
 
-  static void matches(ObjectNode p,TermContext c) {
-    require(c.editable() && c.binding().equals(p.path("binding").asText()) && c.version()==p.path("practiceVersion").asInt()
+  private static boolean unresolved(ObjectNode p) {
+    return state(p)==PUBLISHING && p.has("sent") && !p.has("decisionProof");
+  }
+
+  private static boolean bound(ObjectNode p,TermContext c) {
+    return c.editable() && c.binding().equals(p.path("binding").asText()) && c.version()==p.path("practiceVersion").asInt()
         && c.revision()==p.path("originRevision").asInt() && c.basis().equals(p.path("originBasisHash").asText())
-        && c.challenge().toString().equals(p.path("challenge").asText()),CONTEXT);
+        && c.challenge().toString().equals(p.path("challenge").asText());
+  }
+
+  static void matches(ObjectNode p,TermContext c) {
+    require(bound(p,c),CONTEXT);
   }
 
   private static void bind(ObjectNode p,TermContext c) {
@@ -83,8 +91,16 @@ public final class RowCsvTermPlans {
     long v=p.get("version").asLong();
     tx.executeWithoutResult(status->{
       var current=csv.termContext(actor,context.challenge(),true);
-      if(!ended(p) || p.has("decisionProof") && !p.has("detached")) matches(p,current);
       var old=latest(context.practice());
+      // A sent decision can be observed independently of the CSV card. Never enqueue on this path.
+      if(unresolved(old) && enqueue==null) {
+        permit(allowed(actor,"review"));
+        if(!bound(old,current) && !unresolved(p)) {
+          if(!ended(p)) move(p,CANCELLED);
+          p.put("detached",true);
+          if(!p.has("conflictingCard")) p.remove("correction");
+        }
+      } else if(!ended(p) || p.has("decisionProof") && !p.has("detached")) matches(p,current);
       require(v==old.get("version").asLong(),CHANGED);
       boolean insert=v==0 || ended(old);
       var sql=insert?"""
@@ -106,14 +122,19 @@ public final class RowCsvTermPlans {
 
   private static ObjectNode view(ObjectNode p,Rights r) {
     var out=p.deepCopy().retain("planId","version","state","reason","attempt","retryAt","expiresAt","hash",
-        "replacementChallengeId","choice","alertOpen","busyUntil","reconfirm","correction","pendingDuplicate","publishedDuplicates");
+        "replacementChallengeId","detached","targetStop","choice","alertOpen","busyUntil","reconfirm","correction","pendingDuplicate","publishedDuplicates");
     if(p.at("/problem/fittingItemCount").isInt()) out.set("fittingItemCount",p.at("/problem/fittingItemCount"));
     if(!leased(p) && p.has("reason") && !p.has("meaningTargets") && (state(p)==REFRESHING
         || state(p)==PUBLISHING && !p.has("sent"))) out.put("canDetach",true);
+    if(unresolved(p)) out.put("reconciling",true);
     if(p.has("meaningTargets") && !ended(p)) out.put("awaitingCsv",true);
     if(p.has("decisionProof") && "APPROVED".equals(p.path("choice").asText())) out.put("published",true);
+    if(p.has("conflictingCard")) {
+      out.remove("choice");
+      out.put("correction","CSV_TERM_DECISION_CONFLICT");
+    }
     if(p.has("challenge")) out.set("originalChallenge",p.get("challenge"));
-    if((!ended(p) || p.has("correction")) && p.has("columns")) out.set("columns",p.get("columns"));
+    if((!ended(p) || p.has("correction") && !p.has("detached")) && p.has("columns")) out.set("columns",p.get("columns"));
     int completed=0;
     for(var item:p.get("items")) if(item.has("added")) completed++;
     return out.put("contract",CONTRACT).put("itemCount",p.get("items").size()).put("completedCount",completed)
@@ -190,7 +211,7 @@ public final class RowCsvTermPlans {
       if(slow(p,Instant.now()) && "WAITING".equals(p.path("reason").asText())) p.put("alertOpen",true);
       if(ended(p) && !challenge.toString().equals(p.path("challenge").asText()))
         p.remove(List.of("correction","pendingDuplicate","publishedDuplicates"));
-      if(!ended(p) && p.has("binding") && !p.has("meaningTargets")) {
+      if(!ended(p) && !unresolved(p) && p.has("binding") && !p.has("meaningTargets")) {
         try { matches(p,c); }
         catch(IllegalArgumentException changed) { p.put("reason",CONTEXT); }
       }
@@ -235,7 +256,9 @@ public final class RowCsvTermPlans {
     } else {
       require(!ended(p) && p.has("binding") && !p.has("meaningTargets"),CHANGED);
       if("advance".equals(action)) {
-        fields(body,"contract","requestId","expectedVersion","start","cancel");
+        fields(body,"contract","requestId","expectedVersion","start","cancel","confirmRetry");
+        if(body.has("confirmRetry")) require(body.size()==4 && body.path("confirmRetry").isBoolean()
+            && body.get("confirmRetry").booleanValue() && "CONFIRM_RETRY".equals(p.path("reason").textValue()),INVALID);
         require(!body.has("cancel") || !body.has("start") && body.get("cancel").isBoolean() && body.get("cancel").booleanValue(),INVALID);
       }
       if("advance".equals(action) && body.path("cancel").isBoolean() && body.get("cancel").booleanValue()) {
@@ -247,6 +270,12 @@ public final class RowCsvTermPlans {
         if(p.has("decisionProof")) p.put("detached",true);
         move(p,CANCELLED);
       } else {
+        if(unresolved(p)) {
+          require("advance".equals(action) && body.size()==3,CHANGED);
+          permit(r.review());
+          if(p.has("retryAt") && Instant.now().isBefore(Instant.parse(p.get("retryAt").asText()))) return view(p,r);
+          return run(actor,c,p,r,gateway,request,digest,false);
+        }
         matches(p,c);
         for(var item:p.get("items")) if(p.has("columns")) {
           var create=item.get("create");
@@ -271,9 +300,13 @@ public final class RowCsvTermPlans {
             save(actor,c,p,null);
             return view(p,r);
           }
+          if(body.has("confirmRetry")) {
+            permit(r.propose() && state(p)==PREPARING && p.has("pending"));
+            p.remove("reason");
+          }
           if(p.has("reason") && !Set.of("WAITING","LOGIN_REQUIRED","REVIEW_REQUIRED").contains(p.get("reason").asText())) return view(p,r);
           if(p.has("retryAt") && Instant.now().isBefore(Instant.parse(p.get("retryAt").asText()))) return view(p,r);
-          return run(actor,c,p,r,gateway,request,digest);
+          return run(actor,c,p,r,gateway,request,digest,body.has("confirmRetry"));
         }
       }
     }
@@ -289,10 +322,10 @@ public final class RowCsvTermPlans {
     } else p.put("reason",reason);
   }
 
-  private ObjectNode run(PrincipalContext actor,TermContext c,ObjectNode p,Rights r,Gateway gateway,String request,String digest) {
+  private ObjectNode run(PrincipalContext actor,TermContext c,ObjectNode p,Rights r,Gateway gateway,String request,String digest,boolean confirmRetry) {
     boolean permitted=switch(state(p)) {
       case PREPARING -> r.propose() && (!p.has("submitted") || r.review());
-      case PUBLISHING -> "APPROVED".equals(p.path("choice").asText())?r.publish():r.reject();
+      case PUBLISHING -> unresolved(p)?r.review():"APPROVED".equals(p.path("choice").asText())?r.publish():r.reject();
       case REFRESHING -> p.has("decisionProof")?r.review():r.search();
       default -> false;
     };
@@ -309,6 +342,7 @@ public final class RowCsvTermPlans {
     save(actor,c,p,null);
     Runnable enqueue=null;
     try {
+      if(confirmRetry) p.put("confirmedRetry",true);
       RowCsvTermCommands.step(p,gateway,checkpoint->{
         require(leased(checkpoint),CHANGED);
         save(actor,c,checkpoint,null);
@@ -338,7 +372,7 @@ public final class RowCsvTermPlans {
       }
     }
     if(!leased(p)) throw new IllegalArgumentException(CHANGED);
-    p.remove("busyUntil");
+    p.remove(List.of("busyUntil","confirmedRetry"));
     if(p.has("reason") && !"WAITING".equals(p.path("reason").asText())) p.remove("alertOpen");
     if(enqueue==null) p.remove("meaningTargets");
     save(actor,c,p,enqueue);

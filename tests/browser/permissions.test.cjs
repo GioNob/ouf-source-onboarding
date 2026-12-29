@@ -62,7 +62,7 @@ test('permission review binds explicit human confirmation to hash, revision and 
  assert.equal(await page.locator('#confirm').isDisabled(),true);
  await page.locator('#reject').click();await page.locator('#status').filter({hasText:'Proposta rifiutata'}).waitFor();
  assert.equal(await page.locator('#correction').isHidden(),true);
- await page.unroute('**/api/proposals/**');await page.route('**/api/proposals/**',route=>route.fulfill({status:403,json:{}}));await page.goto(url);await page.locator('#status').filter({hasText:'Proposta non accessibile'}).waitFor();assert.equal(await page.locator('#review').isHidden(),true);
+ await page.unroute('**/api/proposals/**');await page.route('**/api/proposals/**',route=>route.fulfill({status:403,json:{}}));await page.goto(url);await page.locator('#ths-turn').filter({hasText:'Accesso negato'}).waitFor();assert.equal(await page.locator('#review').isHidden(),true);
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 });
 

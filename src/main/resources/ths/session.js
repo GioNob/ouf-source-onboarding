@@ -75,7 +75,7 @@ const ThsSession = (() => {
     for (const type of ['click','submit','keydown','keyup']) document.addEventListener?.(type,guard,true);
   }
   function turn(...args) {
-    if (expired && args[0]!=='login') return;
+    if (denied || expired && args[0]!=='login') return;
     current=args;
     if (checkAfterSend && stateFor(args[0])!=='sent') {
       checkAfterSend=false;
@@ -166,9 +166,9 @@ const ThsSession = (() => {
   const readers=[], wakes=new Set();
   let checking=false, checkAfterSend=false;
   async function refresh() {
+    if (denied) return location.reload?.();
     if (expired) return;
     for (const wake of wakes) wake();
-    if (readersInFlight.size) return;
     if (checking || !readers.length) return;
     if (state==='sent') { checkAfterSend=true; return; }
     checking=true;
@@ -246,7 +246,7 @@ const ThsSession = (() => {
   }
   const slot = 'ouf-ths-return:' + location.pathname + location.search;
   const bindings = new Map();
-  let saved, pending, actor, cleanupScheduled=false, expired = false;
+  let saved, pending, actor, cleanupScheduled=false, expired = false, denied = false;
   try {
     const draft = JSON.parse(sessionStorage.getItem(slot));
     sessionStorage.removeItem(slot);
@@ -299,15 +299,18 @@ const ThsSession = (() => {
     location.assign(location.pathname + location.search + (location.search ? '&' : '?') + '__ths_login');
   }
 
-  function expiredNotice() {
-    if (expired) return;
-    expired = true;
-    // Snapshot before the caller clears unavailable cards or resets its controls in finally.
-    pending = Object.assign(Object.create(null), saved);
+  function draft() {
+    const fields = Object.assign(Object.create(null), saved);
     for (const [key, elements] of bindings) {
       if (elements.every(field => field.isConnected))
-        pending[key] = valuesOf(elements);
+        fields[key] = valuesOf(elements);
     }
+    return fields;
+  }
+  function expiredNotice(fields) {
+    if (expired) return;
+    expired=true;
+    pending=fields;
     const notice = document.createElement('section'), title = document.createElement('h2');
     title.textContent = 'Sessione scaduta: accedi di nuovo';
     const button = document.createElement('button');
@@ -318,6 +321,7 @@ const ThsSession = (() => {
     notice.setAttribute('aria-label', 'Accesso richiesto');
     notice.append(title, button, note);
     if (bar) bar.after(notice); else document.body.prepend(notice);
+    if (denied) { denied=false; if (update) update.hidden=true; }
     document.querySelector('main').inert = true;
     turn('login',null,button);
     button.focus();
@@ -357,7 +361,7 @@ const ThsSession = (() => {
       job.due=Math.max(job.due,job.after,Date.now()+Math.ceil(backoff(0)));
       save();
     }
-    while (!expired) {
+    while (!expired && !denied) {
       if (job.due>Date.now()) {
         const description=turns[current[0]]?.[1];
         if (onPause) onPause();
@@ -403,8 +407,95 @@ const ThsSession = (() => {
     if (!onPause) turn('unknown');
     throw new Error('Lettura sospesa. Lo stato resta da verificare.');
   }
+  // A denied page is never reactivated by a late response. Only a fresh navigation
+  // can mount it again. Independent recovery panels have their own permission.
+  function conceal(root) {
+    if (!root) return;
+    root.hidden=true;
+    root.inert=true;
+    // Keep the static controls for outstanding finally handlers, but erase their data.
+    if (root.tagName!=='MAIN') return root.replaceChildren();
+    for (const node of [root,...root.querySelectorAll('*')]) {
+      for (const child of [...node.childNodes]) if (child.nodeType===3) child.remove();
+      if (node.matches('input,textarea,select')) { node.value=''; node.checked=false; }
+      for (const attribute of [...node.attributes]) {
+        if (!['id','class','type','hidden','inert','disabled'].includes(attribute.name)) node.removeAttribute(attribute.name);
+      }
+    }
+    root.style.setProperty('display','none','important');
+  }
+  function deny(status,scope) {
+    if (status===403 && scope) {
+      if (scope.roots) {
+        for (const root of scope.roots) root.hidden=root.inert=true;
+        for (const content of scope.contents) content.replaceChildren();
+        for (const field of scope.fields) { field.value=''; field.checked=false; }
+      } else conceal(scope);
+      return;
+    }
+    const main=document.querySelector?.('main');
+    if (!main || denied) return;
+    conceal(main);
+    denied=true;
+    actor=null;
+    bindings.clear();
+    sections.clear();
+    current=['unknown',status===401?'Sessione scaduta. Accedi di nuovo.':'Accesso negato. Verifica i permessi e riapri la pagina.'];
+    checking=false;
+    render();
+    if (update) {
+      update.hidden=false;
+      update.textContent=status===401?'Accedi di nuovo':'Verifica di nuovo';
+      update.onclick=status===401?login:()=>location.reload();
+    }
+  }
+
+  // A failed command fences subsequent writes until an owner read started AFTER
+  // the failure succeeds. Never let a cached/in-flight response clear this fence.
+  const uncertain=new Map();
   let waiting;
-  async function request(url, options, managed=false) {
+  async function request(url, options={}, managed=false) {
+    const {accessScope,owner,observation=false,...init}=options;
+    options=init;
+    const scope=accessScope || owner || null;
+    const write=options.method && options.method!=='GET' && !observation;
+    const fence=uncertain.get(scope);
+    if (denied || expired || write && fence) throw new Error('Rileggi lo stato prima di confermare.');
+    try {
+      const response=await exchange(url,options,managed);
+      if (denied || expired) throw new Error('Accesso interrotto.');
+      if ([401,403].includes(response.status)) {
+        // Keep only actor-bound form edits in memory until we know if a login is needed.
+        const fields=response.status===401 ? draft() : null;
+        deny(response.status,accessScope);
+        if (response.status===401 && response.clone) {
+          const problem=await response.clone().json().catch(()=>null);
+          if (problem?.code==='THS_SESSION_EXPIRED') expiredNotice(fields);
+        }
+      }
+      if (write && temporary(response.status)) uncertain.set(scope,{});
+      if (write && response.ok && response.json) {
+        const json=response.json.bind(response);
+        response.json=async()=>{
+          try { return await json(); }
+          catch(error) { uncertain.set(scope,{}); throw error; }
+        };
+      }
+      if (!write && !observation && fence && response.ok && !response.redirected) {
+        if (response.body) {
+          if (response.headers.get('Content-Type')?.includes('json')) await response.clone().json();
+          else await response.clone().arrayBuffer();
+        }
+        if (denied || expired) throw new Error('Accesso interrotto.');
+        if (uncertain.get(scope)===fence) uncertain.delete(scope);
+      }
+      return response;
+    } catch (error) {
+      if (write) uncertain.set(scope,{});
+      throw error;
+    }
+  }
+  async function exchange(url, options, managed) {
     if (!options?.signal && globalThis.AbortSignal?.timeout)
       options={...options,signal:AbortSignal.timeout(30000)};
     let response = await fetch(url, options);
@@ -430,12 +521,8 @@ const ThsSession = (() => {
       const binding = response.headers.get('X-OUF-Review-Actor');
       actor = /^[a-f0-9]{64}$/.test(binding) ? binding : null;
     }
-    if (response.status === 401) {
-      const problem = await response.clone().json().catch(() => null);
-      if (problem?.code === 'THS_SESSION_EXPIRED') expiredNotice();
-    }
     return response;
   }
   turn('reading');
-  return {fetch: request, read, temporary, interrupted, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, pollDelay, refresh, get state(){return state;}};
+  return {fetch: request, read, get denied(){return denied || expired;}, temporary, interrupted, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, pollDelay, refresh, get state(){return state;}};
 })();

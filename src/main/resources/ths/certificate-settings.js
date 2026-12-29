@@ -152,8 +152,34 @@
     },job);
   }
 
-  // Keep the command and its budget across reloads. Never store CSRF or replay under a different identity.
-  async function send(path,body,done,job = {path,body,actor,version,start:Date.now(),attempt:0,next:0}) {
+  function reconcile(saved) {
+    const read={path:'settings',actor:saved.actor,version:saved.version,start:saved.start,attempt:0,next:saved.next};
+    return send('settings',null,data=>{
+      sessionStorage.removeItem(slot);
+      render(data);
+      const body=saved.body;
+      if (!actor || actor!==saved.actor || !data.csrfToken || !data.csrfHeader || saved.path!=='settings')
+        return say('Controlla le impostazioni e prepara una nuova conferma.');
+      if (version!==body.expectedVersion) {
+        if (!diff(current,body.settings).length) {
+          ThsSession.turn('done');
+          return say('Le impostazioni richieste sono in vigore.');
+        }
+        return say('Le impostazioni sono cambiate. Verifica le modifiche e prepara una nuova conferma.');
+      }
+      if (JSON.stringify(saved.base)!==JSON.stringify(current) || JSON.stringify(saved.fields)!==JSON.stringify(page.fields))
+        return say('Controlla la nuova scheda e prepara una nuova conferma.');
+      pending=body;
+      edit(body.settings);
+      el('summary').replaceChildren(...diff(current,body.settings));
+      el('edit').hidden=true;
+      el('confirm').hidden=false;
+      ThsSession.turn('preview','Modifiche non registrate. Verifica e conferma di nuovo.');
+      say('Modifiche non registrate. Controlla e conferma di nuovo la stessa richiesta.');
+    },read);
+  }
+  // Persist the intent before dispatch. Timers and reloads can only reread settings.
+  async function send(path,body,done,job = {path,body,actor,version,base:current,fields:page?.fields,start:Date.now(),attempt:0,next:0}) {
     ThsSession.turn(job.attempt?'retry':body?'saving':'reading');
     const key = body ? slot : slot + '-read';
     el('edit').inert = el('confirm').inert = true;
@@ -176,10 +202,7 @@
         say('Risposta non valida. Nessuna conferma ricevuta.');
         return;
       }
-      if (path==='settings' && body) {
-        sessionStorage.removeItem(key);
-        return reread('Risposta persa. Controlla la cronologia prima di confermare di nuovo.');
-      }
+      if (body) return reconcile(job);
       response = null;
     }
     if (!response || ThsSession.temporary(response.status)) {
@@ -188,7 +211,7 @@
       const delay = job.alertOpen?900000:ThsSession.backoff(job.attempt-1);
       job.next = Math.ceil(Math.max(Date.now()+delay, /^\d+$/.test(hint) ? Date.now()+1000*Number(hint) : Date.parse(hint)||0));
       sessionStorage.setItem(key,JSON.stringify(job));
-      return send(path,body,done,job);
+      return body?reconcile(job):send(path,null,done,job);
     }
     sessionStorage.removeItem(key);
     el('edit').inert = el('confirm').inert = false;
@@ -248,24 +271,6 @@
   el('save').onclick = () => save();
   const saved = readSlot(slot);
   const reading = readSlot(slot + '-read') || undefined;
-  if (saved?.body) {
-    send('settings',null,data => {
-      render(data);
-      if (!actor || actor !== saved.actor) {
-        sessionStorage.removeItem(slot);
-        return;
-      }
-      if (saved.path === 'settings') {
-        pending = saved.body;
-        return save(saved);
-      }
-      if (saved.version !== version) {
-        sessionStorage.removeItem(slot);
-        say('Le impostazioni sono cambiate. Controlla le ultime modifiche.');
-        return;
-      }
-      edit(saved.body);
-      return review(saved);
-    },reading);
-  } else load('',reading);
+  if (saved?.body) reconcile(saved);
+  else load('',reading);
 })();

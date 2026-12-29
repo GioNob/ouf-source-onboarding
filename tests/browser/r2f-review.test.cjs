@@ -36,7 +36,7 @@ test('trusted review UI compares geometry and scalar values, submits exact evide
     assert.equal(await page.locator('#submit').isDisabled(),true);
     await page.unroute('**/api/udp/**');
     await page.route('**/api/udp/**',route=>route.fulfill({status:403,json:{code:'DENIED'}}));
-    await page.goto(`${base}/trusted-human/r2f?kind=geometry&id=${id}`);await page.getByRole('status').filter({hasText:'Non hai i permessi'}).waitFor();assert.equal(await page.locator('#decision').isHidden(),true);
+    await page.goto(`${base}/trusted-human/r2f?kind=geometry&id=${id}`);await page.getByRole('status').filter({hasText:'Accesso negato'}).waitFor();assert.equal(await page.locator('#decision').isHidden(),true);
     await page.unroute('**/api/udp/**');
     const scalar={conflictId:id,objectId:id,state:'OPEN',currentRevision:'canonical-old',propertyIri:'name',policyRef:'policy://authority/1',csrfToken:'scalar-token',candidates:[{contributionId:'one',sourceId:'registry',value:'<img src=x onerror=alert(1)>',provenance:{source:'registry'}},{contributionId:'two',sourceId:'survey',value:'Second',provenance:{source:'survey'}}]};
     await page.route('**/api/udp/**',route=>route.fulfill(route.request().method()==='POST'?{status:409,json:{code:'STALE'}}:{json:scalar}));

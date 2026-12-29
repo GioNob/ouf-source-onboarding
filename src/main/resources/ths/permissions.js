@@ -1,7 +1,7 @@
 'use strict';
 (() => {
  const $=id=>document.getElementById(id), id=new URLSearchParams(location.search).get('proposal');
- let card,csrfHeader,csrfToken,reviewer,busy=false;
+ let card,csrfHeader,csrfToken,reviewer,busy=false,revocation;
  const message=value=>{$('status').textContent=value;$('decision-status').textContent=value;};
  function context(){const dl=$('context');dl.replaceChildren();pair(dl,card.renewal?'Ente':'Ente / tenant',card.tenant);pair(dl,'Proposto da',card.proposedBy);pair(dl,'Proposta valida fino al',when(card.expiresAt));pair(dl,'Stato',card.renewal?({PENDING:'Da decidere',PUBLISHED:'Pubblicata',REJECTED:'Rifiutata',EXPIRED:'Scaduta'})[card.state]:card.state);if(!card.renewal&&card.finalPolicyRef)pair(dl,'Policy pubblicata',card.finalPolicyRef);}
  function outcome(){if(card.reviewOutcome==='CHANGES_REQUESTED')return 'Modifiche richieste. Nessun permesso modificato.';if(card.renewal&&card.state==='PUBLISHED')return 'Rinnovo pubblicato.';return card.state==='PUBLISHED'?`Modifica pubblicata. Policy: ${card.finalPolicyRef}`:card.state==='REJECTED'?'Proposta rifiutata. Nessun permesso modificato.':`Proposta ${card.state}.`;}
@@ -320,12 +320,14 @@
     g.constraints?.effect==='DENY'?'diniego':'permesso';
    const button=text('button','Proponi revoca '+target,text('td','',tr));
    button.type='button';
-   let previous;
+   const actor=r.headers.get('X-OUF-Review-Actor');
    button.onclick=async()=>{
     if(busy)return;
     const reason=$('revocation-reason').value.trim();
     if(!reason){message('Indica il motivo della revoca.');$('revocation-reason').focus();return;}
-    if(previous?.reason!==reason)previous={requestId:crypto.randomUUID(),policyRef:page.policyRef,grantId:g.grantId,reason};
+    const intent=JSON.stringify([actor,page.policyRef,g,role,rule,assignmentId,reason]);
+    if(!actor || revocation?.intent!==intent)revocation={intent,requestId:crypto.randomUUID()};
+    const previous={requestId:revocation.requestId,policyRef:page.policyRef,grantId:g.grantId,reason};
     busy=true;button.disabled=true;ThsSession.turn('saving');
     try{
      const answer=await ThsSession.fetch('/trusted-human/authorization/api/revocations',{
@@ -336,8 +338,11 @@
      if(!receipt.proposalId)throw new Error();
      location.assign('?proposal='+encodeURIComponent(receipt.proposalId));
     }catch{
-     busy=false;button.disabled=false;ThsSession.turn('unknown');
-     message('Proposta non verificata. Riprova con lo stesso motivo o ricarica i permessi se sono cambiati.');
+     busy=false;ThsSession.turn('unknown');
+     if(!ThsSession.denied) {
+      await refresh(policyRef,after);
+      message('Esito della proposta non verificato. Controlla i permessi e conferma di nuovo solo se necessario.');
+     }
     }
    };
   }
@@ -348,15 +353,15 @@
   ThsSession.turn('permissions');
   message(page.rows.length?'Politica '+page.policyRef+(page.nextAfter?' · Altri permessi nella pagina successiva.':''):'Nessun permesso configurato.');
  }
- async function load(){
+ async function load(verified){
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||''))throw new Error('Apri il collegamento associato alla proposta.');
-  const r=await submit(null,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
-  if(!r.ok||r.redirected)throw new Error('Proposta non accessibile. Verifica account IAM e autorizzazioni.');
-  const actor=r.headers?.get('X-OUF-Review-Actor');
+  const r=verified?null:await submit(null,{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+  if(!verified&&(!r.ok||r.redirected))throw new Error('Proposta non accessibile. Verifica account IAM e autorizzazioni.');
+  const actor=verified?verified.actor:r.headers?.get('X-OUF-Review-Actor');
   const previous=card;
   const sameActor=reviewer===actor;
   reviewer=actor;
-  const data=await r.json();card=data.card;csrfHeader=data.csrfHeader;csrfToken=data.csrfToken;
+  const data=verified?verified.data:await r.json();card=data.card;csrfHeader=data.csrfHeader;csrfToken=data.csrfToken;
   if(card.proposalId!==id||!csrfHeader||!csrfToken)throw new Error('Risposta di revisione non valida.');
   const same=sameActor && previous && previous.proposedHash===card.proposedHash && previous.revision===card.revision;
   const entry=same ? $('entry').value : '';
@@ -390,11 +395,11 @@
   else ThsSession.turn(card.state==='PENDING'?complete()?'permissions':'blocked':'done');
   controls(card.state==='PENDING');message(!complete()?'Scheda incompleta. Conferma disabilitata.':card.state==='PENDING'?'Verifica la modifica. Nessun permesso è ancora stato cambiato.':outcome());
  }
- // Reconcile an uncertain response before retrying the same idempotent decision.
+ // Only reads can repeat. A pending decision always returns to the person.
  // Never store the human decision, session, or token for replay after navigation.
  async function submit(action,options){
   if(!action && ThsSession.read)return ThsSession.read(endpoint,options);
-  if(action&&!card.renewal&&!batch())return ThsSession.fetch(endpoint+'/'+action,options);
+  if(action&&!card.renewal&&!batch())return await ThsSession.fetch(endpoint+'/'+action,options);
   const waiting='Servizio in attesa. La pagina riprenderà da sola.';
   const key=(action?'renewal-wait:':'proposal-read:')+id;
   const deadline=action?Date.parse(card.expiresAt):Infinity;
@@ -428,14 +433,22 @@
      return r;
     }
     if(!check||!r.ok||r.redirected){clear();return r;}
-    const fresh=(await r.json()).card;
-    if(!reviewer||reviewer!==r.headers.get('X-OUF-Review-Actor')||fresh.proposalId!==id||fresh.proposedHash!==card.proposedHash)
-     throw new Error('La persona o la proposta è cambiata. Riapri la pagina.');
-    if(fresh.state!=='PENDING'){clear();return Response.json(fresh);}
-    if(fresh.revision!==card.revision||fresh.expiresAt!==card.expiresAt)throw new Error('La proposta è cambiata. Riapri la pagina.');
+    const data=await r.json(), fresh=data.card;
+    if(!reviewer||reviewer!==r.headers.get('X-OUF-Review-Actor')||fresh.proposalId!==id||fresh.proposedHash!==card.proposedHash){
+     clear();
+     $('review').hidden=true;
+     ThsSession.turn('unknown');message('La persona o la proposta è cambiata. Riapri la pagina.');
+     return null;
+    }
+    if(fresh.state!=='PENDING'){clear();await load({actor:reviewer,data});return null;}
+    const changed=fresh.revision!==card.revision||fresh.expiresAt!==card.expiresAt;
     if(action==='confirm'&&!complete())throw new Error('Scheda incompleta. Conferma disabilitata.');
-    check=false;
-    continue;
+    clear();
+    await load({actor:reviewer,data});
+    $('checked').checked=false;
+    controls(true);
+    message(changed?'La scheda è cambiata. Verifica e conferma la nuova proposta.':'La decisione non risulta registrata. Ricontrolla la proposta e conferma di nuovo.');
+    return null;
    }
    check=true;
    const retry=r?.headers.get('Retry-After');
@@ -459,6 +472,7 @@
   const slow=setTimeout(()=>message('La risposta sta richiedendo più tempo. Non ripetere la conferma; attendi l’esito oppure ricarica la pagina per verificarlo.'),8000);
   try{
    const r=await submit(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','If-Match':`"${card.revision}"`,[csrfHeader]:csrfToken},body:JSON.stringify(body)});
+   if(!r)return;
    if(!r.ok||r.redirected){if([409,410,412].includes(r.status)){ThsSession.turn('stale');message('La proposta è scaduta o il contesto è cambiato. Prepara una nuova proposta.');return;}
     if([401,403].includes(r.status)){ThsSession.turn('blocked');message('Verifica i permessi per questa proposta.');return;}throw new Error('Esito non verificato. Ricarica la pagina per leggere lo stato della proposta; se necessario accedi nuovamente con IAM. Non ripetere la conferma senza verificarlo.');}
    const result=await r.json();
@@ -468,9 +482,12 @@
    clearTimeout(slow);
    ThsSession.turn('unknown');
    message('Esito da verificare. Nessuna nuova conferma inviata.');
-   if(!card.renewal&&!batch()) {
+   if(!ThsSession.denied) {
     busy=false;
-    await ThsSession.refresh?.();
+    await refresh();
+    $('checked').checked=false;
+    if(!card || $('review').hidden)return;
+    controls(card.state==='PENDING');
     if(card.state==='PENDING')message('Proposta ancora in attesa. Verifica le scelte prima di confermare di nuovo.');
    }
   }
@@ -488,7 +505,8 @@
   }catch{
    busy=false;ThsSession.turn('unknown');
    $('logout').disabled=false;
-   $('status').textContent='Uscita non verificata. Riprova.';
+   if(!ThsSession.denied)await refresh();
+   $('status').textContent='Uscita non verificata. Controlla lo stato prima di riprovare.';
   }
  };
  $('decision').onsubmit=e=>{e.preventDefault();decide('confirm');};$('reject').onclick=()=>decide('reject');

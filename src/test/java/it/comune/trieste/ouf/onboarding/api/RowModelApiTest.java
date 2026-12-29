@@ -250,4 +250,28 @@ class RowModelApiTest {
     assertThatThrownBy(() -> api.read(request)).isInstanceOf(SecurityException.class);
     verifyNoInteractions(service);
   }
+
+  @Test void targetStopUsesTheDelegatedCsvProposalChannel() throws Exception {
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var csv=mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class);
+    var api=new RowModelApi(receipts,mock(RowModelService.class));
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",csv);
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var permission=it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.PREPARE;
+    var actor=mock(it.comune.trieste.ouf.authorization.PrincipalContext.class);
+    var body=json.createObjectNode().put("CapabilityID",permission).put("GatewayBindingRef","capability://"+permission);
+    var args=body.putObject("Arguments").put("analysisId",UUID.randomUUID().toString())
+        .put("practiceRef",UUID.randomUUID().toString()).put("batchId","b".repeat(64)).put("expectedVersion",7)
+        .put("commandKey",UUID.randomUUID().toString()).put("originRevision",2).put("originBasisHash","a".repeat(64))
+        .put("targetStop","INCOMPATIBLE");
+    var req=new MockHttpServletRequest("POST",RowModelApi.PATH+"/propose");
+    when(receipts.verifySourceApi(isNull(),eq(req.getRequestURI()),eq(permission),any()))
+        .thenReturn(new PermissionDelegationVerifier.Delegated(actor,"key"));
+    req.setContent(json.writeValueAsBytes(body));
+    assertThat(api.propose(req).getStatusCode().value()).isEqualTo(200);
+    verify(csv).propose(any(),any(),eq(7),eq(args));
+    args.put("basis","mixed");
+    req.setContent(json.writeValueAsBytes(body));
+    assertThatThrownBy(()->api.propose(req)).isInstanceOf(IllegalArgumentException.class);
+  }
 }

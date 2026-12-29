@@ -294,6 +294,17 @@ public class RowModelApi {
     var raw=read(request,csv==null?65536:2*1024*1024);
     if (csv==null) verify(request,raw,RowModelService.PREPARE);
     var args=RowModelService.request(raw).required("Arguments");
+    if (args.has("targetStop")) {
+      if (csv==null) throw new SecurityException();
+      String capability=ManagedOnboardingReviewService.PREPARE;
+      verify(request,raw,capability);
+      if(raw.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
+      fields(args,"practiceRef","analysisId","batchId","expectedVersion","commandKey","originRevision","originBasisHash","targetStop");
+      id(args.get("commandKey"));
+      integer(args,"originRevision",-1);
+      var target=scope(args,"batchId","expectedVersion","commandKey","originRevision","originBasisHash","targetStop");
+      return ok(csv.propose(()->verify(request,raw,capability),target,integer(args,"expectedVersion",-1),args));
+    }
     if (args.has("basis")) {
       if (csv==null) throw new SecurityException();
       String capability=ManagedOnboardingReviewService.PREPARE;

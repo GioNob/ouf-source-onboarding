@@ -191,11 +191,14 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     assert.match(calls[3].path,/preview/);
     assert.deepEqual(JSON.parse(decodeURIComponent(calls[3].options.headers['X-Excel-Names'])),{'1':'Città'});
     busy=true;
+    session.read=async()=>({ok:true,json:async()=>({csrfHeader:'X-CSRF',csrfToken:'fixture',uploadStatus:'NOT_STARTED'})});
+    await nodes.upload.onsubmit({preventDefault(){}});
+    assert.equal(calls.length,5);
+    assert.match(nodes.status.textContent,/conferma di nuovo/);
     await nodes.upload.onsubmit({preventDefault(){}});
     assert.equal(calls.length,6);
-    assert.ok(help.some(([key,text])=>key==='retry' && /occupato.*automaticamente/i.test(text)));
     assert.deepEqual(delays,[7000]);
-    assert.equal(calls[5].options.headers['X-Upload-Receipt'],calls[4].options.headers['X-Upload-Receipt']);
+    if(!search)assert.notEqual(calls[5].options.headers['X-Upload-Receipt'],calls[4].options.headers['X-Upload-Receipt']);
     assert.equal(!!calls[5].options.headers['X-Upload-Receipt'],!search);
     assert.equal(calls[5].options.headers['X-Excel-Names'],calls[3].options.headers['X-Excel-Names']);
     assert.equal(nodes.status.textContent,'File caricato.');
@@ -229,14 +232,9 @@ test('solo il rifiuto certo permette di ripetere la conferma, con limiti e inter
   assert.equal(attempts,1);
   assert.equal(runInNewContext('uncertain',context),true);
   code='ONB_EXCEL_BUSY';
-  cancel=true;
-  await send();
+  assert.equal((await send()).status,429);
   assert.equal(attempts,2);
-  assert.equal(runInNewContext('uncertain',context),false);
-  cancel=false;
-  now+=48*3600000;
-  assert.equal((await send()).status,200);
-  assert.equal(attempts,130);
+  assert.equal(runInNewContext('uncertain',context),true);
 });
 
 test('anteprima occupata, riapertura, scadenza e revoca durante la pausa', async () => {
@@ -358,10 +356,13 @@ for (const handoff of ['', '?handoff=00000000-0000-4000-8000-000000000001']) {
       window:{location:{search:handoff}},ThsSession:session,Date:class extends Date{static now(){return now;}},
       setTimeout(fn,delay){waits.push(delay);queueMicrotask(()=>{now+=delay;fn();});}});
     await submit({preventDefault(){}});
+    assert.equal(sends.length,1);
+    assert.match(elements.status.textContent,/conferma di nuovo/);
+    await submit({preventDefault(){}});
     assert.equal(sends.length,2);
     assert.deepEqual(waits,[60000]);
     assert.equal(sends[0].options.body,sends[1].options.body);
-    assert.equal(sends[0].options.headers['X-Upload-Receipt'],sends[1].options.headers['X-Upload-Receipt']);
+    if(!handoff)assert.notEqual(sends[0].options.headers['X-Upload-Receipt'],sends[1].options.headers['X-Upload-Receipt']);
     assert.equal(elements.send.disabled,false);
     assert.match(elements.status.textContent,/\.shx/);
     elements.file.files=[new File(['fixed'],'map.zip')];

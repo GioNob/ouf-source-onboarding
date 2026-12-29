@@ -563,10 +563,10 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const transport=raw('transport.js'),session=raw('session.js'),page=raw('published-data.js');
   same(transport,'357e77503dd4c8f39ebcaff0c9bb472658c526c989cfb5bf3725c113f176f0b7',
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
-  same(session,'69d9e96f3ad95b16d067aa64bddc9140aa73d08de78eb159a7a8573e7961bca0',
-    'ff3abf3799afab70de3f1686ec094d199927c39ee5526bfa5628a97f2099267d');
-  same(page,'16a21209d2d0c03e4ebf0f9fa55ea316be1962620078ebd41bb79e28d21073d0',
-    '1754db9ce5ad76b0c2a99eb5df2fd5001b27eea69342aac545d998f90e9f7b9c');
+  same(session,'f7698d89e2f6826e6846c0b7bfea2e6e8086d194170a3e27660f7a52d0dff8d9',
+    '9b5eb432d1c83da7ce3cdadbf97a0f3a1a1bb9e78638648ff3a5b86a562ff120');
+  same(page,'8957c1afd792dec377da442186268e935ff2e57e3c80c5654e8416726fef4fc1',
+    '6d99efba95a752205ba62b0f4e842bf945233afe7de29a2b93bda9391d82d71f');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
@@ -595,9 +595,13 @@ for (const lost of ['prima','dopo']) test('ricarica '+lost+' del salvataggio, st
   start(active,{},{...io,actor:'b'.repeat(64)});
   await wait();
   assert.equal(calls.length,1);
-  start(active,{},io);
+  const resumed=start(lost==='prima'?active:{...active,stopping:true},{},io);
   await wait();
-  assert.deepEqual(calls,[calls[0],calls[0]]);
+  assert.equal(calls.length,1);
+  if(lost==='prima'){
+    await resumed.click('Conferma di nuovo la rimozione');
+    assert.deepEqual(calls,[calls[0],calls[0]]);
+  }
   assert.equal(records.size,1);
   assert.equal(saved.size,0);
 });
@@ -610,7 +614,7 @@ test('la pagina continua dopo 48 ore anche ricaricando e conserva la richiesta s
   await wait();
   await p.click('Togli da internet');
   for(let i=0;i<10;i++) { now+=5*3600000; start(data,{},io); await wait(); }
-  assert.equal(attempts,11);
+  assert.equal(attempts,1);
   assert.equal(io.saved.size,1);
 });
 
@@ -697,6 +701,9 @@ test('la consegna al server rispetta Retry-After anche dopo una ricarica',async(
   assert.equal(calls,1);
   now+=100000;
   await next.timers.shift()();
+  await wait();
+  assert.equal(calls,1);
+  await next.click('Conferma di nuovo la rimozione');
   assert.equal(calls,2);
   assert.equal(io.saved.size,0);
 });

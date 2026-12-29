@@ -9,14 +9,14 @@ import org.springframework.core.io.ClassPathResource;
  * only page-owned paths, so a shared session.js under another surface is not reachable.
  */
 final class ThsAssets {
-  static final Set<String> PAGE_SCRIPTS = Set.of("workflow-review.js","r2f.js", "permissions.js",
+  static final Set<String> PAGE_SCRIPTS = Set.of("source-api-credential.js","workflow-review.js","r2f.js", "permissions.js",
       "managed-file-picker.js", "profile-recovery.js", "resolution.js", "ingestion-run-recovery.js", "table-review.js",
       "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js", "recoveries.js");
 
   static byte[] read(String name) throws IOException {
     byte[] body = new ClassPathResource("ths/" + name).getContentAsByteArray();
     if (PAGE_SCRIPTS.contains(name)) return join(read("session.js"),body);
-    if ("session.js".equals(name) || "source-api-credential.js".equals(name))
+    if ("session.js".equals(name))
       return join(new ClassPathResource("ths/transport.js").getContentAsByteArray(),body);
     return body;
   }

@@ -24,10 +24,10 @@ function open(search, ...responses) {
     return {ok: status === 200, status, headers: new Map(status === 503 ? [['Retry-After', '7']] : []),
       clone: () => ({json: async () => ({code: 'THS_SESSION_EXPIRED'})}), json: async () => structuredClone(body)};
   }
-  let keys = 0;
-  vm.runInNewContext(asset('codelist-doubts.js').toString('utf8'), {document, URLSearchParams, fetch, AbortSignal,
+  let keys = 0,now=100000;
+  vm.runInNewContext(asset('codelist-doubts.js').toString('utf8'), {document, URLSearchParams, fetch, AbortSignal,Date:class extends Date {static now(){return now;}},clearTimeout(){},
     location: {search, pathname: '/p/'}, history: {replaceState: (a, b, url) => history.push(url)},
-    crypto: {randomUUID: () => 'key-' + ++keys}, setTimeout: (run, ms) => timers.push({run, ms})});
+    crypto: {randomUUID: () => 'key-' + ++keys}, setTimeout: (run, ms) => timers.push({run(){now+=ms;run();}, ms})});
   const selects = () => {
     const found = [], visit = n => { if (n.tag === 'select') found.push(n); n.children.forEach(visit); };
     visit(nodes.items);
@@ -120,21 +120,19 @@ test('nessun dubbio', async () => {
   assert.match(nodes.status.textContent, /nessun valore da decidere/i);
   assert.equal(nodes.actions.hidden, true);
 });
-test('guasto durante il salvataggio: conserva le scelte e ripete lo stesso comando', async () => {
-  const {nodes, calls, timers, selects} = open('', page(), 503, 503, saved, page({page: 2}));
+test('guasto durante il salvataggio · si rilegge la stessa pagina senza approvare di nuovo',async()=>{
+  const {nodes,calls,timers,selects}=open('',page(),503,page());
   await ready();
-  selects()[0].value = '0';
-  await nodes.next.onclick();
-  assert.match(nodes.status.textContent, /riprova da sola/i);
-  assert.equal(timers[0].ms, 7000);
-  assert.equal(nodes.next.disabled, true);
-  assert.equal(selects()[0].disabled, true);
-  await timers[0].run();
-  assert.ok(timers[1].ms >= 15000);
-  await timers[1].run();
-  assert.equal(new Set(calls.slice(1, 4).map(c => c.body)).size, 1);
-  assert.equal(nodes.place.textContent, 'Pagina 2 di 3');
-  assert.equal(nodes.next.disabled, false);
+  selects()[0].value='0';
+  nodes.next.onclick();
+  await ready();
+  assert.equal(timers[0].ms,7000);
+  assert.equal(nodes.next.disabled,true);
+  timers[0].run();
+  await ready();
+  assert.equal(calls.filter(c=>c.body).length,1);
+  assert.equal(calls[2].url,'api/page?list='+list+'&page=1');
+  assert.match(nodes.status.textContent,/confermare di nuovo/);
 });
 for (const [status, message] of [[403, /permesso/i], [404, /elenco/i], [409, /ricarica/i], [422, /ricarica/i], [401, /sessione scaduta/i]]) {
   test('approvazione rifiutata ' + status + ': nessun nuovo tentativo, scelte conservate se autorizzate', async () => {

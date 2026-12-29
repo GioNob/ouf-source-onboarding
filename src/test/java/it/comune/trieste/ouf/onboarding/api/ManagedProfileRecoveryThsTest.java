@@ -57,7 +57,7 @@ class ManagedProfileRecoveryThsTest {
       exchange.getResponseHeaders().set("Content-Type","application/json");byte[] body="{\"status\":\"FAILED\",\"cumulativeAttempts\":5}".getBytes();exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);exchange.close();});server.start();
     try{var api=new ManagedProfileRecoveryThs(session(),new ObjectMapper(),"http://127.0.0.1:"+server.getAddress().getPort());var r=request();
       assertThat(api.card(asset,job,r).getBody().toString()).contains("fixture-csrf").doesNotContain("fixture-private-token");
-      byte[] command=new ObjectMapper().writeValueAsBytes(Map.of("expectedVersion",0,"expectedGeneration",0,"inputBindingHash","sha256:"+"a".repeat(64),"reviewHash","sha256:"+"b".repeat(64),"commandKey","one","reason","Dependency repaired and input verified","maximumAttempts",3,"maximumElapsedSeconds",900));
+      byte[] command=new ObjectMapper().writeValueAsBytes(Map.of("expectedVersion",0,"expectedGeneration",0,"inputBindingHash","sha256:"+"a".repeat(64),"reviewHash","sha256:"+"b".repeat(64),"commandKey","one","reason","Dependency repaired and input verified","profile","managed-profile-continuous.v2","startWithinSeconds",900));
       assertThat(api.action(asset,job,"budget",command,r).getStatusCode().value()).isEqualTo(200);assertThat(gets).hasValue(1);assertThat(posts).hasValue(1);
       assertThatThrownBy(()->api.action(asset,job,"budget","{\"allowAutoApproval\":true}".getBytes(),r)).hasMessageContaining("REVIEW_INVALID");assertThat(posts).hasValue(1);
     }finally{server.stop(0);}

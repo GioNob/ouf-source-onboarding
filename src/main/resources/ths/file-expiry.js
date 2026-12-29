@@ -9,7 +9,7 @@
     403: 'Non hai il permesso di vedere o cambiare la scadenza dei file. Lo assegna chi amministra i ruoli.',
     409: 'Nel frattempo qualcuno ha cambiato il termine. Qui sotto trovi il valore attuale: controlla e riprova.'
   };
-  let term, csrf, pending;
+  let term, csrf, pending, actor, retry, preview;
 
   function busy(value) {
     byId('days').disabled=value;
@@ -50,8 +50,11 @@
     busy(false);
   }
   function review(data) {
-    pending = {days: data.days, expectedVersion: term.version, commandKey: crypto.randomUUID(), confirmed: true};
     const date = new Date(data.earliest).toLocaleDateString('it-IT', {...zone, dateStyle: 'long'});
+    // The preview reports a moving timestamp. Compare the day and counts shown to the person.
+    preview=JSON.stringify([actor,term,data.days,date,data.expiringNow,data.expiringThen,data.files]);
+    const same=actor && retry?.preview===preview;
+    pending=same?retry.sent:{days:data.days,expectedVersion:term.version,commandKey:crypto.randomUUID(),confirmed:true};
     byId('summary').textContent = 'Da ' + days(term.days) + ' a ' + days(data.days);
     byId('soon').textContent = 'Scadono entro il giorno ' + date;
     byId('before').textContent = data.expiringNow + ' su ' + data.files;
@@ -61,21 +64,38 @@
         : 'Chi ha caricato i file vede la nuova data nella scheda e può chiederla alla chat.');
     ThsSession.turn('preview','Controlla la data e premi «Conferma il nuovo termine».');
     byId('confirm').hidden = false;
-    byId('status').textContent = '';
+    byId('status').textContent = same?'Il termine non risulta applicato. Puoi confermare di nuovo la stessa richiesta.':'';
     busy(false);
     byId('summary').focus();
   }
 
-  // A temporary failure repeats the identical request. Only a definitive answer ends the attempt.
-  async function send(url, options, done, attempt=0) {
-    ThsSession.turn(attempt?'retry':options.method?'saving':'reading');
-    let after = 0;
+  async function reconcile(hint) {
+    const sent=pending;
+    retry={sent,preview};
+    return send('api/term',{afterWrite:true,...(hint?{reconcileAfter:hint}:{})},data=>{
+      render(data);
+      if (term.days===sent.days && term.version>sent.expectedVersion) {
+        ThsSession.turn('done');
+        byId('status').textContent='Il termine richiesto è in vigore.';
+      } else {
+        byId('days').value=String(sent.days);
+        byId('status').textContent='Il nuovo termine non risulta applicato. Controlla di nuovo gli effetti e conferma.';
+      }
+    });
+  }
+  async function send(url, options, done) {
+    ThsSession.turn(options.method?'saving':'reading');
     busy(true);
     try {
       const response = await (options.method ? ThsSession.fetch : ThsSession.read)(url, {
         cache:'no-store', redirect:'error', signal:AbortSignal.timeout(30000), ...options
       });
-      if (response.ok) return done(await response.json());
+      if (response.ok) {
+        const owner=response.headers.get('X-OUF-Review-Actor');
+        if (!options.method && url==='api/term') actor=owner;
+        if (done===review && owner!==actor) return reread();
+        return done(await response.json());
+      }
       if (response.status === 409) {
         await reread();
         byId('status').textContent = messages[409];
@@ -90,16 +110,11 @@
         return;
       }
       if (!ThsSession.temporary(response.status)) return ThsSession.turn('unknown');
-      const hint=response.headers.get('Retry-After');
-      after=Number(hint) || (Date.parse(hint)-Date.now())/1000 || 0;
+      if (options.method) return reconcile(response.headers.get('Retry-After'));
     } catch (error) {
-      if (options.method && ['TypeError','TimeoutError','SyntaxError'].includes(error.name)) return reread();
-      return ThsSession.turn('unknown');
+      if (options.method && !ThsSession.denied) return reconcile();
     }
-    const delay=ThsSession.backoff(attempt,after);
-    ThsSession.turn('retry');
-    byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola.';
-    retryTimer=setTimeout(() => send(url, options, done, attempt+1), delay);
+    ThsSession.turn('unknown');
   }
 
   byId('check').onclick = () => {
@@ -114,7 +129,7 @@
       byId('status').textContent = 'Il termine è già di ' + days(value) + '.';
       return;
     }
-    return send('api/preview?days=' + value, {}, review);
+    return send('api/preview?days=' + value, {observation:true}, review);
   };
   byId('days').oninput = () => { ThsSession.turn('expiry'); byId('confirm').hidden = true; };
   byId('cancel').onclick = () => {
@@ -125,15 +140,12 @@
   };
   byId('save').onclick = () => send('api/term', {method: 'POST', headers: {'Content-Type': 'application/json', ...csrf},
     body: JSON.stringify(pending)}, data => {
+    retry=null;
     render(data);
     ThsSession.turn('done');
     byId('status').textContent = 'Nuovo termine salvato: ' + days(term.days) + '.';
     byId('title').focus();
   });
-  let retryTimer;
-  ThsSession.monitor(()=>{
-    if (retryTimer) { clearTimeout(retryTimer); retryTimer=null; }
-    return reread();
-  });
+  ThsSession.monitor(reread);
   send('api/term', {}, render);
 })();

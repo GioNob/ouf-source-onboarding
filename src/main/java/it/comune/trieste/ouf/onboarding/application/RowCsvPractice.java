@@ -508,8 +508,15 @@ public class RowCsvPractice {
   }
 
   private void advance(UUID practice,Head before,Phase phase,String correction,boolean repinned) {
+    advance(practice,before,phase,correction,repinned,false);
+  }
+
+  private void advance(UUID practice,Head before,Phase phase,String correction,boolean repinned,boolean stopped) {
     if (before==null) {
       if (phase!=Phase.DRAFT) throw stale();
+    } else if (stopped) {
+      if(before.phase()!=Phase.CHANGES_REQUESTED || phase!=Phase.IN_REVIEW || !"INVALIDATED".equals(before.challengeStatus()))
+        throw stale();
     } else if (repinned && phase==Phase.VERIFYING && before.meaning()!=null) {
       // Only a new pin may supersede an assessment without a receipt.
       switch (before.phase()) {
@@ -1286,6 +1293,7 @@ public class RowCsvPractice {
   }
 
   public Map<String,Object> propose(Supplier<PrincipalContext> caller,Scope scope,int expected,JsonNode args) {
+    if(args.has("targetStop")) return stopTargets(caller,scope,expected,args);
     var p=caller.get();
     String batch=args.get("batchId").textValue(),digest=RowIntent.original("PROPOSE",args).digest();
     var key=uuid(args.get("commandKey"));
@@ -1326,7 +1334,10 @@ public class RowCsvPractice {
     if (!files.confirmed(h.asset(),h.source().at("/projection/header"))) throw new SecurityException();
     var offerPlan=offers(h,proposed,args.get("meaningOffers"));
     var targets=requestedTargets(h);
-    targets.ifPresent(t->checkTargets(t,offerPlan,h.pin().get("catalog"),h.meaning().offers().get("rowClassRef").asText()));
+    targets.ifPresent(t->{
+      if(!t.required("requestId").equals(args.get("commandKey"))) throw stale();
+      checkTargets(t,offerPlan,h.pin().get("catalog"),h.meaning().offers().get("rowClassRef").asText());
+    });
     RowCsvReaderBinding.restore(proposed,h.source(),h.proofs());
     if (h.selection()==null) require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     if (h.meaning()!=null) CodelistPractice.previousHash(proposed,prior,hash(h.meaning().basis()));
@@ -2598,7 +2609,7 @@ public class RowCsvPractice {
 
   private void invalidate(PrincipalContext actor,RowSemantic.Release release,long epoch,Head h) {
     if (h.pin()==null || h.phase().closed() || release.matches(h.pin())) return;
-    if (termPublication(h)) return;
+    if (termPublication(h) || requestedTargets(h).isPresent()) return;
     if (h.meaning()!=null && Set.of(Phase.VERIFYING,Phase.IN_REVIEW,Phase.PASS).contains(h.phase())) {
       tx.executeWithoutResult(status->{
         var current=lock(h);
@@ -2641,13 +2652,17 @@ public class RowCsvPractice {
   private String configuration(Head h) { return configuration(h,h.terms()); }
 
   private String configuration(Head h,ObjectNode terms) {
+    return configuration(h,terms,h.pin());
+  }
+
+  private String configuration(Head h,ObjectNode terms,ObjectNode pin) {
     // The pinned owner profile covers confirmations that do not need another storage read.
     require(h.source().equals(h.model().get("source")),RowCsvReaderProofs.MISMATCH);
     RowModel.csvCounts(h.source());
     if (h.proofs()!=null) RowDraft.readers(h.model(),h.proofs());
     else RowCsvReaderBinding.requireUntyped(h.model());
     var config=JSON.createObjectNode().put("batchId",h.batch()).put("receiptRef",h.receipt().toString());
-    config.set("pin",h.pin());
+    config.set("pin",pin);
     config.set("model",h.model());
     if (terms!=null) config.set("configuration",terms);
     RowCsvRows.bind(config,h.choices(),h.rowsHash());
@@ -3085,11 +3100,15 @@ public class RowCsvPractice {
   }
 
   private void saveReview(Head h,UUID challenge,ObjectNode terms,String key,String fingerprint) {
+    saveReview(h,challenge,terms,key,fingerprint,h.pin());
+  }
+
+  private void saveReview(Head h,UUID challenge,ObjectNode terms,String key,String fingerprint,ObjectNode pin) {
     var reviewLifetime=ReviewCardLifetime.checked(ttl);
     db.sql("""
         insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,configuration_hash,
           status,expires_at,config_revision) values(:c,:p,:s,:h,'CREATED',:e,:v)
-        """).param("c",challenge).param("p",h.id()).param("s",h.sourceId()).param("h",configuration(h,terms))
+        """).param("c",challenge).param("p",h.id()).param("s",h.sourceId()).param("h",configuration(h,terms,pin))
         .param("e",OffsetDateTime.now(ZoneOffset.UTC).plus(reviewLifetime)).param("v",h.version()+1).update();
     if (db.sql("""
         insert into ouf_onboarding.csv_review(practice_id,revision,challenge_id,tenant_id,subject_id,command_key,request_hash,
@@ -3098,7 +3117,9 @@ public class RowCsvPractice {
         """).param("p",h.id()).param("r",h.revision()).param("c",challenge).param("t",h.tenant())
         .param("v",h.version()+1).param("terms",canonical(terms))
         .param("s",h.subject()).param("k",key).param("h",fingerprint).update()!=1) throw stale();
-    advance(h,Phase.IN_REVIEW);
+    if(h.phase()==Phase.CHANGES_REQUESTED && key.startsWith("target-stop:"))
+      advance(h.id(),h,Phase.IN_REVIEW,null,!pin.equals(h.pin()),true);
+    else advance(h,Phase.IN_REVIEW);
     if(h.meaning()!=null && h.phase()==Phase.PASS) db.sql("""
         update ouf_onboarding.csv_term_plan set state='DONE',version=version+1,
             document=document || jsonb_build_object('state','DONE','replacementChallengeId',cast(:c as text))
@@ -3568,6 +3589,13 @@ public class RowCsvPractice {
       h=followComparison(h);
       if (h.phase()==Phase.VERIFYING && h.meaning()==null) throw refreshing();
       if (h.phase().decided() && !"INVALIDATED".equals(h.challengeStatus())) throw replaced(h);
+      if (h.meaning()==null && h.phase()==Phase.IN_REVIEW && db.sql("""
+          select exists(select from ouf_onboarding.csv_access_command
+            where practice_id=:p and challenge_id=:c and revision=:r)
+          """).param("p",id).param("c",challenge).param("r",h.revision()).query(Boolean.class).single()) {
+        mandate(h,h.batch());
+        throw replaced(h);
+      }
       if (h.phase().decided() || h.meaning()==null) throw closed(h,challenge);
       mandate(h,h.batch());
       throw replaced(replaceExpired(h));
@@ -3787,14 +3815,8 @@ public class RowCsvPractice {
     var h=valuesOwner(actor,context.challenge(),context.practice());
     var epoch=catalogEpoch(h.tenant(),false);
     var release=catalog(h);
-    require(targets.required("publicationSetId").equals(release.catalog().path("publicationSetId")),RowCsvTermPlan.CONTEXT);
-    var ids=new TreeSet<String>();
-    ids.add(context.domain());
-    for(var col:targets.get("columns")) ids.add(col.required("semanticId").asText());
-    var refs=CsvMeaningCatalog.lookup(List.copyOf(ids),release,query->semantic.terms(h.tenant(),query));
-    require(h.meaning().references().required(context.domain()).equals(refs.path(context.domain())),RowCsvTermPlan.CONTEXT);
-    for(var col:targets.get("columns")) require(("PROPERTY:"+col.get("revisionId").asText())
-        .equals(refs.path(col.get("semanticId").asText()).asText()),RowCsvTermPlan.INVALID);
+    pinTargets(targets,context.domain(),h.meaning().references(),release,
+        query->semantic.terms(h.tenant(),query));
     return ()->{
       var current=lock(h);
       require(current.version()==context.version() && current.phase()==Phase.IN_REVIEW
@@ -3808,6 +3830,73 @@ public class RowCsvPractice {
       if(repin) savePin(h.id(),h.pin().deepCopy().put("version",h.pinVersion()+1),release);
       advance(h.id(),current,Phase.CHANGES_REQUESTED,null,repin);
     };
+  }
+
+  static void pinTargets(ObjectNode targets,String domain,JsonNode original,RowSemantic.Release release,
+                         java.util.function.Function<ObjectNode,ObjectNode> resolve) {
+    var ids=new TreeSet<String>();
+    ids.add(domain);
+    for(var col:targets.get("columns")) ids.add(col.required("semanticId").asText());
+    var refs=CsvMeaningCatalog.lookup(List.copyOf(ids),release,resolve);
+    require(original.required(domain).equals(refs.path(domain)),RowCsvTermPlan.CONTEXT);
+    for(var col:targets.get("columns")) require(("PROPERTY:"+col.get("revisionId").asText())
+        .equals(refs.path(col.get("semanticId").asText()).asText()),RowCsvTermPlan.INVALID);
+    // Only the generation-checked lookup proves membership, including carried-over revisions.
+    targets.set("publicationSetId",release.catalog().required("publicationSetId"));
+  }
+
+  // The terminal alternative to a target proposal. Serialize both on the practice lock.
+  private Map<String,Object> stopTargets(Supplier<PrincipalContext> caller,Scope scope,int expected,JsonNode args) {
+    var batch=args.path("batchId").asText("");
+    var reason=args.path("targetStop").asText("");
+    require(batch.matches("[a-f0-9]{64}") && expected>0 && args.path("originRevision").asInt()>0
+        && args.path("originBasisHash").asText("").matches("[a-f0-9]{64}")
+        && Set.of("INCOMPATIBLE","CATALOG_CHANGED","VERIFICATION_FAILED").contains(reason),"ROW_ARGUMENTS");
+    var key=uuid(args.required("commandKey"));
+    var digest=hash(args);
+    var actor=caller.get();
+    return tx.execute(status->{
+      var h=head(actor.tenantId(),scope.practiceRef(),true);
+      proposalAuthority(actor,h,batch);
+      if(!scope.analysisId().equals(h.analysis()) || !batch.equals(h.batch()) || h.withdrawn()) throw stale();
+      var plan=db.sql("""
+          select document::text from ouf_onboarding.csv_term_plan
+          where practice_id=:p and document->'meaningTargets'->>'requestId'=:k for update
+          """).param("p",h.id()).param("k",key.toString()).query(String.class).optional()
+          .map(RowCsvPractice::document).orElseThrow(RowModelArchive::stale);
+      if(plan.has("targetStop")) {
+        if(!digest.equals(plan.path("stopDigest").textValue())) throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
+      } else {
+        if(h.version()!=expected || h.phase()!=Phase.CHANGES_REQUESTED || !"INVALIDATED".equals(h.challengeStatus())
+            || !"REFRESHING".equals(plan.path("state").textValue()) || h.meaning()==null
+            || !h.challenge().toString().equals(plan.path("challenge").textValue())
+            || h.revision()!=args.required("originRevision").intValue()
+            || !args.required("originBasisHash").equals(plan.at("/meaningTargets/originBasisHash"))
+            || !hash(h.meaning().basis()).substring(7).equals(args.get("originBasisHash").asText())) throw stale();
+        var replacement=UUID.randomUUID();
+        plan.put("state","CANCELLED").put("targetStop",reason).put("stopDigest",digest)
+            .put("replacementChallengeId",replacement.toString());
+        if(db.sql("""
+            update ouf_onboarding.csv_term_plan set version=version+1,state='CANCELLED',document=cast(:doc as jsonb)
+            where plan_id=:id and practice_id=:p and state='REFRESHING'
+            """).param("p",h.id()).param("id",UUID.fromString(plan.required("planId").asText()))
+            .param("doc",canonical(plan)).update()!=1) throw stale();
+        // Reopen with the original verified pin. Never label the previous model with the target catalog.
+        var original=document(db.sql("""
+            select k.document from ouf_onboarding.csv_transition t join ouf_onboarding.csv_pin k
+              on k.practice_id=t.practice_id and k.version=t.pin_version
+            where t.practice_id=:p and t.version=:v and t.phase='IN_REVIEW' and t.revision=:r
+            """).param("p",h.id()).param("v",expected-1).param("r",h.revision()).query(String.class).single());
+        if(!original.equals(h.pin())) {
+          original.put("version",h.pinVersion()+1);
+          savePin(h.id(),original,new RowSemantic.Release(original.get("catalog"),original.get("generation")));
+        }
+        saveReview(h,replacement,h.terms(),"target-stop:"+key,digest,original);
+        if(!original.equals(h.pin()) || reason.equals("CATALOG_CHANGED")) requestRefresh(h);
+      }
+      return Map.<String,Object>of("state","TARGET_STOPPED","requestId",key.toString(),"targetStop",reason,
+          "owner","HUMAN_THS","replacementChallengeId",plan.required("replacementChallengeId").asText());
+    });
   }
 
   private Optional<ObjectNode> requestedTargets(Head h) {

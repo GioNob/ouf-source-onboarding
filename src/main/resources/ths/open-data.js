@@ -179,7 +179,7 @@ function internetNotice(parent,kind,count) {
     const readGeneration=generation;
     const fetchPage=action ? ThsSession.fetch : ThsSession.read || ThsSession.fetch;
     const response=await fetchPage(endpoint+(action?'/'+action:'?'+query),{
-      method:action?'POST':'GET',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000),
+      owner:'internet',observation:action==='preview',method:action?'POST':'GET',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000),
       ...(action?{headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
         body:JSON.stringify({practice,...data})}:{afterWrite,onPause(){
           if (generation!==readGeneration) return;
@@ -234,26 +234,36 @@ function internetNotice(parent,kind,count) {
     } else area.hidden=true;
     try { if (slot) sessionStorage.removeItem(slot); } catch { /* Nothing was saved. */ }
   });
+  function stopBasis(data) {
+    return JSON.stringify([data.state?.number,data.state?.stateHash,data.state?.status,
+      data.publishing,data.draftVersion,data.cardHash,data.visibilityHash]);
+  }
   function resumeStop() {
-    if (closed) return;
     clearTimeout(timer);
-    errors=null;
     actions.replaceChildren();
     body.replaceChildren();
     area.hidden=false;
-    const saved=persistStop();
-    const warning=saved?'':' Tieni aperta questa scheda perché il browser non salva la richiesta.';
-    if (removal.halted) {
-      guide('internet','Premi «Verifica la richiesta».',()=>actions.querySelector('button'));
-      message('Non ho ricevuto conferma del salvataggio della rimozione.'+warning,true);
-      button(actions,'Verifica la richiesta',()=>sendStop());
+    const delay=removal.due-Date.now();
+    if (delay>0) {
+      guide('publishing','Verifico la rimozione da internet.');
+      message('Attendo di controllare se la rimozione è stata registrata.');
+      timer=setTimeout(()=>refresh(false,false,null,true),Math.min(delay,2147483647));
       return;
     }
-    guide('publishing','Verifico la rimozione da internet.');
-    message('Rimozione da registrare. Riproverò con la stessa richiesta.'+warning);
-    const delay=removal.due-Date.now();
-    if (delay<=0) return sendStop();
-    timer=setTimeout(()=>refresh(),Math.min(delay,2147483647));
+    const canStop=page.state?.published || page.state?.status==='ACTIVE' || page.publishing;
+    if (page.stopping || page.state?.status==='STOPPED' || !canStop || !slot ||
+        !page.csrfToken || removal.basis!==stopBasis(page) || removal.halted) {
+      removal=null;
+      persistStop();
+      show();
+      if (!page.stopping && page.state?.status!=='STOPPED')
+        message('La scheda è cambiata. Verifica lo stato e decidi di nuovo.');
+      return;
+    }
+    guide('internet','Controlla lo stato e conferma di nuovo la rimozione.',()=>actions.querySelector('button'));
+    message('La rimozione non risulta registrata. Per inviare la stessa richiesta serve una nuova conferma.');
+    button(actions,'Conferma di nuovo la rimozione',stop,'danger');
+    button(actions,'Annulla',()=>{removal=null;persistStop();show();});
   }
   async function sendStop() {
     if (removing) return;
@@ -284,7 +294,7 @@ function internetNotice(parent,kind,count) {
       removing=false;
       sending=false;
     }
-    if (removal) return resumeStop();
+    if (removal) { persistStop(); return resumeStop(); }
     polls=0;
     await refresh(false,false,null,true);
   }
@@ -292,7 +302,7 @@ function internetNotice(parent,kind,count) {
     if (closed || removing || !confirm('Vuoi togliere il file da internet? Chi lo ha scaricato conserva la copia.')) return;
     editor=null;
     updating=null;
-    removal ??= {id:crypto.randomUUID(),attempts:0,due:0};
+    removal ??= {id:crypto.randomUUID(),attempts:0,due:0,basis:stopBasis(page)};
     return sendStop();
   }
 
@@ -301,7 +311,7 @@ function internetNotice(parent,kind,count) {
   }
   const unsent=new Map();
   async function command(action,data={}) {
-    if (closed || removal || updating || sending || checking || (ThsSession.state && ThsSession.state!=='person')) return;
+    if (ThsSession.denied || closed || removal || updating || sending || checking || (ThsSession.state && ThsSession.state!=='person')) return;
     sending=posting=true;
     reviewCurrent=false;
     // The preview and the protective stop stay accessible during delivery.
@@ -312,8 +322,9 @@ function internetNotice(parent,kind,count) {
     try {
       const intent=JSON.stringify(data);
       const old=unsent.get(action);
-      const id=old?.intent===intent?old.id:crypto.randomUUID();
-      unsent.set(action,{intent,id});
+      const basis=stopBasis(page);
+      const id=reviewActor && old?.actor===reviewActor && old.basis===basis && old.intent===intent?old.id:crypto.randomUUID();
+      unsent.set(action,{intent,id,actor:reviewActor,basis});
       await request(action,{commandId:id,...data});
       if (turn!==generation) return;
       posting=false;

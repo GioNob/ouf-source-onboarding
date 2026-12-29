@@ -29,7 +29,7 @@ class ManagedProfileBudgetRuntimeTest {
     db.sql("update ouf_onboarding.managed_file_asset set status='QUARANTINED' where asset_id=:a").param("a",a).update();return j;
   }
   Map<String,Object> card(UUID a,UUID j){return files.profileRecoveryCard(a,j,principal,actor);}
-  ManagedProfileJobs.BudgetDecision decision(Map<String,Object> c,String key){return new ManagedProfileJobs.BudgetDecision(((Number)c.get("expectedVersion")).longValue(),((Number)c.get("expectedGeneration")).longValue(),(String)c.get("inputBindingHash"),(String)c.get("reviewHash"),key,"Dependency permission repaired; inspect the same immutable input",3,900);}
+  ManagedProfileJobs.BudgetDecision decision(Map<String,Object> c,String key){return new ManagedProfileJobs.BudgetDecision(((Number)c.get("expectedVersion")).longValue(),((Number)c.get("expectedGeneration")).longValue(),(String)c.get("inputBindingHash"),(String)c.get("reviewHash"),key,"Dependency permission repaired; inspect the same immutable input",ManagedProfileJobs.RECOVERY_PROFILE,900);}
   Map<String,Object> grant(UUID a,UUID j,String key){return files.grantProfileBudget(a,j,principal,actor,decision(card(a,j),key));}
   ManagedProfileJobs.Resume resumeDecision(Map<String,Object> c){return new ManagedProfileJobs.Resume(((Number)c.get("expectedVersion")).longValue(),((Number)c.get("expectedGeneration")).longValue(),(String)c.get("inputBindingHash"),(UUID)c.get("sessionId"));}
   Map<String,Object> resume(UUID a,UUID j,Map<String,Object> c){return files.resumeProfile(a,j,principal,actor,resumeDecision(c));}
@@ -153,9 +153,9 @@ class ManagedProfileBudgetRuntimeTest {
     db.sql("""
         insert into ouf_onboarding.managed_profile_budget_session(session_id,job_id,asset_id,tenant_id,subject_id,command_key,
           request_hash,input_binding_hash,decision_ref,reason,profile,base_attempts,prior_job,prior_session_id,prior_quarantine_id,
-          issued_job_version,issued_generation,maximum_attempts,maximum_elapsed_seconds,issued_at,expires_at,state,activated_at,resume_request_hash)
+          issued_job_version,issued_generation,start_within_seconds,issued_at,expires_at,state,activated_at,resume_request_hash)
         select :id,job_id,asset_id,tenant_id,subject_id,'hours-old',request_hash,input_binding_hash,gen_random_uuid(),reason,profile,
-          base_attempts,prior_job,session_id,prior_quarantine_id,issued_job_version,issued_generation,3,900,issued_at-interval '48 hours',
+          base_attempts,prior_job,session_id,prior_quarantine_id,issued_job_version,issued_generation,900,issued_at-interval '48 hours',
           expires_at-interval '48 hours','ACTIVE',case when :active then issued_at-interval '48 hours' else null end,
           case when :active then request_hash else null end from ouf_onboarding.managed_profile_budget_session where job_id=:j
         """).param("id",expired).param("active",activated).param("j",j).update();
@@ -165,7 +165,17 @@ class ManagedProfileBudgetRuntimeTest {
   }
   @Test void activatedSessionContinuesAfter48Hours(){
     UUID a=asset(),j=failed(a);expiredSessionFixture(a,j,true);
-    assertThat(claim()).containsEntry("attempts",6).containsEntry("state","RUNNING");
+    assertThat(card(a,j)).containsEntry("profile",ManagedProfileJobs.RECOVERY_PROFILE)
+        .containsEntry("startWithinSeconds",900).doesNotContainKeys("maximumAttempts","maximumElapsedSeconds");
+    assertThat(db.sql("select profile,start_within_seconds from ouf_onboarding.managed_profile_budget_session where state='ACTIVE'")
+        .query().singleRow()).containsEntry("profile",ManagedProfileJobs.RECOVERY_PROFILE).containsEntry("start_within_seconds",900);
+    for(int n=6;n<=9;n++){
+      var attempt=claim();
+      assertThat(attempt).containsEntry("attempts",n);
+      files.failProfile(j,"same-worker",generation(attempt),"ONB_FILE_PROFILE_FAILED","Gateway object read failed with status 503",Duration.ZERO,true);
+      due(j);
+    }
+    assertThat(claim()).containsEntry("attempts",10).containsEntry("state","RUNNING");
     assertThat(card(a,j)).containsEntry("sessionState","ACTIVE");
   }
   @Test void expiredUnstartedGrantCannotBeResumedAndNextGrantIsAnotherExplicitSession(){

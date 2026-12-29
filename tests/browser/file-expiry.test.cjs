@@ -26,7 +26,7 @@ async function open(use, width = 1100) {
       const request = route.request(), url = new URL(request.url()), key = request.method() + ' ' + url.pathname.split('/').pop();
       calls.push({key, query: url.search, body: request.postDataJSON(), csrf: request.headers()['x-csrf']});
       const queue = replies[key], reply = queue.length > 1 ? queue.shift() : queue[0];
-      return route.fulfill(typeof reply.status === 'number' ? reply : {json: reply});
+      return route.fulfill(typeof reply.status === 'number' ? reply : {json: reply,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     });
     const start = () => page.goto('http://127.0.0.1:' + server.address().port + '/trusted-human/managed-files/expiry/');
     await use({page, calls, replies, start});
@@ -69,7 +69,11 @@ test('prima mostra quanti file scadrebbero e salva solo dopo la conferma', () =>
   assert.ok(!calls.some(call => call.key === 'POST term'));
   await picture(page, 'anteprima');
   await page.getByRole('button', {name: 'Conferma il nuovo termine'}).click();
-  await said(page, 'riprova da sola');
+  await said(page, 'non risulta applicato');
+  assert.deepEqual(calls.map(c=>c.key),['GET term','GET preview','POST term','GET term']);
+  await page.getByRole('button', {name:'Mostra che cosa cambia'}).click();
+  await said(page, 'stessa richiesta');
+  await page.getByRole('button', {name:'Conferma il nuovo termine'}).click();
   await said(page, 'Nuovo termine salvato: 10 giorni.');
   const posts = calls.filter(call => call.key === 'POST term');
   assert.equal(posts.length, 2); // The identical command, with the same key.
@@ -115,7 +119,7 @@ test('se un’altra persona ha cambiato il termine rilegge e non sovrascrive', (
 test('senza il permesso la pagina non mostra né valori né comandi', () => open(async ({page, replies, start}) => {
   replies['GET term'] = [{status: 403, json: {code: 'ONB_CAPABILITY_DENIED'}}];
   await start();
-  await said(page, 'Non hai il permesso');
+  await page.locator('#ths-turn').filter({hasText:'Accesso negato'}).waitFor();
   for (const id of ['edit', 'confirm', 'history']) assert.equal(await page.locator('#' + id).isVisible(), false);
   await picture(page, 'senza-permesso');
 }, 390));
