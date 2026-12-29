@@ -106,14 +106,15 @@ public class IngestionRunRecoveryThs {
 
   private ResponseEntity<JsonNode> send(UUID runId,String action,long version,String token){
     String path="/api/trusted-human/v1/ingestion/runs/"+runId+(action==null?"":"/"+action);
-    var builder=HttpRequest.newBuilder(gateway.resolve(path)).timeout(Duration.ofSeconds(15))
+    var budget=OwnerWindow.nested(Duration.ofSeconds(20),30);
+    var builder=HttpRequest.newBuilder(gateway.resolve(path)).timeout(budget)
         .header("Authorization","Bearer "+token).header("Accept","application/json");
     if(action==null)builder.GET();
     else builder.header("Content-Type","application/json")
         .POST(HttpRequest.BodyPublishers.ofString("{\"expectedVersion\":"+version+"}"));
     var pending=http.sendAsync(builder.build(),info->new ManagedProfileRecoveryThs.BoundedBody());
     try{
-      var owner=pending.get(15,TimeUnit.SECONDS);
+      var owner=pending.get(budget.toNanos(),TimeUnit.NANOSECONDS);
       var status=HttpStatus.resolve(owner.statusCode());
       if(status==null||!status.is2xxSuccessful()&&!status.is4xxClientError())
         return error(HttpStatus.BAD_GATEWAY,"THS_INGESTION_OWNER_UNAVAILABLE",ThsRetryAfter.seconds(owner));

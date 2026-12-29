@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import it.comune.trieste.ouf.onboarding.application.CsvResponseTime;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
@@ -53,15 +54,22 @@ public class SourceRevisionApi {
     }catch(java.io.IOException e){throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID",e);}
   }
   @PostMapping("/prepare") public ResponseEntity<?> prepare(@RequestBody byte[] raw,HttpServletRequest request){
+    var window=OwnerWindow.ordinary(request);
+    var proof=request.getHeader("X-OUF-Source-Revision-Receipt");
+    var path=request.getRequestURI();
+    var match=request.getHeader("If-Match");
+    return window.call(()->prepareSigned(raw,proof,path,match));
+  }
+  private ResponseEntity<?> prepareSigned(byte[] raw,String proof,String path,String match) {
     if(raw.length>it.comune.trieste.ouf.onboarding.application.ManagedFileLimits.MAX_MAPPING_ENVELOPE_BYTES)throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID");
-    var caller=receipts.verifySourceRevision(request.getHeader("X-OUF-Source-Revision-Receipt"),request.getRequestURI(),SourceRevisionService.PREPARE,raw);
+    var caller=receipts.verifySourceRevision(proof,path,SourceRevisionService.PREPARE,raw);
+    CsvResponseTime.check();
     try {
       var args=json.readTree(raw).required("Arguments");
       if(args.isObject() && args.has("incidentKey")) {
         if (!args.path("expectedVersion").isIntegralNumber() || !args.path("expectedVersion").canConvertToLong())
           throw new IllegalArgumentException("ONB_REVISION_ARGUMENTS_INVALID");
         var command=json.treeToValue(SourceApiSchemaNotices.canonicalProfileHash(args),SourceApiSchemaNotices.Prepare.class);
-        String match=request.getHeader("If-Match");
         if(match==null)throw new DomainFailure(HttpStatus.PRECONDITION_REQUIRED,"ONB_REVISION_ETAG_REQUIRED","Parent ETag required");
         if(!etag(command.expectedVersion()).equals(match))
           throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"ONB_REVISION_PARENT_DRIFT","ETag differs from the signed parent version");
@@ -72,7 +80,6 @@ public class SourceRevisionApi {
     }
     var command=arguments(raw,SourceRevisionService.Prepare.class);
     if(command.assetRef()!=null || command.unitProfileRef()!=null){
-      String match=request.getHeader("If-Match");
       if(match==null)throw new DomainFailure(HttpStatus.PRECONDITION_REQUIRED,"ONB_REVISION_ETAG_REQUIRED","Parent ETag required");
       if(!etag(command.expectedVersion()).equals(match))
         throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"ONB_REVISION_PARENT_DRIFT","ETag differs from the signed parent version");
@@ -80,7 +87,14 @@ public class SourceRevisionApi {
     return response(revisions.prepare(caller.principal(),command,UUID.randomUUID().toString()));
   }
   @PostMapping("/read") public ResponseEntity<?> read(@RequestBody byte[] raw,HttpServletRequest request){
-    var caller=receipts.verifySourceRevision(request.getHeader("X-OUF-Source-Revision-Receipt"),request.getRequestURI(),SourceRevisionService.READ,raw);
+    var window=OwnerWindow.ordinary(request);
+    var proof=request.getHeader("X-OUF-Source-Revision-Receipt");
+    var path=request.getRequestURI();
+    return window.call(()->readSigned(raw,proof,path));
+  }
+  private ResponseEntity<?> readSigned(byte[] raw,String proof,String path) {
+    var caller=receipts.verifySourceRevision(proof,path,SourceRevisionService.READ,raw);
+    CsvResponseTime.check();
     var command=arguments(raw,Read.class);return response(command.onboardingVersionId()!=null
         ?revisions.read(caller.principal(),command.sourceId(),command.onboardingVersionId())
         :revisions.readCommand(caller.principal(),command.sourceId(),command.parentVersionId(),command.commandKey()));

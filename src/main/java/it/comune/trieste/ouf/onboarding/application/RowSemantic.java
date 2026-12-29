@@ -85,7 +85,7 @@ class RowSemantic {
       var uri=URI.create(route);
       if (!"https".equals(uri.getScheme()) || uri.getUserInfo()!=null || uri.getRawQuery()!=null || uri.getFragment()!=null) return 0;
       String scope=hash(JSON.createArrayNode().add(workloadTenant).add(key));
-      var probe=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10))
+      var probe=HttpRequest.newBuilder(uri).timeout(CsvResponseTime.limit(route.equals(assessUrl)?ASSESSMENT:EXCHANGE))
           .header("OUF-Ready-Scope",scope).header("OUF-Ready-Cause",cause)
           .header("Cache-Control","no-cache").method("HEAD",HttpRequest.BodyPublishers.noBody()).build();
       var answer=workload(null).send(probe,HttpResponse.BodyHandlers.discarding());
@@ -338,16 +338,13 @@ class RowSemantic {
         && client.equals(claims.getOrDefault("client_id",claims.get("azp")));
   }
 
-  // Semantic reads every page of the file before it answers. With the body the call stays within SourceApiRecovery.MAX_CALL.
-  static Duration patience(ObjectNode body) {
-    // A catalog read is either empty or carries only the negotiated vocabulary profile.
-    if (body==null || body.size()==1 && body.has("extensions")) return Duration.ofSeconds(20);
-    long rows=body.at("/basis/source/observed/rowCount").asLong();
-    return Duration.ofSeconds(25+Math.min(20,Math.max(0,rows-10_000)/4_500));
-  }
+  private static final Duration ASSESSMENT=Duration.ofSeconds(55);
+  private static final Duration EXCHANGE=Duration.ofSeconds(40);
 
-  static HttpRequest request(URI destination,String token,ObjectNode body,String owner,boolean mtls) {
-    var builder=HttpRequest.newBuilder(destination).timeout(patience(body))
+  static HttpRequest request(URI destination,String token,ObjectNode body,String owner,boolean mtls,String capability) {
+    // Use the negotiated operation, independent of file size or optional fields.
+    var timeout=ASSESS.equals(capability)?ASSESSMENT:EXCHANGE;
+    var builder=HttpRequest.newBuilder(destination).timeout(CsvResponseTime.limit(timeout))
         .header("Accept","application/json").header("Authorization","Bearer "+token);
     if (body==null) return builder.POST(HttpRequest.BodyPublishers.noBody()).build();
     if (!mtls || !"semantic".equals(owner)) builder.header("Idempotency-Key",hash(body));
@@ -399,7 +396,7 @@ class RowSemantic {
       if(beforeDispatch==null) throw unavailable();
       throw wait;
     }
-    var request=request(destination,token,body,owner,mtls);
+    var request=request(destination,token,body,owner,mtls,capability);
     if (beforeDispatch!=null && (url.equals(assessUrl) || url.equals(catalogUrl))) {
       // The persisted CSV attempt already owns the budget and Retry-After.
       beforeDispatch.run();
@@ -511,19 +508,20 @@ class RowSemantic {
 
   private ObjectNode send(HttpClient transport,HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
     long started=System.nanoTime();
-    var timeout=request.timeout().orElse(Duration.ofSeconds(25));
+    var configured=request.timeout().orElse(EXCHANGE);
+    var timeout=CsvResponseTime.limit(configured);
+    if(timeout.compareTo(configured)<0) request=HttpRequest.newBuilder(request,(name,value)->true).timeout(timeout).build();
     var expired=new java.util.concurrent.atomic.AtomicBoolean();
     try {
       var response = transport.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in = response.body()) {
-        // ofInputStream completes on headers. Include stalled bodies (even denials)
-        // in the same deadline, retaining the existing 25 s maximum for a body.
+        // ofInputStream completes on headers. Charge the body to the same deadline.
         long remaining=timeout.toNanos()-(System.nanoTime()-started);
         var timer=java.util.concurrent.CompletableFuture.runAsync(()->{
           expired.set(true);
           try { in.close(); } catch(IOException ignored) {}
         },java.util.concurrent.CompletableFuture.delayedExecutor(
-            Math.clamp(remaining,0L,Duration.ofSeconds(25).toNanos()),java.util.concurrent.TimeUnit.NANOSECONDS));
+            Math.max(remaining,0L),java.util.concurrent.TimeUnit.NANOSECONDS));
         try {
           if (mtls && response.sslSession().map(session->session.getLocalCertificates())
               .filter(chain->chain.length>0).isEmpty()) throw invalid();
@@ -565,7 +563,7 @@ class RowSemantic {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
-      throw invalid();
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
     } catch (IOException | IllegalArgumentException malformed) {
       if (expired.get() || jointRequest) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
       throw invalid();

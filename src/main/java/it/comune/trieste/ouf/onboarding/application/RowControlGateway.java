@@ -899,16 +899,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return new SourceApiFetchPort.Failure("SOURCE_RESPONSE_TOO_LARGE",null,null,null,null,413);
   }
 
-  /** One more second for each MiB after the first two: the peer reads and verifies all of it before it answers. */
-  static int patience(int bytes) { return Math.min(20,Math.max(0,bytes-MAX_BYTES)+(1<<20)-1>>20); }
-
   private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
                           java.util.function.BooleanSupplier valid) {
     var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
     if (bytesOut.length>requestLimit && carriesRows(payload)) throw tooLarge();
     if (id==null && bytesOut.length>requestLimit) periodicError(413,List.of());
     require(bytesOut.length<=requestLimit,"ROW_SIZE");
-    int patience=patience(bytesOut.length);
     try {
       String token;
       try (var stream=Files.newInputStream(route.credential)) {
@@ -926,7 +922,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       }
       verifyToken(jwt,route,issuer,audience);
       boolean readInstallation=route.template && installationRead(route.key);
-      var builder=HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(12+patience))
+      var builder=HttpRequest.newBuilder(url)
           .header("Accept",readInstallation?"application/json, application/problem+json":"application/json")
           .header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
@@ -939,11 +935,17 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       boolean periodic=!dynamic && cert!=null && ("$CSV".equals(key.source)
           || Set.of("PREFLIGHT","INSTALLED","HEAD").contains(key.operation));
       if (periodic) builder.header("Cache-Control","no-store");
-      var request=builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
+      // Gateway waits 35 s on CSV exchanges (30 s on original custody).
+      var timeout=CsvResponseTime.limit(Duration.ofSeconds(CUSTODY.equals(route.key.operation)?35:40));
+      var request=builder.timeout(timeout).POST(HttpRequest.BodyPublishers.ofByteArray(bytesOut)).build();
       if (!valid.getAsBoolean()) throw new SecurityException();
-      var response=dynamic
-          ?begin(route,request,valid,jwt,payload,snapshot).get(13+patience,TimeUnit.SECONDS)
-          :route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
+      long deadline=System.nanoTime()+timeout.toNanos();
+      HttpResponse<InputStream> response;
+      if(dynamic) {
+        var pending=begin(route,request,valid,jwt,payload,snapshot);
+        try { response=pending.get(deadline-System.nanoTime(),TimeUnit.NANOSECONDS); }
+        finally { if(!pending.isDone()) pending.cancel(true); }
+      } else response=route.http.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in=response.body()) {
         require(response.sslSession().map(s->s.getLocalCertificates()).filter(c->c.length>0).isPresent(),"ROW_TLS");
         if (cert!=null) require(response.sslSession().orElseThrow().getLocalCertificates()[0]
@@ -974,7 +976,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         var read=CompletableFuture.supplyAsync(()->{
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });
-        var bytes=read.get(8,TimeUnit.SECONDS);
+        var bytes=read.get(deadline-System.nanoTime(),TimeUnit.NANOSECONDS);
         if (id==null && bytes.length>responseLimit) periodicError(413,List.of());
         require(bytes.length<=responseLimit,"ROW_RESPONSE");
         return parse(bytes);
@@ -983,7 +985,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       throw new RowDelivery.Transient(0);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
-      throw new IllegalStateException("ROW_CANCELLED");
+      throw new RowDelivery.Transient(0);
     } catch (IOException | ExecutionException invalid) {
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
       if (RowRetry.interruptedTransport(invalid)) throw new RowDelivery.Transient(0);

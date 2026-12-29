@@ -58,7 +58,8 @@ final class RowCsvTermPlanThsApi {
     try {
       var actor=SourceApiThs.principal(request);
       var remote=new RowCsvTermGateway(http,json,gateway,"Bearer "+WorkflowThsApi.token(request,clients));
-      var result=service.handle(actor,id,action,body,remote);
+      var window=new CsvResponseTime(CorrelationFilter.start(request),Duration.ofSeconds(55));
+      var result=window.call(()->service.handle(actor,id,action,body,remote));
       var response=ResponseEntity.ok().cacheControl(CacheControl.noStore());
       if(result.has("retryAt")) ThsRetryAfter.apply(response,
           ThsRetryAfter.seconds(Duration.between(Instant.now(),Instant.parse(result.get("retryAt").asText()))));

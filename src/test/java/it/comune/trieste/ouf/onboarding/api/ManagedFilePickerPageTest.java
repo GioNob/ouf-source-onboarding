@@ -204,6 +204,7 @@ class ManagedFilePickerPageTest {
         if (name!=null) request.addHeader("X-File-Name",name);
         assertThat(page.upload(request,digest,null).getStatusCode().value()).isEqualTo(201);
         verify(connection).setRequestProperty("X-Upload-Receipt",receipt.toString());
+        verify(connection).setReadTimeout(40000);
         if(name!=null && !name.contains(" ")) verify(connection).setRequestProperty("X-File-Name",name);
         else verify(connection,never()).setRequestProperty(eq("X-File-Name"),any());
         assertThat(out.toByteArray()).isEqualTo(csv);

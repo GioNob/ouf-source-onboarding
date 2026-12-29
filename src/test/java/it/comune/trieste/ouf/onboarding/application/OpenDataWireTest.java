@@ -44,10 +44,14 @@ class OpenDataWireTest {
     j.set("draftHash",j.requiredAt("/state/draft/draftHash"));
     var missing=OpenDataRows.missing(j,input);
     assertEquals(Set.of(new UUID(0,0).toString()),missing);
-    var page=new OpenDataRows.Page("FILE",null,OpenDataRows.pageHash(first));
+    var originallySeen=first.deepCopy();
+    originallySeen.remove(49);
+    var ids=new ArrayList<String>();
+    originallySeen.forEach(item->ids.add(item.get("id").asText()));
+    var page=new OpenDataRows.Page("FILE",null,OpenDataRows.pageHash(originallySeen),ids);
     var checked=new OpenDataRows.Rechecked(OpenDataWire.card(j),JSON.createObjectNode());
-    assertThrows(IllegalArgumentException.class,()->checked.accept(page,JSON.createArrayNode(),missing));
-    checked.accept(page,first,missing);
+    assertThrows(IllegalArgumentException.class,()->checked.accept(page,missing,c->fragment(null)));
+    checked.accept(page,missing,c->fragment(null,first));
     var proof=OpenDataRows.proof(checked.restore(j),input,JSON.createArrayNode());
     assertEquals(rows.get(0).get("valueHash"),proof.get(new UUID(0,0).toString()));
     assertEquals(1000,j.required("FILE").size());
@@ -55,6 +59,41 @@ class OpenDataWireTest {
     assertThrows(IllegalArgumentException.class,()->OpenDataRows.proof(checked.restore(j),input,JSON.createArrayNode()));
     j.put("prepareId","changed");
     assertThrows(IllegalArgumentException.class,()->checked.restore(j));
+  }
+
+  private static ObjectNode fragment(String next,JsonNode... items) {
+    var result=JSON.createObjectNode().put("partial",next!=null).put("nextCursor",next);
+    var data=result.putArray("items");
+    for(var item:items) if(item.isArray()) data.addAll((com.fasterxml.jackson.databind.node.ArrayNode)item);
+    else data.add(item);
+    return result;
+  }
+
+  @Test void recheckFollowsEmptyAndShortPagesAndProvesExactlyTheOriginalSequence() {
+    var a=JSON.createObjectNode().put("id","a").put("valueHash","first");
+    var b=JSON.createObjectNode().put("id","b").put("valueHash","second");
+    var extra=JSON.createObjectNode().put("id","extra").put("valueHash","unseen");
+    var page=new OpenDataRows.Page("HELD","start",OpenDataRows.pageHash(JSON.createArrayNode().add(a).add(b)),List.of("a","b"));
+    var checked=new OpenDataRows.Rechecked("card",JSON.createObjectNode());
+    var missing=Set.of("a","extra");
+    for(var tail:List.of(fragment(null),fragment(null,extra,b),fragment(null,a,b),
+        fragment(null,b.deepCopy().put("valueHash","changed")),fragment("start"))) {
+      assertThrows(IllegalArgumentException.class,()->checked.accept(page,missing,
+          c->c.asText().equals("start")?fragment("more",a):tail));
+      assertTrue(checked.rows().isEmpty());
+    }
+    var positions=new ArrayList<String>();
+    checked.accept(page,missing,c->{
+      positions.add(c.asText());
+      return switch(c.asText()) {
+        case "start" -> fragment("empty",a);
+        case "empty" -> fragment("last");
+        case "last" -> fragment("unused",b,extra);
+        default -> throw new AssertionError();
+      };
+    });
+    assertEquals(List.of("start","empty","last"),positions);
+    assertEquals(JSON.createObjectNode().put("a","first"),checked.rows().get("HELD"));
   }
 
   @Test void onlyKnownCountsOfTheSameEdition() {

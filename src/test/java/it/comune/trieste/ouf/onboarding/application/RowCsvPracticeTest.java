@@ -617,26 +617,28 @@ class RowCsvPracticeTest {
     assertThat(RowSemantic.matches(jwt,"https://issuer.invalid","gateway","worker","tenant",RowSemantic.READ,null)).isFalse();
   }
 
-  @Test void catalogAndLargeAssessmentHaveSeparateDeadlines() {
+  @Test void catalogAndAssessmentsHaveSeparateDeadlinesRegardlessOfRowCount() {
     var url=java.net.URI.create("https://example.invalid");
     var third=JSON.createObjectNode();
     third.putArray("extensions").add(CodelistProfiles.V3);
     for(var body:java.util.Arrays.asList(null,RowSemantic.jointCatalogRequest(),third)) {
-      assertThat(RowSemantic.request(url,"synthetic",body,"semantic",true).timeout())
-          .contains(java.time.Duration.ofSeconds(20));
+      assertThat(RowSemantic.request(url,"synthetic",body,"semantic",true,RowSemantic.READ).timeout())
+          .contains(java.time.Duration.ofSeconds(40));
     }
     var proposal=JSON.createObjectNode();
-    proposal.withObject("/basis/source/observed").put("rowCount",100_000);
-    assertThat(RowSemantic.request(url,"synthetic",proposal,"semantic",true).timeout()).contains(java.time.Duration.ofSeconds(45));
+    for(int count:List.of(1,100_000)) {
+      proposal.withObject("/basis/source/observed").put("rowCount",count);
+      assertThat(RowSemantic.request(url,"synthetic",proposal,"semantic",true,RowSemantic.ASSESS).timeout()).contains(java.time.Duration.ofSeconds(55));
+    }
   }
 
   @Test void serviceHeadersAndSourceFence() {
-    var request=RowSemantic.request(java.net.URI.create("https://example.invalid"),"synthetic",vector,"semantic",true);
+    var request=RowSemantic.request(java.net.URI.create("https://example.invalid"),"synthetic",vector,"semantic",true,RowSemantic.ASSESS);
     assertThat(request.headers().firstValue("Idempotency-Key")).isEmpty();
     assertThat(RowControlGateway.readKey("CHECK",vector)).isNull();
     assertThat(RowControlGateway.readKey("DISTINCT",vector)).isNull();
-    assertThat(RowSemantic.request(request.uri(),"synthetic",null,"semantic",true).bodyPublisher().orElseThrow().contentLength()).isZero();
-    assertThat(RowSemantic.request(request.uri(),"synthetic",vector,"semantic",false).headers().firstValue("Idempotency-Key")).isPresent();
+    assertThat(RowSemantic.request(request.uri(),"synthetic",null,"semantic",true,RowSemantic.READ).bodyPublisher().orElseThrow().contentLength()).isZero();
+    assertThat(RowSemantic.request(request.uri(),"synthetic",vector,"semantic",false,RowSemantic.ASSESS).headers().firstValue("Idempotency-Key")).isPresent();
     ObjectNode pin=vector.get("pin").deepCopy();
     var src=vector.at("/rounds/0/proposal/basis/source");
     String tenant=pin.get("tenant").asText();

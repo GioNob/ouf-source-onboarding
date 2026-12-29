@@ -107,7 +107,7 @@ final class TableReviewOwner {
 
   RowCsvTermGateway semantic(String bearer) {
     return new RowCsvTermGateway(json, settings.mcpUrl().resolve("/"),
-        request -> exchange(request, bearer, settings.semanticReadBytes()));
+        request -> exchange(request, bearer, settings.semanticReadBytes(), RowCsvTermGateway.timeout(request)));
   }
 
   private static UriComponentsBuilder collection(URI uri) {
@@ -117,7 +117,7 @@ final class TableReviewOwner {
   private JsonNode send(URI uri, String bearer, byte[] body, int maximumBytes) {
     var builder = HttpRequest.newBuilder(uri);
     if (body != null) builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body));
-    var response = exchange(builder, bearer, maximumBytes);
+    var response = exchange(builder, bearer, maximumBytes, settings.requestTimeout());
     int status = response.statusCode();
     JsonNode result = readJson(response.body());
     if (status == 200 && result != null && result.isObject()) return result;
@@ -129,8 +129,8 @@ final class TableReviewOwner {
     throw new Failure(status, code, response.retryAfter());
   }
 
-  private WorkflowThsApi.OwnerResponse exchange(HttpRequest.Builder builder, String bearer, int maximumBytes) {
-    builder.timeout(settings.requestTimeout()).header("Accept", "application/json").header("Authorization", "Bearer " + bearer);
+  private WorkflowThsApi.OwnerResponse exchange(HttpRequest.Builder builder, String bearer, int maximumBytes, Duration budget) {
+    builder.timeout(budget).header("Accept", "application/json").header("Authorization", "Bearer " + bearer);
     var received = new ByteArrayOutputStream();
     var exchange = http.sendAsync(builder.build(), info -> HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk ->
         chunk.ifPresent(bytes -> {
@@ -141,7 +141,7 @@ final class TableReviewOwner {
     HttpResponse<Void> response;
     try {
       // Bound the entire call, including an owner that stalls after sending its headers.
-      response = exchange.get(settings.requestTimeout().toNanos(), TimeUnit.NANOSECONDS);
+      response = exchange.get(budget.toNanos(), TimeUnit.NANOSECONDS);
     } catch (TimeoutException timeout) {
       exchange.cancel(true);
       throw new Failure(504, "THS_TABLE_REVIEW_OWNER_TIMEOUT");

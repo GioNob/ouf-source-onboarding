@@ -13,6 +13,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class CsvResponseTimeTest {
+  @Test void nestedSemanticCallsCannotOutliveTheOwner() {
+    var uri=java.net.URI.create("https://example.invalid");
+    var timeout=new CsvResponseTime(Duration.ofSeconds(3)).call(
+        ()->RowSemantic.request(uri,"fixture",null,"semantic",true,RowSemantic.READ).timeout().orElseThrow());
+    assertThat(timeout).isPositive().isLessThan(Duration.ofSeconds(3));
+  }
   @Test void ownerWindowIncludesEarlierReadsAndNeverRestartsAtDispatch() throws Exception {
     var window=new CsvResponseTime(Duration.ofMillis(900));
     var release=new CountDownLatch(1);

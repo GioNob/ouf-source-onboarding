@@ -50,15 +50,35 @@ final class OpenDataRows {
     return ids;
   }
 
-  record Page(String part,String cursor,String hash) {}
+  record Page(String part,String cursor,String hash,List<String> ids) {
+    Page {
+      ids=List.copyOf(ids);
+      require(!ids.isEmpty() && ids.size()<=50 && Set.of("FILE","HELD").contains(part),INVALID);
+    }
+  }
 
   record Rechecked(String card,ObjectNode rows) {
-    void accept(Page page,JsonNode items,Set<String> missing) {
-      require(page.hash().equals(pageHash(items)),INVALID);
-      for(var row:items) {
-        String id=row.get("id").asText();
-        if(missing.contains(id)) rows.withObject("/"+page.part()).set(id,row.get("valueHash"));
+    // UDP can stop before or after the original cut. Rebuild exactly the recorded
+    // sequence, following even empty fragments, without retaining any cell values.
+    void accept(Page page,Set<String> missing,java.util.function.Function<JsonNode,ObjectNode> read) {
+      var seen=new HashSet<JsonNode>();
+      JsonNode cursor=JSON.valueToTree(page.cursor());
+      var digests=JSON.createObjectNode();
+      while(digests.size()<page.ids().size()) {
+        CsvResponseTime.check();
+        require(seen.add(cursor),INVALID);
+        var fragment=read.apply(cursor);
+        for(var row:fragment.required("items")) {
+          String id=row.required("id").asText();
+          require(page.ids().get(digests.size()).equals(id) && !digests.has(id),INVALID);
+          digests.set(id,row.required("valueHash"));
+          if(digests.size()==page.ids().size()) break;
+        }
+        cursor=fragment.required("nextCursor");
+        require(digests.size()==page.ids().size() || cursor.isTextual(),INVALID);
       }
+      require(page.hash().equals(hash(digests)),INVALID);
+      for(String id:page.ids()) if(missing.contains(id)) rows.withObject("/"+page.part()).set(id,digests.get(id));
     }
 
     ObjectNode restore(ObjectNode journal) {

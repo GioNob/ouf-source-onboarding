@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import it.comune.trieste.ouf.onboarding.application.CsvResponseTime;
 import it.comune.trieste.ouf.onboarding.application.SourceUnitProfiles;
 import it.comune.trieste.ouf.onboarding.application.CodelistChatProjection;
 import it.comune.trieste.ouf.onboarding.application.MappingCategory;
@@ -68,19 +69,31 @@ public class ManagedFileMcpApi {
     return ManagedMcpObservation.handoff(handoffs.result(id,principal.tenantId(),principal.subjectId()));
   }
   @PostMapping("/profile") public ResponseEntity<Map<String,Object>> profile(@RequestBody byte[] raw,HttpServletRequest request){
+    var window=OwnerWindow.ordinary(request);
+    var proof=request.getHeader("X-OUF-Managed-File-Receipt");
+    var path=request.getRequestURI();
+    return window.call(()->profileSigned(raw,proof,path));
+  }
+  private ResponseEntity<Map<String,Object>> profileSigned(byte[] raw,String proof,String path) {
     String cap="ouf.managed-source.file.profile";
-    var delegated=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),cap,raw);
+    var delegated=receipts.verifyManagedFile(proof,path,cap,raw);
+    CsvResponseTime.check();
     JsonNode args=arguments(raw,"assetId");
     UUID asset=UUID.fromString(args.get("assetId").asText());
     files.requireTenantOwner(asset,delegated.principal().tenantId(),delegated.principal().subjectId());
+    CsvResponseTime.check();
     var job=files.requestMcpProfile(asset,delegated.idempotencyKey(),null);
     return ResponseEntity.accepted().body(ManagedMcpObservation.profile(Map.of("jobId",job.get("jobId"),"status",job.get("status"))));
   }
   @PostMapping("/preview") public Map<String,Object> preview(@RequestBody byte[] raw,HttpServletRequest request){
-    return ManagedMcpObservation.headerStep(observe(raw,request),handoffs);
+    var window=OwnerWindow.ordinary(request);
+    var proof=request.getHeader("X-OUF-Managed-File-Receipt");
+    var path=request.getRequestURI();
+    return window.call(()->ManagedMcpObservation.headerStep(observe(raw,proof,path),handoffs));
   }
-  private Map<String,Object> observe(byte[] raw,HttpServletRequest request){
-    var caller=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),"ouf.managed-source.preview",raw);
+  private Map<String,Object> observe(byte[] raw,String proof,String path){
+    var caller=receipts.verifyManagedFile(proof,path,"ouf.managed-source.preview",raw);
+    CsvResponseTime.check();
     String owner=caller.principal().subjectId();
     String tenant=caller.principal().tenantId();
     try{
@@ -162,11 +175,24 @@ public class ManagedFileMcpApi {
     return value.intValue();
   }
   @PostMapping("/create") public Map<String,Object> create(@RequestBody byte[] raw,HttpServletRequest request){
+    var window=OwnerWindow.ordinary(request);
+    var proof=request.getHeader("X-OUF-Managed-File-Receipt");
+    var path=request.getRequestURI();
+    var chain=OwnerWindow.csv(request);
     if(raw.length>ManagedFileLimits.MAX_MAPPING_ENVELOPE_BYTES)throw new IllegalArgumentException("managed mapping envelope too large");
+    var delegated=window.call(()->receipts.verifyManagedFile(proof,path,PermissionDelegationVerifier.MANAGED_CREATE_CAPABILITY,raw));
+    var envelope=window.call(()->{
+      try { return json.readTree(raw); }
+      catch(IOException e){throw new IllegalArgumentException("invalid draft arguments",e);}
+    });
+    // The signed envelope selects the CSV route. Both budgets start at the same instant.
+    var selected=csv!=null && envelope.path("Arguments").has("contract")?chain:window;
+    return selected.call(()->createSigned(raw,delegated,envelope));
+  }
+  private Map<String,Object> createSigned(byte[] raw,PermissionDelegationVerifier.Delegated delegated,JsonNode envelope) {
     String cap=PermissionDelegationVerifier.MANAGED_CREATE_CAPABILITY;
-    var delegated=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),cap,raw);
     try {
-      JsonNode envelope=json.readTree(raw),args=envelope.required("Arguments");
+      JsonNode args=envelope.required("Arguments");
       if (csv!=null && args.has("contract")) {
         var strict=it.comune.trieste.ouf.onboarding.application.RowModelService.request(raw);
         var arguments=strict.required("Arguments");
@@ -194,6 +220,7 @@ public class ManagedFileMcpApi {
       var actor=new OnboardingService.Actor(delegated.principal().subjectId(),"HUMAN_USER",Set.of(cap));
       List<ManagedFileService.FieldDecision> fields=draft.fields().stream()
           .map(f->new ManagedFileService.FieldDecision(f.fieldName(),f.extractionDecision(),f.dataAccessLabel(),f.targetPropertyIri(),f.transform(),f.vocabularyId(),f.vocabularyVersion(),f.valueMapRef(),f.transformParams(),f.provenance())).toList();
+      CsvResponseTime.check();
       var created = ManagedMcpObservation.created(files.onboardIdempotent(draft.assetId(),draft.profileId(),draft.sourceId(),draft.name(),draft.owner(),draft.targetClassIri(),
           draft.semanticRefs(),draft.sourceObjectKeyFields(),fields,draft.layer(),actor,envelope.required("CorrelationID").asText(),delegated.idempotencyKey(),delegated.principal().tenantId(),MappingCategory.fromRequest(draft.category()),draft.compositions(),draft.semanticBindings(),delegated.principal(),draft.unitProfileRef()));
       return apiConversation == null || draft.unitProfileRef() == null || !"collection:0".equals(draft.unitProfileRef().unitRef())

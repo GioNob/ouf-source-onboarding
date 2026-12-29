@@ -97,6 +97,12 @@ public class PublishedDataThsApi {
         || request.getParameterMap().values().stream().anyMatch(values->values.length!=1)
         || !(linksChoice?Set.of("practice","cursor","version","groupCursor"):Set.of("practice","cursor")).containsAll(request.getParameterMap().keySet())
         || cursor!=null && (cursor.isBlank() || cursor.length()>MAX_CURSOR)) return error(400,"");
+    var selected=cursor;
+    return OwnerWindow.csv(request).call(()->rows(actor,token,id,selected,continuation,version,v2));
+  }
+
+  private ResponseEntity<?> rows(it.comune.trieste.ouf.authorization.PrincipalContext actor,OAuth2AccessToken token,
+      String id,String cursor,boolean continuation,String version,boolean v2) {
     RowCsvPractice.Published saved;
     try {
       saved=csv.published(actor,UUID.fromString(id));
@@ -171,7 +177,7 @@ public class PublishedDataThsApi {
 
   private HttpResponse<Void> fetch(ObjectNode query,String authorization,ByteArrayOutputStream bytes)
       throws IOException,InterruptedException {
-    var post=HttpRequest.newBuilder(owner).timeout(Duration.ofSeconds(15))
+    var post=HttpRequest.newBuilder(owner).timeout(OwnerWindow.udpRead())
         .header("Content-Type","application/json").header("Accept","application/json")
         .header("Authorization",authorization).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(query))).build();
     return http.send(post,info->HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk->chunk.ifPresent(part->{

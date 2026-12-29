@@ -210,15 +210,29 @@ public class ManagedFilePickerPage {
     if(fileName!=null && !fileName.matches("[!-~]{1,3072}")) fileName=null;
     String version=request.getHeader("X-Upload-Version");
     long generation=version==null?0:Long.parseLong(version);
+    var budget=OwnerWindow.nested(java.time.Duration.ofSeconds(40),60);
     var upload=handoffs.begin(handoff,direct==null?null:receiptId(direct),generation,principal.tenantId(),
         principal.subjectId(),hash,format.mediaType(),fileName,choice,names);
+    var deadline=new it.comune.trieste.ouf.onboarding.application.CsvResponseTime(System.nanoTime(),budget);
+    String originalName=fileName;
+    try {
+      return deadline.call(()->{
+        try { return sendUpload(upload,client,format,verified,hash,originalName,choice,names,generation,budget); }
+        catch(IOException failure) { throw new java.io.UncheckedIOException(failure); }
+      });
+    } catch(java.io.UncheckedIOException failure) { throw failure.getCause(); }
+  }
+
+  private ResponseEntity<Map<String,String>> sendUpload(ManagedFileChatHandoff.Upload upload,OAuth2AuthorizedClient client,
+      ManagedFileContentInspector.Format format,byte[] verified,String hash,String fileName,String choice,String names,
+      long generation,java.time.Duration budget) throws IOException {
     HttpURLConnection connection=null;
     boolean decided=false;
     try {
       connection=openUpload();
       connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(5000);
-      connection.setReadTimeout(format.excel() || format.spatial() ? 60000 : 30000);
+      connection.setReadTimeout((int)Math.max(1,budget.toMillis()));
       connection.setRequestMethod("POST");
       connection.setDoOutput(true);
       connection.setFixedLengthStreamingMode(verified.length);
@@ -229,6 +243,7 @@ public class ManagedFilePickerPage {
       if (format.excel()) connection.setRequestProperty(ManagedFileStagingApi.CHOICE,choice);
       if (names!=null) connection.setRequestProperty(ManagedFileStagingApi.NAMES,names);
       if(fileName!=null)connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
+      it.comune.trieste.ouf.onboarding.application.CsvResponseTime.check();
       try (var target = connection.getOutputStream()) {
         target.write(verified);
       }

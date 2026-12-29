@@ -158,7 +158,7 @@ public class CodelistDoubtsThsApi {
     String after="";
     try {
       var bytes=new ByteArrayOutputStream();
-      var post=HttpRequest.newBuilder(owner.resolve(operation)).timeout(Duration.ofSeconds(15))
+      var post=HttpRequest.newBuilder(owner.resolve(operation)).timeout(OwnerWindow.udpRead())
           .header("Content-Type","application/json").header("Accept","application/json")
           .header("Authorization","Bearer "+token).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
       var response=http.send(post,info->HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk->chunk.ifPresent(part->{

@@ -169,7 +169,7 @@ public class RowModelApi {
   }
 
   private ResponseEntity<?> frozen(HttpServletRequest request,boolean source) {
-    var window=new CsvResponseTime();
+    var window=OwnerWindow.csv(request);
     if (csv==null || request.getContentLengthLong()>0 || request.getHeader("Transfer-Encoding")!=null)
       throw new SecurityException();
     privateHeaders(request,true);
@@ -250,7 +250,7 @@ public class RowModelApi {
 
   @PostMapping(value="/read", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> read(HttpServletRequest request) throws IOException {
-    var window=new CsvResponseTime();
+    var window=OwnerWindow.csv(request);
     var raw = read(request,65536);
     String capability=readCapability(raw);
     var p = verify(request,raw,capability);
@@ -303,7 +303,7 @@ public class RowModelApi {
 
   @PostMapping(value="/propose", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> propose(HttpServletRequest request) throws IOException {
-    var window=new CsvResponseTime();
+    var window=OwnerWindow.csv(request);
     var raw=read(request,csv==null?65536:2*1024*1024);
     if (csv==null) verify(request,raw,RowModelService.PREPARE);
     var args=RowModelService.request(raw).required("Arguments");
@@ -351,27 +351,40 @@ public class RowModelApi {
 
   @PostMapping(value="/csv-evidence", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> evidence(HttpServletRequest request) throws IOException {
+    var window=OwnerWindow.csv(request);
     var p=ServletAuthorization.principal(request).context();
     var args=RowModelService.request(read(request,65536));
     var scope=callbackScope(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
-    if (csv!=null && csv.contains(scope.practiceRef())) {
+    if (csv!=null && window.call(()->csv.contains(scope.practiceRef()))) {
       privateHeaders(request);
-      var page=csv.evidence(()->csvActor(request,RowCsvPractice.EVIDENCE),scope,integer(args,"expectedVersion",-1),args,
-          integer(args,"offset",-1),integer(args,"limit",-1));
-      return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
-          .body(RowModelService.evidenceBytes(page));
+      var actor=csvActor(request,RowCsvPractice.EVIDENCE);
+      var jwt=((IamSecurityConfiguration.TrustedJwtAuthenticationToken)
+          org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()).jwt();
+      var response=window.call(()->{
+        var page=csv.evidence(()->{
+          window.requireTime();
+          if(!java.time.Instant.now().isBefore(jwt.getExpiresAt())) throw new SecurityException();
+          return actor;
+        },scope,integer(args,"expectedVersion",-1),args,integer(args,"offset",-1),integer(args,"limit",-1));
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
+            .body(RowModelService.evidenceBytes(page));
+      });
+      if(!actor.equals(csvActor(request,RowCsvPractice.EVIDENCE))) throw new SecurityException();
+      return response;
     }
     fields(args,"practiceRef","analysisId","expectedVersion","profileHash","offset","limit");
     if (csv!=null) RowAuthorityApi.source();
-    var page=service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
-        integer(args,"offset",-1),integer(args,"limit",-1));
-    return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
-        .body(RowModelService.evidenceBytes(page));
+    return window.call(()->{
+      var page=service.evidence(p,scope,integer(args,"expectedVersion",-1),args.get("profileHash").asText(),
+          integer(args,"offset",-1),integer(args,"limit",-1));
+      return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
+          .body(RowModelService.evidenceBytes(page));
+    });
   }
 
   @PostMapping(value="/reconcile", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> reconcile(HttpServletRequest request) throws IOException {
-    var window=new CsvResponseTime();
+    var window=OwnerWindow.csv(request);
     var raw=read(request,65536);
     String capability=readCapability(raw);
     var p=verify(request,raw,capability);

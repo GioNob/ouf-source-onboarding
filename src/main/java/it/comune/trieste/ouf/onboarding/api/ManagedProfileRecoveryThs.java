@@ -66,10 +66,11 @@ public class ManagedProfileRecoveryThs {
   }
   private ResponseEntity<String> send(UUID asset,UUID job,String suffix,byte[] body,String access){
     URI target=URI.create(gateway.toString().replaceAll("/+$","")+"/api/onboarding/v1/managed-files/"+asset+"/profile-jobs/"+job+"/recovery"+suffix);
-    var builder=HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(15)).header("Authorization","Bearer "+access).header("Accept","application/json");
+    var budget=OwnerWindow.nested(Duration.ofSeconds(body==null?20:40),15);
+    var builder=HttpRequest.newBuilder(target).timeout(budget).header("Authorization","Bearer "+access).header("Accept","application/json");
     if(body==null)builder.GET();else builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body));
     CompletableFuture<HttpResponse<byte[]>> pending=http.sendAsync(builder.build(),info->new BoundedBody());
-    try{var response=pending.get(15,TimeUnit.SECONDS);int code=response.statusCode();
+    try{var response=pending.get(budget.toNanos(),TimeUnit.NANOSECONDS);int code=response.statusCode();
       if(code<200||code>=300&&code<400)throw new IOException();
       var reply=ThsRetryAfter.apply(ResponseEntity.status(code).cacheControl(CacheControl.noStore()),ThsRetryAfter.seconds(response));
       if(code>=500) return reply.build();

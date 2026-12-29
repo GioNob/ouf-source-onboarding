@@ -36,7 +36,7 @@ public class UdpIdentityActivationVerifier {
       if(credential.isEmpty()||credential.length()>16384||credential.chars().anyMatch(Character::isWhitespace))throw unavailable();
       String path="/api/udp/v1/governance/internal/identity/preflight?configurationHash="
           +escape(configurationHash)+"&sourceId="+escape(sourceId);
-      var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(Duration.ofSeconds(5))
+      var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(CsvResponseTime.limit(Duration.ofSeconds(15)))
           .header("Authorization","Bearer "+credential).GET().build();
       var response=http.send(request,HttpResponse.BodyHandlers.ofByteArray());
       int status=response.statusCode();

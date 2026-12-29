@@ -120,7 +120,7 @@ class CodelistExchangeTest {
       var body=body(name,"request");
       var q=vectors.get(name).get("request");
       var request=RowSemantic.request(new java.net.URI("https","gateway",q.get("path").asText(),null),"test",body,
-          name.equals("FIRST_LOT")?"ingestion":"semantic",true);
+          name.equals("FIRST_LOT")?"ingestion":"semantic",true,name.equals("FIRST_LOT")?"ouf.ingestion.codelist.first-lot":RowSemantic.ASSESS);
       assertEquals(q.at("/headers/Idempotency-Key").textValue(),request.headers().firstValue("Idempotency-Key").orElse(null));
     }
     var empty=HttpHeaders.of(Map.of(),(k,v)->true);

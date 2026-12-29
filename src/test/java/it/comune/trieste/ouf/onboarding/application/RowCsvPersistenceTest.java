@@ -4812,7 +4812,7 @@ class RowCsvPersistenceTest {
     java.util.function.Function<ObjectNode,ObjectNode> udp=query->{
       assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
       int number=query.get("cursor").asInt(0);
-      var reply=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT);
+      var reply=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT).put("partial",false);
       if(number<20) reply.put("nextCursor",Integer.toString(number+1));
       else reply.putNull("nextCursor");
       reply.set("draftHash",query.get("draftHash"));
@@ -4845,12 +4845,24 @@ class RowCsvPersistenceTest {
     var restarted=new OpenData(internet(),reader);
     var calls=new java.util.concurrent.atomic.AtomicInteger();
     var saved=restarted.post(user,"prepare",VisibilityTest.bytes(body),ignored->null,query->{
-      assertThat(query.get("cursor").isNull()).isTrue();
       assertThat(query.get("draftHash")).isEqualTo(request.get("draftHash"));
-      calls.incrementAndGet();
-      return udp.apply(query);
+      var reply=udp.apply(query);
+      var items=reply.withArray("items");
+      switch(calls.incrementAndGet()) {
+        case 1 -> {
+          assertThat(query.get("cursor").isNull()).isTrue();
+          while(items.size()>12) items.remove(12);
+          reply.put("partial",true).put("nextCursor","resume");
+        }
+        case 2 -> {
+          assertThat(query.get("cursor").asText()).isEqualTo("resume");
+          for(int i=0;i<12;i++) items.remove(0);
+        }
+        default -> throw new AssertionError();
+      }
+      return reply;
     });
-    assertThat(calls.get()).isEqualTo(1);
+    assertThat(calls.get()).isEqualTo(2);
     assertThat(db.sql("select count(*) from ouf_onboarding.csv_open_data_preview where tenant_id=:t and source_id=:s")
         .param("t",tenant).param("s",id).query(Integer.class).single()).isZero();
     assertThat(restarted.post(user,"prepare",VisibilityTest.bytes(body))).isEqualTo(saved);

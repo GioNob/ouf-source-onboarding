@@ -249,6 +249,7 @@ class RowCustodyRouteTest {
       }
       when(response.statusCode()).thenReturn(200);
       assertThat(send.get()).isEqualTo(query);
+      verify(client,atLeastOnce()).send(argThat(request->request.timeout().orElseThrow().equals(java.time.Duration.ofSeconds(40))),any());
     }
   }
 

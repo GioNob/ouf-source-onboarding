@@ -24,7 +24,12 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
   private static final String THS="/api/trusted-human/v1/semantic-approval-challenges/";
 
   RowCsvTermGateway(HttpClient http,ObjectMapper json,URI gateway,String bearer) {
-    this(json,gateway,request->WorkflowThsApi.send(http,json,request,bearer,Duration.ofSeconds(5)));
+    this(json,gateway,request->WorkflowThsApi.send(http,json,request,bearer,
+        CsvResponseTime.limit(timeout(request))));
+  }
+
+  static Duration timeout(HttpRequest.Builder request) {
+    return Duration.ofSeconds(request.build().uri().getPath().startsWith("/api/trusted-human/")?15:20);
   }
 
   RowCsvTermGateway(ObjectMapper json,URI gateway,Exchange exchange) {

@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.api;
 import static it.comune.trieste.ouf.onboarding.api.SourceApiThs.*;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.application.OpenData;
 import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
@@ -52,10 +53,17 @@ final class OpenDataThsApi {
         || force && request.getParameterValues("refresh").length!=1) return error(400,"");
     var token=csrf(request);
     var practice=UUID.fromString(id);
+    var auth=request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken access?access:null;
+    var header=token.getHeaderName();
+    var value=token.getToken();
+    return OwnerWindow.csv(request).call(()->page(actor,practice,force,auth,header,value));
+  }
+
+  private ResponseEntity<?> page(PrincipalContext actor,UUID practice,boolean force,
+                                 OAuth2AccessToken auth,String header,String value) {
     var page=commands.page(actor,practice,force);
     var wait=new ThsRetryAfter();
-    if(page.get("form") instanceof ObjectNode form &&
-        request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken auth) {
+    if(page.get("form") instanceof ObjectNode form && auth!=null) {
       try {
         var card=json.createObjectNode().put("csvPractice",true);
         card.set("configuration",csv.published(actor,practice).configuration());
@@ -76,7 +84,7 @@ final class OpenDataThsApi {
       }
     }
     return wait.apply(ResponseEntity.ok()).cacheControl(CacheControl.noStore())
-        .body(page.put("csrfHeader",token.getHeaderName()).put("csrfToken",token.getToken()));
+        .body(page.put("csrfHeader",header).put("csrfToken",value));
   }
 
   @PostMapping(value={"/prepare","/decide","/stop","/preview"},consumes=MediaType.APPLICATION_JSON_VALUE)
@@ -87,8 +95,10 @@ final class OpenDataThsApi {
     String action=path.substring(path.lastIndexOf('/')+1);
     var bytes=request.getInputStream().readNBytes(262145);
     if(bytes.length>262144) return error(413,"");
-    if(!action.equals("preview")) return ok(commands.post(actor,action,bytes,practice->{
-      if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token))
+    var token=request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken auth?auth:null;
+    var window=OwnerWindow.csv(request);
+    if(!action.equals("preview")) return window.call(()->ok(commands.post(actor,action,bytes,practice->{
+      if(token==null)
         throw new SecurityException();
       var card=json.createObjectNode().put("csvPractice",true);
       card.set("configuration",csv.published(actor,practice).configuration());
@@ -100,17 +110,17 @@ final class OpenDataThsApi {
       }
       return card.required("verifiedTerms");
     },query->{
-      if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token))
+      if(token==null)
         throw new SecurityException();
       return fetch(query,token);
-    }));
-    if(!(request.getAttribute(PermissionThsSecurity.PUBLISHED_TOKEN) instanceof OAuth2AccessToken token)) return error(403,"");
-    return ok(commands.preview(actor,bytes,query->fetch(query,token)));
+    })));
+    if(token==null) return error(403,"");
+    return window.call(()->ok(commands.preview(actor,bytes,query->fetch(query,token))));
   }
 
   private ObjectNode fetch(ObjectNode query,OAuth2AccessToken token) {
     try {
-      var request=HttpRequest.newBuilder(preview).timeout(Duration.ofSeconds(20))
+      var request=HttpRequest.newBuilder(preview).timeout(OwnerWindow.udpRead())
           .header("Content-Type","application/json").header("Accept","application/json")
           .header("Authorization","Bearer "+token.getTokenValue())
           .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(query))).build();

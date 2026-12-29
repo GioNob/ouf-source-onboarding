@@ -39,7 +39,7 @@ final class RegistryDatatypeResolver implements DatatypeResolver {
   private static RestClient.Builder transport(){
     var http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
     var factory=new JdkClientHttpRequestFactory(http);
-    factory.setReadTimeout(Duration.ofSeconds(5));
+    factory.setReadTimeout(Duration.ofSeconds(15));
     return RestClient.builder().requestFactory(factory);
   }
   static String path(String id,String revision,String set){

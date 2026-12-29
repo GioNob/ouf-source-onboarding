@@ -58,8 +58,10 @@ class RecoveryGateway {
   }
 
   private JsonNode exchange(String token, String path, Map<String,?> body) {
+    // The session waits 30 s. Retain five seconds for projection and transport.
+    var budget=OwnerWindow.nested(Duration.ofSeconds(65),25);
     var request=HttpRequest.newBuilder(gateway.resolve(path)).header("Authorization","Bearer "+token)
-        .header("Accept","application/json").timeout(Duration.ofSeconds(10));
+        .header("Accept","application/json").timeout(budget);
     if (body!=null) {
       try {
         request.header("Content-Type","application/json")
@@ -68,7 +70,7 @@ class RecoveryGateway {
     }
     var pending=http.sendAsync(request.build(),info->new ManagedProfileRecoveryThs.BoundedBody());
     try {
-      var response=pending.get(10,TimeUnit.SECONDS);
+      var response=pending.get(budget.toNanos(),TimeUnit.NANOSECONDS);
       int status=response.statusCode();
       if (body!=null && status==204) return null;
       if (status==200) {
@@ -93,7 +95,7 @@ class RecoveryGateway {
       throw new Failure(RowRetry.interruptedTransport(unavailable) ? 503 : 424,0);
     } catch (InterruptedException stopped) {
       Thread.currentThread().interrupt();
-      throw new Failure(424,0);
+      throw new Failure(503,0);
     } catch (IOException invalid) {
       throw new Failure(424,0);
     } finally {

@@ -18,7 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 final class ReviewTermsReader {
   // Leave time for the owner checks inside the existing Gateway review deadline.
-  private static final Duration TIMEOUT=Duration.ofSeconds(5);
+  private static final Duration TIMEOUT=Duration.ofSeconds(15);
   // Names of the official lists are only an aid: they run beside the terms and stop well before them.
   private static final Duration TITLES_TIMEOUT=Duration.ofSeconds(2);
   private final ObjectMapper json;
@@ -37,7 +37,7 @@ final class ReviewTermsReader {
 
   boolean verify(ObjectNode card,String authorization,ThsRetryAfter wait) {
     var terms=new PublishedReviewTerms(card);
-    read(terms.batches(),authorization,System.nanoTime()+TIMEOUT.toNanos(),terms::read,wait);
+    read(terms.batches(),authorization,System.nanoTime()+OwnerWindow.nested(TIMEOUT,25).toNanos(),terms::read,wait);
     return terms.attachTo(card);
   }
 

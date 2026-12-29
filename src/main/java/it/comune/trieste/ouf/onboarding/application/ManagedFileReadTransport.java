@@ -17,10 +17,10 @@ import org.springframework.web.client.RestClient;
 public class ManagedFileReadTransport {
   @Bean(destroyMethod="destroy") HttpComponentsClientHttpRequestFactory managedProfileReadFactory(){
     var connections=PoolingHttpClientConnectionManagerBuilder.create().setMaxConnTotal(1).setMaxConnPerRoute(1)
-        .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(Timeout.ofSeconds(5)).setSocketTimeout(Timeout.ofSeconds(30)).build()).build();
+        .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(Timeout.ofSeconds(5)).setSocketTimeout(Timeout.ofSeconds(40)).build()).build();
     var client=HttpClients.custom().setConnectionManager(connections).disableAutomaticRetries().disableRedirectHandling()
         .disableCookieManagement().disableContentCompression().setDefaultRequestConfig(RequestConfig.custom()
-          .setConnectionRequestTimeout(Timeout.ofSeconds(5)).setResponseTimeout(Timeout.ofSeconds(30)).build()).build();
+          .setConnectionRequestTimeout(Timeout.ofSeconds(5)).setResponseTimeout(Timeout.ofSeconds(40)).build()).build();
     return new HttpComponentsClientHttpRequestFactory(client);
   }
   @Bean ManagedFileProfileWorker managedFileProfileWorker(ManagedFileService files,GatewayManagedFileObjectStore objects,

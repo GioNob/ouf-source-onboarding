@@ -72,7 +72,7 @@ public class ResolutionThsApi {
   }
   private HttpResponse<String> send(HttpRequest.Builder builder,String access)throws Exception{
     HttpRequest request=builder.header("Authorization","Bearer "+access)
-        .header("Accept","application/json").timeout(Duration.ofSeconds(15)).build();
+        .header("Accept","application/json").timeout(OwnerWindow.udpRead()).build();
     return http.send(request,HttpResponse.BodyHandlers.ofString());
   }
   private String token(HttpServletRequest request){

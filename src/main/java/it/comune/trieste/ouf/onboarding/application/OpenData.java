@@ -152,6 +152,7 @@ public final class OpenData {
     var terms=plan==null?null:verify.apply(practice);
     var checked=prepare && fetch!=null && !body.at("/input/rows").isEmpty()
         ? recheck(actor,initial,body,fetch) : null;
+    CsvResponseTime.check();
     return delivery.tx.execute(status->{
       var p=owner(actor,practice,true);
       fresh(delivery.imported() && p.ref().equals(initial.ref()));
@@ -185,6 +186,7 @@ public final class OpenData {
             && p.ref().equals(j.at("/state/bundleRef").asText()));
         var state=j.get("state");
         if(prepare) {
+          CsvResponseTime.check();
           prepareBase(body,j,visible);
           var form=new OpenDataRule(plan,visible,families,j.path("signals"));
           var input=body.required("input");
@@ -225,6 +227,7 @@ public final class OpenData {
         if(prepare || approve) j.put("policy",delivery.policy()).put("practice",practice.toString());
         j.put("revision",id.toString());
         j.put("result",!prepare && !approve?"REJECT":"");
+        CsvResponseTime.check();
         delivery.launch(p.source(),j);
       }
       delivery.db.sql("""
@@ -284,18 +287,17 @@ public final class OpenData {
     var checked=new OpenDataRows.Rechecked(card(j),j.deepCopy().retain("FILE","HELD"));
     if(missing.isEmpty()) return checked;
     var pages=delivery.db.sql("""
-        select part,page_cursor,page_hash from ouf_onboarding.csv_open_data_preview
+        select part,page_cursor,page_hash,array_to_string(row_ids,',') from ouf_onboarding.csv_open_data_preview
         where tenant_id=:t and source_id=:s and card_hash=:card and row_ids && cast(:ids as uuid[])
         """).param("t",delivery.tenant).param("s",p.source()).param("card",checked.card())
         .param("ids","{"+String.join(",",missing)+"}")
-        .query((r,i)->new OpenDataRows.Page(r.getString(1),r.getString(2),r.getString(3))).list();
-    for(var page:pages) {
+        .query((r,i)->new OpenDataRows.Page(r.getString(1),r.getString(2),r.getString(3),List.of(r.getString(4).split(",")))).list();
+    for(var page:pages) checked.accept(page,missing,cursor->{
       var current=owner(actor,p.practice(),false);
       var latest=delivery.read(p.source(),false);
       fresh(current.ref().equals(p.ref()) && prepared(latest) && checked.card().equals(card(latest)));
-      var data=readPage(actor,p,j,page.part(),JSON.valueToTree(page.cursor()),fetch);
-      checked.accept(page,data.get("items"),missing);
-    }
+      return readPage(actor,p,j,page.part(),cursor,fetch);
+    });
     return checked;
   }
 

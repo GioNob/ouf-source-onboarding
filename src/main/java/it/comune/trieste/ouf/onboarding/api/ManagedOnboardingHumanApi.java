@@ -129,7 +129,13 @@ public class ManagedOnboardingHumanApi {
     var person=ServletAuthorization.principal(request).context();
     if (body.shownLinkOrdinals()!=null && !"confirm".equals(action))
       throw new DomainFailure(HttpStatus.BAD_REQUEST,"CSV_LINKS_INVALID","Scelta non valida per questa operazione.");
-    if("activate".equals(action))return activation.activate(person,id,body,actors.authenticationContextRef(request),request.getHeader("Authorization"));
+    if("activate".equals(action)) {
+      var authentication=actors.authenticationContextRef(request);
+      var bearer=request.getHeader("Authorization");
+      var window=new it.comune.trieste.ouf.onboarding.application.CsvResponseTime(
+          CorrelationFilter.start(request),java.time.Duration.ofSeconds(49));
+      return window.call(()->activation.activate(person,id,body,authentication,bearer));
+    }
     if ("confirm".equals(action)) {
       ObjectNode card;
       var wait=new ThsRetryAfter();

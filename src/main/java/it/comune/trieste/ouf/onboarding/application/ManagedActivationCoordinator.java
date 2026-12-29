@@ -30,14 +30,15 @@ public class ManagedActivationCoordinator {
     try{
       if(!admitted)throw new Failure("ONB_READINESS_CAPACITY_PAUSED",true);
       if(claim.recheck()||!Boolean.TRUE.equals(claim.progress().get("ingestionCompatibilityObserved"))){
-        var proof=post("/api/trusted-human/v1/ingestion/onboarding-readiness",Map.of("sourceId",claim.source(),"onboardingVersionId",claim.version(),"configurationHash",claim.hash()),bearer,35);
+        var proof=post("/api/trusted-human/v1/ingestion/onboarding-readiness",Map.of("sourceId",claim.source(),"onboardingVersionId",claim.version(),"configurationHash",claim.hash()),bearer,40);
         if(!"PASS".equals(proof.get("status"))||!Boolean.TRUE.equals(proof.get("attestationSubmitted"))||!claim.source().equals(proof.get("sourceId"))||!claim.version().toString().equals(proof.get("onboardingVersionId"))||!claim.hash().equals(proof.get("configurationHash")))throw new Failure("ONB_READINESS_COMPATIBILITY_UNPROVEN",false);
       }
       reviews.activationPhase(claim,"CHECKING_IDENTITY");
-      var identity=post("/api/udp/v1/governance/identity/preflight",Map.of("sourceId",claim.source(),"configurationHash",claim.hash(),"configuration",claim.configuration()),bearer,8);
+      var identity=post("/api/udp/v1/governance/identity/preflight",Map.of("sourceId",claim.source(),"configurationHash",claim.hash(),"configuration",claim.configuration()),bearer,65);
       if(!Boolean.TRUE.equals(identity.get("valid"))||!claim.source().equals(identity.get("sourceId"))||!claim.hash().equals(identity.get("configurationHash")))throw new Failure("ONB_READINESS_IDENTITY_UNPROVEN",false);
       reviews.verifyRowRelease(principal,claim.configuration());
       if(claim.configuration().containsKey("rowModel"))reviews.checkMapping(claim);
+      CsvResponseTime.check();
       reviews.activationPhase(claim,"ACTIVATING");
       return reviews.finishActivation(principal,claim,authentication);
     } catch(Failure error) {
@@ -50,7 +51,7 @@ public class ManagedActivationCoordinator {
       reviews.activationFailure(claim,error.code(),true,error.retryAfterSeconds);throw error;
     }
     catch(DomainFailure error){
-      if(claim.configuration().containsKey("rowModel") && Boolean.TRUE.equals(error.properties().get("retryable")))
+      if(Boolean.TRUE.equals(error.properties().get("retryable")))
         reviews.activationFailure(claim,error.code(),true,error.properties().get("retryAfter") instanceof Number n?n.intValue():0);
       else reviews.activationFailure(claim,error.code(),false);
       throw error;
@@ -60,7 +61,7 @@ public class ManagedActivationCoordinator {
   }
   @SuppressWarnings("unchecked") private Map<String,Object> post(String path,Map<String,Object> body,String bearer,int seconds){
     try{
-      var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(Duration.ofSeconds(seconds)).header("Authorization",bearer).header("Content-Type","application/json").header("Accept","application/json").header("X-Correlation-ID",UUID.randomUUID().toString()).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
+      var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(CsvResponseTime.limit(Duration.ofSeconds(seconds))).header("Authorization",bearer).header("Content-Type","application/json").header("Accept","application/json").header("X-Correlation-ID",UUID.randomUUID().toString()).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
       var response=http.send(request,ignored->new BoundedResponse());
       if(response.statusCode()<200||response.statusCode()>=300){
         boolean transientFailure=RowRetry.temporary(response.statusCode());

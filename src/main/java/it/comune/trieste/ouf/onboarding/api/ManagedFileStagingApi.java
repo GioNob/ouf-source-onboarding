@@ -1,10 +1,10 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import it.comune.trieste.ouf.onboarding.application.CsvResponseTime;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.Upload;
 import java.util.UUID;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileService;
-import it.comune.trieste.ouf.onboarding.application.SpatialTables;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileStagingStore;
@@ -15,7 +15,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Map;
@@ -47,6 +46,7 @@ public class ManagedFileStagingApi {
   @PostMapping(path="/api/managed-sources/v1/files")
   public ResponseEntity<Map<String,Object>> upload(HttpServletRequest request,
       @RequestHeader(value="X-Content-SHA256",required=false) String declaredHash) throws IOException {
+    var window=OwnerWindow.csv(request);
     var actor=actors.requireHuman(request,"ouf.managed-source.file.upload");
     var principal=ServletAuthorization.principal(request).context();
     if(!actor.subject().equals(principal.subjectId()))throw new DomainFailure(HttpStatus.FORBIDDEN,"ONB_FILE_OWNER_DENIED","Authenticated upload owner differs");
@@ -55,40 +55,29 @@ public class ManagedFileStagingApi {
     ManagedFileService.validateFileName(fileName);
     var format=inspector.uploadFormat(request.getContentType());
     inspector.checkSize(format,request.getContentLengthLong());
-    Path staged=Files.createTempFile("ouf-managed-intake-",".upload");
-    try (var reader=format.excel()?inspector.excel().reserve():null;
-         var spatial=format.spatial()?SpatialTables.reserve():null) {
-      MessageDigest digest=MessageDigest.getInstance("SHA-256");
-      long size=0;
-      try(var target=Files.newOutputStream(staged);InputStream source=request.getInputStream()) {
-        byte[] chunk=new byte[64*1024];
-        for(int n;(n=source.read(chunk))!=-1;){
-          size+=n;
-          inspector.checkSize(format,size);
-          digest.update(chunk,0,n);
-          target.write(chunk,0,n);
-        }
-      }
-      if(size==0)throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_FILE_SIZE_INVALID","File is empty");
-      String hash="sha256:"+java.util.HexFormat.of().formatHex(digest.digest());
+    String receipt=request.getHeader(RECEIPT);
+    String choiceHeader=request.getHeader(CHOICE);
+    String names=request.getHeader(NAMES);
+    return OwnerWindow.upload(window,request,format,format.excel()?inspector.excel():null,n->inspector.checkSize(format,n),(staged,size,hash,reader,spatial)->{
+      if(size==0) throw new DomainFailure(HttpStatus.BAD_REQUEST,"ONB_FILE_SIZE_INVALID","File is empty");
       if(declaredHash!=null&&!hash.equals(declaredHash))throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_FILE_HASH_MISMATCH","Upload checksum mismatch");
       Upload upload=null;
-      String receipt=request.getHeader(RECEIPT);
       if(receipt!=null) {
         UUID id=UUID.fromString(receipt);
         if(!id.toString().equals(receipt) || declaredHash==null) throw new IllegalArgumentException("Invalid receipt");
         upload=handoffs.forwarded(id,principal.tenantId(),actor.subject(),hash,format.mediaType(),encodedName,
-            request.getHeader(CHOICE),request.getHeader(NAMES));
+            choiceHeader,names);
         var existing=handoffs.registered(upload);
         if(existing!=null) return created(existing);
       }
       byte[] original=Files.readAllBytes(staged);
       if(format.excel()) {
-        var choice=ExcelTables.Choice.parse(request.getHeader(CHOICE));
-        var table=reader.confirm(original,format.extension(),choice,request.getHeader(NAMES));
+        var choice=ExcelTables.Choice.parse(choiceHeader);
+        var table=reader.confirm(original,format.extension(),choice,names);
         byte[] csv=table.csv();
         var csvFormat=inspector.requireFormat(ManagedFileContentInspector.CSV);
         inspector.verify(csvFormat,csv);
+        CsvResponseTime.check();
         String ref=storage.put(new java.io.ByteArrayInputStream(csv),csv.length,csvFormat.mediaType());
         Map<String,Object> asset;
         try {
@@ -109,12 +98,13 @@ public class ManagedFileStagingApi {
         }
         return created(asset);
       }
-      if(request.getHeader(CHOICE)!=null || request.getHeader(NAMES)!=null)throw ExcelTables.Failure.WRONG_FORMAT.error();
-      if(format.spatial()){
+      if(choiceHeader!=null || names!=null)throw ExcelTables.Failure.WRONG_FORMAT.error();
+      if(format.spatial()) {
         var table=spatial.read(original,format.extension());
         byte[] bytes=table.bytes();
         var output=inspector.requireFormat(ManagedFileContentInspector.GPKG);
         inspector.verify(output,bytes);
+        CsvResponseTime.check();
         String ref=storage.put(new java.io.ByteArrayInputStream(bytes),bytes.length,output.mediaType());
         Map<String,Object> asset;
         try {
@@ -139,6 +129,7 @@ public class ManagedFileStagingApi {
       inspector.verify(format,original);
       var header=upload!=null && ManagedFileContentInspector.CSV.equals(format.mediaType())?inspector.csvHeader(original):null;
       String ref;
+      CsvResponseTime.check();
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}
       try {
         return created(register(upload,ref,hash,header,()->files.registerOwned(null,ref,hash,format.mediaType(),original.length,
@@ -149,8 +140,7 @@ public class ManagedFileStagingApi {
         storage.discard(ref);
         throw failure;
       }
-    } catch(NoSuchAlgorithmException e){throw new IllegalStateException("SHA-256 unavailable",e);}
-      finally {Files.deleteIfExists(staged);}
+    });
   }
   private Map<String,Object> register(Upload upload,String ref,String digest,java.util.List<String> header,
                                       java.util.function.Supplier<Map<String,Object>> create) {

@@ -249,7 +249,9 @@ public class WorkflowThsApi {
   }
   private OwnerResponse send(HttpRequest.Builder builder,String access)throws IOException,InterruptedException{
     String path=builder.build().uri().getPath();
-    return send(http,json,builder,"Bearer "+access,path.endsWith("/review/activate")?Duration.ofSeconds(55):OWNER_TIMEOUT);
+    boolean semantic=path.startsWith(SEMANTIC_CHALLENGES);
+    var maximum=!semantic && "POST".equals(builder.build().method())?Duration.ofSeconds(60):OWNER_TIMEOUT;
+    return send(http,json,builder,"Bearer "+access,OwnerWindow.nested(maximum,semantic?15:55));
   }
   static OwnerResponse send(HttpClient http,ObjectMapper json,HttpRequest.Builder builder,String authorization,Duration timeout)
       throws IOException,InterruptedException{
