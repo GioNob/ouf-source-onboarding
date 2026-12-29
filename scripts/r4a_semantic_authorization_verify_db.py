@@ -45,16 +45,15 @@ def verify(old, active, state):
     caps, grants = EXPECTED_CAPS, EXPECTED_GRANTS
     batch = 'ouf.semantic.search.batch'
     reject = 'ouf.semantic.reject'
-    read = 'ouf.semantic.proposal.read'
     if 'catalogueHash' not in state:
         # The original seven-capability bootstrap predates discovery and batch search.
         caps = [row for row in caps if row['descriptor']['requiredScope'] != 'ouf.semantic.discovery'
-                and row['descriptor']['capabilityId'] not in (batch, reject, read)]
+                and row['descriptor']['capabilityId'] not in (batch, reject)]
         legacy_ids = {row['descriptor']['capabilityId'] for row in caps}
         grants = [row for row in grants if row['capabilityId'] in legacy_ids]
     elif state['catalogueHash'] != lifecycle.digest([caps, grants]):
-        # Exact manifests before receipt reads, rejection, batch search and discovery adoption, respectively.
-        for excluded in ({read}, {read, reject}, {read, reject, batch}, {read, reject, batch, 'ouf.semantic.discovery.adopt'}):
+        # Exact manifests before rejection, batch search and discovery adoption, respectively.
+        for excluded in ({reject}, {reject, batch}, {reject, batch, 'ouf.semantic.discovery.adopt'}):
             caps = [row for row in EXPECTED_CAPS if row['descriptor']['capabilityId'] not in excluded]
             grants = [row for row in EXPECTED_GRANTS if row['capabilityId'] not in excluded]
             if state['catalogueHash'] == lifecycle.digest([caps, grants]):

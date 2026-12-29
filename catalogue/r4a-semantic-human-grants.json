@@ -50,9 +50,5 @@
   {
     "grantId": "grant-semantic-reject-human-admin",
     "capabilityId": "ouf.semantic.reject"
-  },
-  {
-    "grantId": "grant-semantic-proposal-read-human-admin",
-    "capabilityId": "ouf.semantic.proposal.read"
   }
 ]

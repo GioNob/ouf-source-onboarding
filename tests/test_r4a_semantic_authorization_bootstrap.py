@@ -24,9 +24,9 @@ class SemanticBootstrapTest(unittest.TestCase):
                          [{'grantId': 'grant-semantic-reject-human-admin', 'capabilityId': reject}])
         self.assertIn(reject, human_scopes.SCOPES)
 
-    def test_plan_accepts_fourteen_matching_descriptors_and_grants(self):
-        self.assertEqual(len(verifier.EXPECTED_CAPS), 14)
-        self.assertEqual(len(verifier.EXPECTED_GRANTS), 14)
+    def test_plan_accepts_thirteen_matching_descriptors_and_grants(self):
+        self.assertEqual(len(verifier.EXPECTED_CAPS), 13)
+        self.assertEqual(len(verifier.EXPECTED_GRANTS), 13)
         with patch.object(sys, 'argv', ['bootstrap', 'plan']), \
                 patch.object(bootstrap, 'actor_token', return_value='fixture'), \
                 patch.object(bootstrap.policy, 'active', return_value={'policyRef': 'fixture:1', 'policy': {}}), \
@@ -41,9 +41,9 @@ class SemanticBootstrapTest(unittest.TestCase):
         batch = 'ouf.semantic.search.batch'
         search, = (row for row in verifier.EXPECTED_CAPS
                    if row['descriptor']['capabilityId'] == 'ouf.semantic.search')
-        self.assertEqual(verifier.EXPECTED_CAPS[-3],
+        self.assertEqual(verifier.EXPECTED_CAPS[-2],
                          {**search, 'descriptor': {**search['descriptor'], 'capabilityId': batch}})
-        self.assertEqual(verifier.EXPECTED_GRANTS[-3],
+        self.assertEqual(verifier.EXPECTED_GRANTS[-2],
                          {'grantId': 'grant-semantic-search-batch-human-admin', 'capabilityId': batch})
 
     def test_discovery_descriptors_and_grants_match_the_mcp_contract(self):
@@ -94,11 +94,8 @@ class SemanticBootstrapTest(unittest.TestCase):
 
     def test_structural_verifier_accepts_owner_null_normalization(self):
         old, active, state = self.current_bootstrap_fixture()
-        self.assertEqual(verifier.verify(old, active, state), (1, 15, 1, 15))
+        self.assertEqual(verifier.verify(old, active, state), (1, 14, 1, 14))
 
-        self.assertEqual(active['capabilities'][-1]['capabilityId'], 'ouf.semantic.proposal.read')
-        active = {**active, 'capabilities': active['capabilities'][:-1], 'grants': active['grants'][:-1]}
-        state = {**state, 'catalogueHash': bootstrap.policy.digest([verifier.EXPECTED_CAPS[:-1], verifier.EXPECTED_GRANTS[:-1]])}
         twelve = {**active, 'capabilities': active['capabilities'][:-1], 'grants': active['grants'][:-1]}
         reject_delta = {**state, 'basePolicyRef': state['targetPolicyRef'], 'targetPolicyRef': 'ouf-lab-authorization:29',
                         'baselineCapabilitiesHash': bootstrap.policy.digest(twelve['capabilities']),
@@ -108,7 +105,7 @@ class SemanticBootstrapTest(unittest.TestCase):
         self.assertEqual(verifier.verify(twelve, {**active, 'version': 29}, reject_delta), (13, 14, 13, 14))
 
         eleven = {**twelve, 'capabilities': twelve['capabilities'][:-1], 'grants': twelve['grants'][:-1]}
-        batch_delta = {**state, 'catalogueHash': bootstrap.policy.digest([verifier.EXPECTED_CAPS[:-2], verifier.EXPECTED_GRANTS[:-2]]),
+        batch_delta = {**state, 'catalogueHash': bootstrap.policy.digest([verifier.EXPECTED_CAPS[:-1], verifier.EXPECTED_GRANTS[:-1]]),
                        'basePolicyRef': state['targetPolicyRef'], 'targetPolicyRef': 'ouf-lab-authorization:29',
                        'baselineCapabilitiesHash': bootstrap.policy.digest(eleven['capabilities']),
                        'baselineGrantsHash': bootstrap.policy.digest(eleven['grants']),

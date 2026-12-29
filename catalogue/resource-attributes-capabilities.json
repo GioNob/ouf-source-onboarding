@@ -51,7 +51,6 @@
     "ouf.semantic.propose": [],
     "ouf.semantic.publish": [],
     "ouf.semantic.read": [],
-    "ouf.semantic.proposal.read": [],
     "ouf.semantic.reject": [],
     "ouf.semantic.review": [],
     "ouf.semantic.review.prepare": [],

@@ -141,16 +141,5 @@
         "HUMAN"
       ]
     }
-  },
-  {
-    "ownerRef": "semantic",
-    "descriptor": {
-      "capabilityId": "ouf.semantic.proposal.read",
-      "operation": "READ",
-      "requiredScope": "ouf.semantic.proposal.read",
-      "allowedActors": [
-        "HUMAN"
-      ]
-    }
   }
 ]
