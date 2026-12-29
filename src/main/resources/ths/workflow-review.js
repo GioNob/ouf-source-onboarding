@@ -2489,14 +2489,35 @@
     title.id='rows-title';
     title.tabIndex=-1;
     section.setAttribute('aria-labelledby',title.id);
-    const total=element('p','',section), body=element('div','',section), note=element('p','',section);
+    const total=element('p','',section), links=element('div','',section), body=element('div','',section), note=element('p','',section);
     total.className='csv-rows-total';
     note.setAttribute('role','status');
     const view=book.view={source,show,answer};
     book.data=null;
     book.message='';
     clearTimeout(book.timer);
-    const showTotal=counts=>{ if (counts) total.textContent=rowSentence(counts); };
+    function showTotal(counts) {
+      if (!counts) return;
+      total.textContent=rowSentence(counts);
+      links.replaceChildren();
+      const relations=counts.relations;
+      if (!relations?.held) return;
+      const {held,total:attempted,groups}=relations;
+      element('p',(held===1?'Resta in quarantena 1 collegamento':'Restano in quarantena '+number(held)+' collegamenti')+
+        ' su '+number(attempted)+'. '+
+        (held===attempted ? 'Nessun collegamento tra le righe può essere pubblicato. Le righe entrano comunque.' :
+          'Le righe di partenza entrano comunque.'),links);
+      for (const group of groups) {
+        const box=element('details','',links);
+        box.open=true;
+        element('summary','In quarantena · '+group.text+' · '+number(group.count)+
+          (group.count===1?' collegamento':' collegamenti'),box);
+        const privacy=group.count===1?'Il collegamento resta privato. ':'I collegamenti restano privati. ';
+        element('p',privacy+(group.code==='MULTIPLE_MATCHES'
+          ? 'Verifica le righe con lo stesso codice.'
+          : 'Verifica il codice e la presenza della riga nel file.'),box);
+      }
+    }
     showTotal(counts);
     function show() {
       note.textContent=book.message || (book.data ? '' : 'Leggo le righe del file…');

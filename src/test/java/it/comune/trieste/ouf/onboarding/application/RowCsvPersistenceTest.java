@@ -1273,10 +1273,9 @@ class RowCsvPersistenceTest {
     assertThat(stale(first)).isEqualTo(Map.of("state","VERIFYING"));
     csv.resumeOne(tenant);
     var result=csv.access(human,first,practice,edit);
-    var at=db.sql("select min(recorded_at) from ouf_onboarding.csv_transition where practice_id=:p and version>:v")
-        .param("p",practice).param("v",(int)review.get("version")).query(java.time.OffsetDateTime.class).single().toInstant().toString();
-    assertThat(stale(first)).isEqualTo(Map.of("closed",Map.of("reason","REPLACED","at",at)));
     var last=(UUID)result.get("challengeId");
+    assertThat(last).isNotNull().isNotEqualTo(first);
+    assertThat(stale(first)).isEqualTo(Map.of("replacementChallengeId",last));
     csv.decide(human,last,practice,"reject",new Decision((String)result.get("configurationHash"),(int)result.get("version")),"test");
     assertThat(stale(first)).isEqualTo(Map.of("replacementChallengeId",last));
   }
@@ -2210,6 +2209,10 @@ class RowCsvPersistenceTest {
         SourceUnitProfiles.Reference.parse(open.get("unitProfileRef")),binding);
     var second=csv.prepare(user,prepare,hash(JSON.valueToTree(prepare)));
     var challenge=(UUID)second.get("challengeId");
+    // This successor came from a new proposal, not an access command on the first card.
+    var at=db.sql("select min(recorded_at) from ouf_onboarding.csv_transition where practice_id=:p and version>:v")
+        .param("p",practice).param("v",(int)first.get("version")).query(java.time.OffsetDateTime.class).single().toInstant().toString();
+    assertThat(stale((UUID)first.get("challengeId"))).isEqualTo(Map.of("closed",Map.of("reason","REPLACED","at",at)));
     var edit=selection(second,List.of(1));
     csv.access(human,challenge,practice,edit);
     csv.resumeOne(tenant);

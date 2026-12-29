@@ -147,10 +147,16 @@ final class RowCsv {
   }
 
   /** @param rows how the rows were judged, only for who has just read the file */
-  record Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,List<String> issues,RowCsvRows rows) {
-    Frozen(ObjectNode columns,ObjectNode asset,boolean minimal) { this(columns,asset,minimal,List.of(),null); }
+  record Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,List<String> issues,RowCsvRows.Relations relations,RowCsvRows rows) {
+    Frozen(ObjectNode columns,ObjectNode asset,boolean minimal) { this(columns,asset,minimal,List.of(),RowCsvRows.Relations.NONE,null); }
     Frozen(ObjectNode columns,ObjectNode asset,boolean minimal,RowCsvRows rows) {
-      this(columns,asset,minimal,rows.issues(),rows);
+      this(columns,asset,minimal,rows.issues(),rows.relations(),rows);
+    }
+
+    ObjectNode counts(JsonNode plan,boolean versioned) {
+      var counts=RowCsvRows.counts(plan,asset.required("rowGroups")).json();
+      relations.describe(counts,versioned);
+      return counts;
     }
   }
 

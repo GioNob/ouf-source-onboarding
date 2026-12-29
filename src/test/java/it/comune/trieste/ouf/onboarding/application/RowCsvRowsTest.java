@@ -275,6 +275,80 @@ class RowCsvRowsTest {
     assertThat(rows(basis,csv)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all");
   }
 
+  private ObjectNode references(String csv) {
+    var basis=basis(csv,";","id");
+    step(basis,"ref").put("recordGroup","all").set("classIri",group(basis).get("classIri"));
+    basis.withObject("/plan/leaves/1/target").put("node","linked").put("role","PROPERTY");
+    return basis;
+  }
+
+  @Test void missingReferencesCountOccurrencesAndLeaveTheRowsIntact() {
+    String csv="id;ref\nA;B\nB;private\nC;private\n";
+    var basis=references(csv);
+    var file=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    RowCsv.keys(basis,file,false);
+    assertThat(RowCsvFiles.outcome(file)).containsExactly("all","all","all");
+    var view=new RowCsvSheet(basis,bytes(csv),RowCsvChoices.NONE).view();
+    assertThat(view.path("held").asInt()).isZero();
+    assertThat(view.at("/relations/held").asInt()).isEqualTo(2);
+    assertThat(view.at("/relations/total").asInt()).isEqualTo(3);
+    assertThat(view.at("/relations/groups/0/code").asText()).isEqualTo("NO_MATCH");
+    assertThat(view.at("/relations/groups/0/count").asInt()).isEqualTo(2);
+    var told=RowCsvRowOutcome.of(basis.get("plan"),file.rows());
+    var counts=new RowCsvReading(file,bytes(csv).length,true).frozen().counts(basis.get("plan"),false);
+    assertThat(counts.get("relations")).isEqualTo(view.get("relations"));
+    var decision=RowCsvRowOutcome.reviewed(basis,told,counts);
+    assertThat(decision.has("heldRelations")).isFalse();
+    var chat=CodelistChatProjection.workflow(Map.of("rowOutcome",decision));
+    assertThat(chat.at("/rowOutcome/heldRelations").asInt()).isEqualTo(2);
+    assertThat(chat.toString()).doesNotContain("private","NO_MATCH","relations","ordinals");
+  }
+
+  @Test void onlyAdmittedSourcesCountAndAConfirmedCopyIsOneDestination() {
+    String csv="id;ref\nA;B\nB;Z\nB;Z\n";
+    var basis=references(csv);
+    var file=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    RowCsv.keys(basis,file,false);
+    assertThat(RowCsvFiles.outcome(file)).containsExactly("all","!KEY_REPEATED","!KEY_REPEATED");
+    var all=new RowCsvSheet(basis,bytes(csv),RowCsvChoices.NONE).view().path("relations");
+    assertThat(all.path("held").asInt()).isOne();
+    assertThat(all.path("total").asInt()).isOne();
+    assertThat(all.at("/groups/0/code").asText()).isEqualTo("MULTIPLE_MATCHES");
+    var confirmed=new RowCsvSheet(basis,bytes(csv),guaranteed("id")).view().path("relations");
+    assertThat(confirmed.path("held").asInt()).isOne();
+    assertThat(confirmed.path("total").asInt()).isEqualTo(2);
+    assertThat(confirmed.at("/groups/0/code").asText()).isEqualTo("NO_MATCH");
+  }
+
+  @Test void aDefinitiveCollisionAndAnAbsentTargetCanLeaveEveryLinkPrivate() {
+    String csv="id;ref\nA;B\nC;X\nB;A\nB;C\n";
+    var basis=references(csv);
+    var file=RowCsv.freeze(basis,bytes(csv),guaranteed("id"));
+    RowCsv.keys(basis,file,false);
+    assertThat(RowCsvFiles.outcome(file)).containsExactly("all","all","!KEY_REPEATED","!KEY_REPEATED");
+    var counts=file.counts(basis.get("plan"),false);
+    assertThat(counts.get("entered").intValue()).isEqualTo(2);
+    assertThat(counts.get("held").intValue()).isEqualTo(2);
+    var links=counts.required("relations");
+    assertThat(links.required("total").intValue()).isEqualTo(2);
+    assertThat(links.get("held")).isEqualTo(links.get("total"));
+    assertThat(links.at("/groups/0/code").asText()).isEqualTo("NO_MATCH");
+    assertThat(links.at("/groups/1/code").asText()).isEqualTo("MULTIPLE_MATCHES");
+    assertThat(file.rows().identical()).isEmpty();
+  }
+
+  @Test void onlyVersionedListsShareLotDestinationsAcrossGroups() {
+    String csv="id;ref\nA;B\nB;A\n";
+    var basis=references(csv);
+    var other=group(basis).deepCopy().put("id","other");
+    other.withArray("when").addObject().put("field","id").putArray("in").add("B");
+    basis.withArray("/plan/groups").add(other);
+    var file=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    RowCsv.keys(basis,file,false);
+    assertThat(file.counts(basis.get("plan"),false).at("/relations/held").asInt(-1)).isOne();
+    assertThat(file.counts(basis.get("plan"),true).at("/relations/held").asInt(-1)).isZero();
+  }
+
   @Test void aLinkedObjectWithoutItsKeyHoldsItsRow() {
     String csv="codice;via;civico\n1;a;1\n2;;\n3;b;\n4;c;2\n";
     var basis=basis(csv,";","codice");

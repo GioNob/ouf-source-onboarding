@@ -864,8 +864,10 @@ class RowCsvExecutionTest {
   @Test void recordGroupLinkRequiresItsKey() throws Exception {
     var v=recordGroupLinkFixture();
     var edge=(ObjectNode)v.at("/rounds/1/callback/model/plan/nodes/0/path/0");
-    String csv="sigla;titolo\nM01;Serie\n";
+    edge.putArray("key").add("titolo");
+    String csv="sigla;titolo\nM01;M02\nM02;M03\n";
     var check=compilePlan(v,csv);
+    assertThat(check.at("/mapping/projections/1/onNoMatch").asText()).isEqualTo("QUARANTINE_RELATION");
     assertThat(check.at("/mapping/projections/1/resolutionStrategy").textValue()).isEqualTo("CANONICAL_KEY");
     assertThat(check.at("/publication/dataAccessPolicies/2/target")).isEqualTo(edge.get("propertyIri"));
     edge.put("optionalKey",true);

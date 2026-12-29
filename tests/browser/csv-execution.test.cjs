@@ -523,6 +523,27 @@ test('un cambio su file identico resta una bozza fino a conferma esplicita',asyn
   assert.equal(JSON.parse(posts(ui)[0].options.body).complete,false);
   assert.equal(ui.timers.size,0);
 });
+test('anche senza collegamenti risolti le righe entrano e la scheda spiega il motivo',async()=>{
+  const data=sameReview();
+  data.card.rowCounts={rows:2,entered:2,held:0,excluded:0,codes:{},relations:{held:2,total:2,
+    groups:[{code:'NO_MATCH',count:2,text:'Manca la riga di destinazione'}]}};
+  const rows={...data.card.rowCounts,choices:{notRecords:[],guaranteed:[]},editable:true,questions:[],spread:[],groups:[],
+    entering:{first:[],last:[]}};
+  const ui=await page(path=>response(200,path.endsWith('/rows')?rows:data));
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.match(text,/Nessun collegamento.*Le righe entrano comunque/);
+  assert.match(text,/Manca la riga di destinazione · 2 collegamenti/);
+});
+test('la scheda distingue il collegamento ambiguo dalle righe in quarantena',async()=>{
+  const data=sameReview();
+  data.card.rowCounts={rows:4,entered:2,held:2,excluded:0,codes:{'!KEY_REPEATED':2},relations:{held:1,total:2,
+    groups:[{code:'MULTIPLE_MATCHES',count:1,text:'Più righe hanno lo stesso codice di destinazione'}]}};
+  const ui=await page(path=>path.endsWith('/rows')?response(410,{}):response(200,data));
+  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  assert.match(text,/Resta in quarantena 1 collegamento su 2/);
+  assert.match(text,/Più righe hanno lo stesso codice di destinazione · 1 collegamento/);
+  assert.doesNotMatch(text,/Nessun collegamento/);
+});
 test('una riga ancora da applicare impedisce la conferma delle colonne',async()=>{
   const data=sameReview();
   data.card.rowCounts={rows:2,entered:2,held:0,excluded:0,codes:{}};
@@ -1238,6 +1259,17 @@ test('meanings retry '+name+' after rereading',async()=>{
   assert.match(ui.fields.status.textContent,/salvate/);
 });
 
+test('la ricerca term-plan mostra le proprietà verificate e il limite restituiti da Java',async()=>{
+  const {termSearch}=require('../../src/test/resources/ths-responses.json');
+  const ui=await page(()=>response(200,meaningData(2)),new Map(),1000,firstId,{
+    sharedSession:true,termPlan:(path,o)=>termView(o.method?termSearch:{state:'EDITING',canSearch:true,canEdit:true,columns:[]})});
+  const find=text=>ui.nodes.findLast(n=>n.textContent===text);
+  find('Cerca con altre parole').onclick();
+  ui.nodes.findLast(n=>n.tag==='input').value='Capienza';
+  find('Cerca nel catalogo').onclick();await flush();
+  assert.ok(find('Usa Capienza'));
+  assert.ok(find('Potrebbero essercene altri: aggiungi una parola per restringere la ricerca'));
+});
 for(const mayBeIncomplete of [true,false]) test('significati · 429, stessa ricerca e limite dichiarato '+mayBeIncomplete,async()=>{
   const queries=[];
   const ui=await page(()=>response(200,meaningData(2)),new Map(),1000,firstId,{

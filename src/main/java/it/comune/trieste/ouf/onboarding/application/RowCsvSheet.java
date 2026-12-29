@@ -48,6 +48,10 @@ final class RowCsvSheet implements RowCsvReadings.Held {
   private long size;
 
   RowCsvSheet(JsonNode basis,byte[] bytes,RowCsvChoices choices) {
+    this(basis,bytes,choices,false);
+  }
+
+  RowCsvSheet(JsonNode basis,byte[] bytes,RowCsvChoices choices,boolean versioned) {
     var plan=basis.required("plan");
     var frozen=RowCsv.freeze(basis,bytes,choices);
     var outcome=frozen.asset().required("rowGroups");
@@ -57,7 +61,7 @@ final class RowCsvSheet implements RowCsvReadings.Held {
     lines=new int[outcome.size()];
     oversized=frozen.rows().oversized();
     reason=reasons(plan,outcome);
-    view=RowCsvRows.counts(plan,outcome).json();
+    view=frozen.counts(plan,versioned);
     view.set("header",basis.at("/source/projection/header").deepCopy());
 
     var places=new LinkedHashMap<Integer,ArrayNode>();

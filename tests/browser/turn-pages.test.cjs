@@ -586,7 +586,8 @@ for(const change of ['none','version','actor','preview'])test('scadenza · chiav
   assert.deepEqual(p.calls.map(c=>c.method),['GET','GET','POST','GET','GET','POST','GET']);
 });
 
-const hour=()=>Response.json({code:'UDP_MATERIALIZATION_CATALOG_UNAVAILABLE'},{status:503,headers:{'Retry-After':'3600'}});
+const {catalogUnavailable}=require('../../src/test/resources/ths-responses.json');
+const hour=()=>Response.json(catalogUnavailable.body,catalogUnavailable);
 async function resumeHour(p) {
   const timers=[...p.timers].filter(([,ms])=>ms===3600000);
   assert.equal(timers.length,1);
@@ -630,7 +631,7 @@ test('UDP · una continuazione non autorizza le vecchie righe dopo il ritorno',a
   assert.ok(!p.find('SENTINEL'));
   assert.equal(p.timers.size,0);
 });
-for(const flag of [{partial:true},{catalogueVerifiable:false}]) test('UDP · catalogo non verificato '+JSON.stringify(flag),async()=>{
+for(const flag of [{truncated:true},{partial:true},{catalogueVerifiable:false}]) test('UDP · catalogo non verificato '+JSON.stringify(flag),async()=>{
   const p=await surface('recoveries','',path=>path==='api/materialization'?{items:[],...flag}:403);
   assert.ok(!p.find('Nessuna scelta richiesta.'));
   assert.match(p.get('status').textContent,/parziale/);

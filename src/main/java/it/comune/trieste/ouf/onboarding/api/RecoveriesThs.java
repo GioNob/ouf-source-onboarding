@@ -20,7 +20,7 @@ class RecoveriesThs {
   static final String PATH="/trusted-human/onboarding/recoveries";
   private static final String QUARANTINE="/api/trusted-human/v1/ingestion/quarantine";
   private static final String DISCOVERY="/api/semantic/v1/operations/discovery";
-  private static final String JOBS="/api/udp/v1/governance/materialization/jobs";
+  private static final String JOBS=RecoveryGateway.JOBS;
   private static final String READ="ingestion.quarantine.read", RETRY="ouf.ingestion.quarantine.retry";
   private static final String INSPECT="ouf.semantic.discovery.operations.read", RESUME="ouf.semantic.discovery.operations.resume";
   private static final String MATERIALIZE="udp.materialization.retry";
@@ -124,7 +124,9 @@ class RecoveriesThs {
         }
         var next=result.path("nextCursor");
         if(!next.isNull() && (!next.isTextual() || !validCursor(next.textValue()))) throw invalidOwner();
-        return page(request,items,false,true,next.textValue());
+        var partial=result.path("partial");
+        if (!partial.isMissingNode() && !partial.isBoolean()) throw invalidOwner();
+        return page(request,items,partial.booleanValue(),true,next.textValue());
       }
       case "mandates" -> {
         var view=mandates.orElseThrow(SecurityException::new).list(actor,token(request,actor));
@@ -257,7 +259,7 @@ class RecoveriesThs {
   }
 
   @ExceptionHandler(RuntimeException.class)
-  ResponseEntity<Void> failure(RuntimeException error) {
+  ResponseEntity<?> failure(RuntimeException error) {
     int status=424, after=0;
     if (error instanceof RecoveryGateway.Failure owner) { status=owner.status; after=owner.after; }
     else if (error instanceof SecurityException) status=403;
@@ -267,7 +269,9 @@ class RecoveriesThs {
       after=ThsRetryAfter.seconds(mandate.retryAfter);
     }
     else if (DatabaseFailure.classify(error)==DatabaseFailure.TEMPORARY) status=503;
-    var reply=ResponseEntity.status(status).cacheControl(CacheControl.noStore());
-    return ThsRetryAfter.apply(reply,after).build();
+    var reply=ThsRetryAfter.apply(ResponseEntity.status(status).cacheControl(CacheControl.noStore()),after);
+    if (error instanceof RecoveryGateway.CatalogUnavailable)
+      return reply.body(Map.of("code",RecoveryGateway.CatalogUnavailable.CODE));
+    return reply.build();
   }
 }

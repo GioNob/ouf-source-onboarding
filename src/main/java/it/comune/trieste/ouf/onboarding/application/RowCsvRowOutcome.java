@@ -106,6 +106,13 @@ final class RowCsvRowOutcome {
     return of(RowCsvRows.counts(plan,rows.outcome()),rows.questions(QUESTIONS),rows.identical().size());
   }
 
+  /** Keep the closed row document unchanged. Only the aggregate crosses the chat boundary. */
+  static Decision reviewed(JsonNode model,ObjectNode told,JsonNode counts) {
+    var decision=new Decision(model,told,null);
+    if (counts.has("relations")) decision.summary.put("heldRelations",counts.requiredAt("/relations/held").longValue());
+    return decision;
+  }
+
   static ArrayNode json(List<RowCsvRows.Question> questions) {
     var out=JSON.createArrayNode();
     for (var question:questions.subList(0,Math.min(QUESTIONS,questions.size()))) {

@@ -27,6 +27,7 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
   private final boolean proven;
   private final boolean minimal;
   private final List<String> issues;
+  private final RowCsvRows.Relations relations;
 
   /**
    * One scan for the pages, the attestation and the compiler. With reader proofs, it also counts them again.
@@ -58,6 +59,7 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
     this.proven=proven;
     minimal=frozen.minimal();
     issues=frozen.issues();
+    relations=frozen.relations();
     digest=hash(frozen.columns());
     asset=canonical(frozen.asset()).getBytes(StandardCharsets.UTF_8);
     rows=frozen.asset().required("rowHashes").size();
@@ -101,7 +103,7 @@ final class RowCsvReading implements RowCsvReadings.Held, RowCsv.Cells {
       for (int i=0;i<rows;i++) column.add(at(field,i));
     }
     try {
-      return new RowCsv.Frozen(columns,(ObjectNode)JSON.readTree(asset),minimal,issues,null);
+      return new RowCsv.Frozen(columns,(ObjectNode)JSON.readTree(asset),minimal,issues,relations,null);
     } catch (IOException impossible) { throw new UncheckedIOException(impossible); }
   }
 

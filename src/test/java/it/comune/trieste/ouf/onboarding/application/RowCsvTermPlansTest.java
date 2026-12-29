@@ -167,6 +167,23 @@ class RowCsvTermPlansTest {
     assertFalse(result.requiredAt("/results/mayBeIncomplete").asBoolean());
   }
 
+  @Test void searchResponseMatchesTheReviewPageEvenAfterDeduplication() throws Exception {
+    var expected=JSON.readTree(getClass().getResourceAsStream("/ths-responses.json")).required("termSearch");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    String id="11111111-1111-4111-8111-111111111111";
+    var hits=JSON.createArrayNode();
+    for(int i=0;i<100;i++) hits.addObject().put("revisionId",id);
+    when(remote.search("Capienza",context.domain())).thenReturn(hits);
+    var page=JSON.createObjectNode();
+    page.putArray("missing");
+    var term=page.putArray("terms").addObject().put("revisionId",id).put("status","ACTIVE").put("artifactType","PROPERTY");
+    term.putObject("label").put("it","Capienza");
+    term.putObject("description").put("it","Numero di posti");
+    when(remote.published(List.of(id))).thenReturn(page);
+    var result=service().handle(actor,challenge,"save",RowCsvTermCommands.payload(request().put("query","Capienza")),remote);
+    assertEquals(expected.required("results"),result.required("results"));
+  }
+
   @Test void searchLimitCountsHitsBeforeDeduplicationAndFiltering() {
     var remote=mock(RowCsvTermCommands.Gateway.class);
     var hits=JSON.createArrayNode();

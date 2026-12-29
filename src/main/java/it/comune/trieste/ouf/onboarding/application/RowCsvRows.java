@@ -36,6 +36,7 @@ final class RowCsvRows {
   List<Twins> twins() { return List.copyOf(reading.twins); }
   /** One conversion error per field and one ownership conflict per linked step. */
   List<String> issues() { return List.copyOf(reading.issues); }
+  Relations relations() { return reading.relations; }
   /** False when a population without pending rows does not need every column of a key. */
   boolean minimal() { return reading.minimal; }
   private volatile List<Identical> questions;
@@ -124,6 +125,21 @@ final class RowCsvRows {
   static void bind(ObjectNode configuration,RowCsvChoices choices,String outcomeHash) {
     if (outcomeHash==null) return; // The model did not pass: there is nothing to approve yet.
     configuration.putObject("rows").put("outcome",outcomeHash).set("choices",choices.json());
+  }
+
+  /** One occurrence per admitted source and recordGroup step. A versioned list shares LOT keys across groups. */
+  record Relations(long total,long missing,long ambiguous,long otherGroup) {
+    static final Relations NONE=new Relations(0,0,0,0);
+
+    void describe(ObjectNode counts,boolean versioned) {
+      if (total==0) return;
+      long absent=versioned?missing:missing+otherGroup;
+      var groups=counts.putObject("relations").put("total",total).put("held",absent+ambiguous).putArray("groups");
+      if (absent>0) groups.addObject().put("code","NO_MATCH").put("count",absent)
+          .put("text","Manca la riga di destinazione tra quelle che entrano");
+      if (ambiguous>0) groups.addObject().put("code","MULTIPLE_MATCHES").put("count",ambiguous)
+          .put("text","Più righe hanno lo stesso codice di destinazione");
+    }
   }
 
   record Counts(int rows,int entered,int excluded,Map<Code,Integer> codes) {
@@ -269,6 +285,7 @@ final class RowCsvRows {
     private final Tuple[] identities;
     private boolean unattributed;
     private boolean minimal=true;
+    private Relations relations=Relations.NONE;
 
     Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
       this.basis=basis;
@@ -297,6 +314,7 @@ final class RowCsvRows {
         }
         if (first==Code.KEY_REPEATED) relate(same);
       }
+      if (issues.isEmpty()) relations=references();
       var outcome=JSON.createArrayNode();
       for (int i=0;i<codes.length;i++) outcome.add(codes[i]==null?member[i].get("id").textValue():codes[i].id);
       return new RowCsvRows(this,outcome);
@@ -368,14 +386,10 @@ final class RowCsvRows {
         byGroup.put(group,populations.computeIfAbsent(group.path("scope").asText(),s->new Population()));
       }
       var owners=new int[codes.length];
-      var held=new BitSet();
       for (int i=0;i<codes.length;i++) {
         if (codes[i]==Code.NOT_A_RECORD) continue;
         var group=member[i];
-        if (group==null || empty(i)) {
-          unattributed=true;
-          held.set(i);
-        }
+        if (group==null || empty(i)) unattributed=true;
         var population=byGroup.get(group);
         if (population==null) continue;
         members.get(group).add(i);
@@ -383,7 +397,6 @@ final class RowCsvRows {
         owners[i]=i;
         if (!key.isEmpty()) {
           if (missing(key,i)) {
-            held.set(i);
             codes[i]=Code.KEY_MISSING;
             if (!unlinked(i)) needsRecordKey.set(i);
             continue;
@@ -399,7 +412,6 @@ final class RowCsvRows {
           }
         }
         if (unlinked(i) || numbered && unreadableLink(i)) {
-          held.set(i);
           codes[i]=Code.NODE_KEY_MISSING;
         } else complete.set(i);
       }
@@ -417,10 +429,8 @@ final class RowCsvRows {
       // The order of the questions on the card is the order of the plan.
       for (var group:groups.values()) twins.addAll(questions.getOrDefault(group,List.of()));
       // Complete repetitions are still evidence for conversions and linked ownership.
-      held.or(duplicates);
       duplicates.and(complete);
       var invalid=invalidFields(complete,duplicates,keys.values());
-      references(invalid,held);
       for (int i=0;i<codes.length;i++) if (codes[i]==Code.NODE_KEY_MISSING && absent(i)
           && !(numbered && unreadableLink(i))) optionalLinks.set(i);
       linked(owners,invalid);
@@ -433,31 +443,30 @@ final class RowCsvRows {
       }
     }
 
-    // Complete repetitions are destinations too. One held row can explain at most one
-    // missing (group, identity) in the entire file, even across different paths.
-    private void references(Set<String> invalid,BitSet held) {
-      var destinations=new IdentityHashMap<JsonNode,Set<Tuple>>();
-      var missing=new IdentityHashMap<JsonNode,Set<Tuple>>();
-      int allowance=held.cardinality();
+    // QUARANTINE_RELATION: use the final representatives, after holds and confirmed copies.
+    // Keep the original cells and rowGroups intact for Ingestion and UDP.
+    private Relations references() {
+      long total=0,missing=0,ambiguous=0,otherGroup=0;
+      Set<String> live=null;
       for (var node:plan.path("nodes")) for (var step:node.path("path")) if (step.has("recordGroup")) {
+        // As in RowCsvCompiler, only included columns and their ancestors have projections.
+        if (live==null) live=RowCsvCapacity.live(plan,Set.of());
+        if (!live.contains(node.path("id").asText())) continue;
         var target=groups.get(step.get("recordGroup").asText());
+        var population=byGroup.get(target);
+        if (population==null) continue; // RowCsvKeyPlan rejects invalid destinations.
         var key=names(step.path("key"));
-        if (!keys.containsKey(target) || !Collections.disjoint(invalid,key)
-            || !Collections.disjoint(invalid,keys.get(target))) continue;
-        var index=destinations.computeIfAbsent(target,g->{
-          var found=new HashSet<Tuple>();
-          for (int i:members.get(g)) if (complete.get(i) && identities[i]!=null) found.add(identities[i]);
-          return found;
-        });
-        var absent=missing.computeIfAbsent(target,g->new HashSet<>());
         for (int i=complete.nextSetBit(0);i>=0;i=complete.nextSetBit(i+1)) {
-          var identity=tuple(key,i);
-          if (!index.contains(identity) && absent.add(identity) && --allowance<0) {
-            issues.add("RECORD_REFERENCE_UNRESOLVED");
-            return;
-          }
+          if (codes[i]!=null) continue;
+          total++;
+          var origin=population.first.get(tuple(key,i));
+          if (origin==null) missing++;
+          else if (codes[origin.row()]==Code.KEY_REPEATED) ambiguous++;
+          else if (codes[origin.row()]!=null) missing++;
+          else if (member[origin.row()]!=target) otherGroup++;
         }
       }
+      return new Relations(total,missing,ambiguous,otherGroup);
     }
 
     private boolean empty(int row) {

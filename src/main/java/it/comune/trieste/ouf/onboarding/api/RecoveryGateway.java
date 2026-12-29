@@ -16,6 +16,12 @@ import org.springframework.stereotype.Component;
 @Component
 @ConditionalOnProperty(name="ouf.workflow.ths.gateway-base-url")
 class RecoveryGateway {
+  static final String JOBS="/api/udp/v1/governance/materialization/jobs";
+  static final class CatalogUnavailable extends Failure {
+    static final String CODE="UDP_MATERIALIZATION_CATALOG_UNAVAILABLE";
+    CatalogUnavailable(int after) { super(503,after); }
+  }
+
   static class Failure extends RuntimeException {
     final int status, after;
     Failure(int status, int after) { this.status=status; this.after=after; }
@@ -41,6 +47,16 @@ class RecoveryGateway {
 
   JsonNode post(String token, String path, Map<String,?> body) { return exchange(token,path,body); }
 
+  // Only the known catalogue signal can cross THS. An unreadable error still carries its retry hint.
+  private boolean catalogUnavailable(byte[] bytes) {
+    if (bytes==null || bytes.length==0) return false;
+    try {
+      JsonNode error=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+          DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(bytes);
+      return CatalogUnavailable.CODE.equals(error.path("code").textValue());
+    } catch (IOException invalid) { return false; }
+  }
+
   private JsonNode exchange(String token, String path, Map<String,?> body) {
     var request=HttpRequest.newBuilder(gateway.resolve(path)).header("Authorization","Bearer "+token)
         .header("Accept","application/json").timeout(Duration.ofSeconds(10));
@@ -64,6 +80,8 @@ class RecoveryGateway {
       if (response.headers().firstValue("X-OUF-Startup").filter("invalid"::equals).isPresent())
         throw new Failure(424,0);
       int after=ThsRetryAfter.seconds(response);
+      if (body==null && status==503 && (path.startsWith(JOBS+"?") || path.startsWith(JOBS+"/"))
+          && catalogUnavailable(response.body())) throw new CatalogUnavailable(after);
       throw new Failure(switch(status) {
         case 401,403 -> 403;
         case 400,404,409,412,422 -> status;

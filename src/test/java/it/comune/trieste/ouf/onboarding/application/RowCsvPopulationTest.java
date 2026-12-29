@@ -82,11 +82,38 @@ class RowCsvPopulationTest {
       });
       String code=failure==null?null:failure.getMessage();
       if (RowCsvRows.REDUNDANT.equals(code)) code="KEY_NOT_MINIMAL";
+      // The historical key-only plans have no projected links. A missing target no longer rejects the file.
+      if ("RECORD_REFERENCE_UNRESOLVED".equals(expected.path("code").asText())) {
+        assertThat(failure).isNull();
+        assertThat(read.issues()).isEmpty();
+        assertThat(read.counts(plan,false).has("relations")).isFalse();
+        continue;
+      }
       boolean all="NO_RECORD_GROUP".equals(code);
       assertThat(code).isEqualTo(expected.required("code").textValue());
       assertThat(code==null?"PASS":all?"HELD":"REJECT").isEqualTo(expected.required("outcome").asText());
       var issues=read.issues().isEmpty() && failure!=null && !all?List.of(code):read.issues();
       assertThat(JSON.<JsonNode>valueToTree(issues)).isEqualTo(expected.required("issues"));
+    }
+    // Exercise the same shared inputs with live projections, as in the bundle sent to Ingestion.
+    int relations=switch (id) {
+      case "missing-destination","wrong-group-destination","not-data-no-allowance",
+          "optional-reference-empty","held-destination" -> 1;
+      case "missing-across-steps","missing-across-groups","incomplete-destination","missing-twice" -> 2;
+      case "normalized-destination","optional-reference" -> 0;
+      default -> -1;
+    };
+    if (relations>=0) {
+      var projected=basis.deepCopy();
+      var leaves=RowModel.index(projected.at("/plan/leaves"),"field");
+      for (var node:projected.at("/plan/nodes")) {
+        var field=node.at("/path/0/key/0").asText();
+        ((ObjectNode)leaves.get(field).get("target")).set("node",node.get("id"));
+      }
+      var file=RowCsv.freeze(projected,bytes,new RowCsvChoices(removed,Set.of()));
+      RowCsv.keys(projected,file,true);
+      assertThat(RowCsvFiles.outcome(file)).isEqualTo(outcome);
+      assertThat(file.counts(projected.get("plan"),false).requiredAt("/relations/held").intValue()).isEqualTo(relations);
     }
   }
 

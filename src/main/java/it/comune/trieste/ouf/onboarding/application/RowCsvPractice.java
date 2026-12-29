@@ -1038,8 +1038,7 @@ public class RowCsvPractice {
         throw stale();
       verifiedRow(out,current.model(),csv.basis(),current.receipt(),
           CodelistPractice.present(current.model())?codelists(current):null);
-      rowTotals(current).ifPresent(t->out.set("rowOutcome",new RowCsvRowOutcome.Decision(current.model(),
-          t.told(current.phase()==Phase.PASS || current.phase()==Phase.IN_REVIEW),null).summary));
+      rowTotals(current).ifPresent(t->out.set("rowOutcome",t.decision(current).summary));
       if (publishedData && visible(current)!=null) {
         out.put("publishedDataUrl",publishedDataUrl(current));
         CodelistChatProjection.workflow(visibility(current)).properties().forEach(e->out.set(e.getKey(),e.getValue()));
@@ -2359,6 +2358,7 @@ public class RowCsvPractice {
     ObjectNode numbers=null;
     var tuples=JSON.createObjectNode();
     RowCsvRows judged=null;
+    final ObjectNode counts;
     if (pass) {
       boolean semanticPass=false;
       for (var rule:model.at("/result/rules"))
@@ -2372,6 +2372,7 @@ public class RowCsvPractice {
       RowCsv.keys(model,frozen,localKeyEnabled());
       if (RowCsvNumbers.numbered(model)) numbers=RowCsvNumbers.facts(model,frozen.asset());
       rowOutcome=frozen.asset().get("rowGroups");
+      counts=frozen.counts(model.get("plan"),h.opening()!=null);
       if (h.selection()!=null && CodelistPractice.present(model)) {
         var proposals=savedProposals(h);
         for (var leaf:model.at("/plan/leaves")) if (CodelistPractice.verified(leaf)) {
@@ -2385,10 +2386,9 @@ public class RowCsvPractice {
         judged=RowCsv.freeze(model,storage.getObject().get(h.staging()),h.choices()).rows();
       checked=reading.checked(frozen);
       size=RowCsvCapacity.measure(model,frozen);
-    }
+    } else counts=null;
     var file=checked;
     var measured=size;
-    var counts=rowOutcome==null?null:RowCsvRows.counts(h.basis().get("plan"),rowOutcome).json();
     if (counts!=null) counts.put("questionCount",judged==null?0:judged.identical().size())
         .set("questions",RowCsvRowOutcome.json(judged==null?List.of():judged.questions(RowCsvRowOutcome.QUESTIONS)));
     if (numbers!=null) counts.set("rowNumbers",numbers);
@@ -2439,6 +2439,9 @@ public class RowCsvPractice {
 
   private record RowTotals(int rows,int entered,int held,ObjectNode counts) {
     ObjectNode page() { return counts.deepCopy().without(List.of("questions","questionCount","nullTuples")); }
+    RowCsvRowOutcome.Decision decision(Head h) {
+      return RowCsvRowOutcome.reviewed(h.model(),told(h.phase()==Phase.PASS || h.phase()==Phase.IN_REVIEW),counts);
+    }
     /** @param open whether the person can still answer: after the approval there is no question. */
     ObjectNode told(boolean open) {
       return RowCsvRowOutcome.of(counts,open?counts.get("questions"):JSON.createArrayNode(),open?counts.get("questionCount").intValue():0);
@@ -2701,8 +2704,7 @@ public class RowCsvPractice {
     }
     var out=new LinkedHashMap<>(progress(h));
     var current=h;
-    rowTotals(h).ifPresent(t->out.put(RowCsvRowOutcome.FIELD,new RowCsvRowOutcome.Decision(current.model(),
-        t.told(current.phase()==Phase.PASS || current.phase()==Phase.IN_REVIEW),null)));
+    rowTotals(h).ifPresent(t->out.put(RowCsvRowOutcome.FIELD,t.decision(current)));
     refusedRows(h).ifPresent(r->{
       var url=ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?practice="+id;
       out.put(RowCsvRowOutcome.FIELD,new RowCsvRowOutcome.Decision(r.basis(),r.outcome(),url));
@@ -3977,7 +3979,7 @@ public class RowCsvPractice {
     var h=rows.h();
     return readings.read(new RowCsvSheet.Key(h.tenant(),h.issuer(),h.subject(),h.id(),h.asset(),h.staging(),hash(rows.basis()),rows.choices()),
         RowCsvSheet.class,()->readFile(h,bytes->{
-          var sheet=new RowCsvSheet(rows.basis(),bytes,rows.choices());
+          var sheet=new RowCsvSheet(rows.basis(),bytes,rows.choices(),h.opening()!=null);
           require(rows.outcome()==null || rows.outcome().equals(sheet.outcomeHash()),"CSV_ROWS");
           return sheet;
         }));

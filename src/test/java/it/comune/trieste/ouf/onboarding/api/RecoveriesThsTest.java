@@ -37,6 +37,24 @@ class RecoveriesThsTest {
 
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
+  @Test void catalogPauseMatchesTheResponseUsedByTheRecoveryPage() throws Exception {
+    var expected=json.readTree(getClass().getResourceAsStream("/ths-responses.json")).required("catalogUnavailable");
+    var transport=mock(java.net.http.HttpClient.class);
+    var response=mock(java.net.http.HttpResponse.class);
+    when(response.statusCode()).thenReturn(503);
+    when(response.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of("Retry-After",List.of("3600")),(k,v)->true));
+    when(response.body()).thenReturn(json.writeValueAsBytes(Map.of("code","UDP_MATERIALIZATION_CATALOG_UNAVAILABLE","detail","private")));
+    doReturn(java.util.concurrent.CompletableFuture.completedFuture(response)).when(transport).sendAsync(any(),any());
+    var controller=new RecoveriesThs(json,new RecoveryGateway(json,"https://gateway.invalid",transport),Optional.empty());
+    var request=session("udp.materialization.retry");
+    var failure=catchThrowableOfType(()->controller.list("materialization",request),RecoveryGateway.Failure.class);
+    var result=controller.failure(failure);
+    assertThat(result.getStatusCode().value()).isEqualTo(expected.get("status").intValue());
+    assertThat(result.getHeaders().getFirst("Retry-After")).isEqualTo(expected.at("/headers/Retry-After").asText());
+    assertThat(json.readTree(json.writeValueAsBytes(result.getBody()))).isEqualTo(expected.get("body"));
+    verify(transport).sendAsync(any(),any());
+  }
+
   @Test void noSessionOrWrongPermissionsOrMissingCsrf() throws Exception {
     assertThatThrownBy(() -> api.list("discovery", new MockHttpServletRequest())).isInstanceOf(SecurityException.class);
     assertThatThrownBy(() -> api.list("quarantine", session())).isInstanceOf(SecurityException.class);
@@ -96,9 +114,10 @@ class RecoveriesThsTest {
     when(gateway.get("fixture",collection)).thenReturn(result);
     assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("nextCursor").asText()).isEqualTo("a+b/=");
     r.setParameter("cursor","a+b/=");
-    result.putNull("nextCursor").withArray("items").add(review.put("sourceId","roads"));
+    result.put("partial",true).putNull("nextCursor").withArray("items").add(review.put("sourceId","roads"));
     when(gateway.get("fixture",collection+"&cursor=a%2Bb%2F%3D")).thenReturn(result);
     assertThat(json.valueToTree(api.list("materialization",r).getBody()).at("/items/0/sourceId").asText()).isEqualTo("roads");
+    assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("truncated").asBoolean()).isTrue();
     var command = Map.of("operationId",UUID.randomUUID().toString(),"expectedSnapshotHash",hash,
         "expectedVersion",4L,"reason","verificato");
     var receipt=json.createObjectNode().put("jobId",id.toString()).put("acceptedVersion",5)
