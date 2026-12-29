@@ -183,7 +183,7 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
     practice.bytes[practice.bytes.length-2]^=1;
     assertThatThrownBy(practice::publish).isInstanceOf(AssertionError.class);
     assertThat(db.sql("select incident from ouf_onboarding.csv_execution where practice_id=:p and candidate is null")
-        .param("p",practice.scope.practiceRef()).query(String.class).single()).isEqualTo("INVALID");
+        .param("p",practice.scope.practiceRef()).query(String.class).single()).isEqualTo("CONTENT_CHANGED");
   }
 
   @Test void aRejectedCardReleasesTheDigests() throws Exception {

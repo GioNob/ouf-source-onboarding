@@ -114,6 +114,15 @@ class CodelistMixedTest {
     setField(practice,"since","2026-03-01T00:00:00Z");
   }
 
+  /** Every field of the shared contract is there. The step to take is told by the practice, never as finished. */
+  private static void continues(JsonNode expected,JsonNode told) {
+    for (var field:expected.properties())
+      if (!"next".equals(field.getKey())) assertEquals(field.getValue(),told.get(field.getKey()),field.getKey());
+    assertFalse(told.required("terminal").booleanValue());
+    assertEquals("source.onboarding.read",told.at("/next/tool").asText());
+    assertEquals(told.get("next"),told.get("resume"));
+  }
+
   @Test void replayOpeningAndReadChatProjectionsWithReaders() throws Exception {
     var command=vectors.withObject("/OPEN_MIXED/request/body");
     var args=command.withObject("/Arguments");
@@ -142,7 +151,7 @@ class CodelistMixedTest {
     var schema=projected.required("source");
     var readers=projected.required("readerProofs");
     var expectedOpen=vectors.withObject("/OPEN_MIXED/response/body").deepCopy().put("profileHash",hash(schema));
-    assertEquals(expectedOpen,output.required("OPEN_MIXED"));
+    continues(expectedOpen,output.required("OPEN_MIXED"));
     var expectedPin=vectors.withObject("/PIN_CHAT_MIXED/response/body").deepCopy()
         .put("profileHash",hash(schema)).put("columnCount",3).put("verification","PROFILE_VERIFIED");
     expectedPin.set("unitProfileRef",schema.required("unitProfileRef"));
@@ -207,7 +216,7 @@ class CodelistMixedTest {
     pin.put("accessPolicyRef",RowV2.CSV_POLICY);
     RowCsvAccessTest.restrict(args.withObject("/basis"));
     var result=practice.propose(()->human,scope,1,ChatUnitFixture.proposal(args));
-    assertEquals(vectors.at("/PROPOSE_MIXED/response/body"),JSON.valueToTree(result));
+    continues(vectors.at("/PROPOSE_MIXED/response/body"),JSON.valueToTree(result));
     verify(sql).param("receipt",canonical(reply.required("receipt")));
     verify(sql).param("candidate",canonical(reply.required("candidate")));
   }
