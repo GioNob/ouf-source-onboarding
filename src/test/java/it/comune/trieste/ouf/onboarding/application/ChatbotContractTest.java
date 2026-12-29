@@ -280,6 +280,11 @@ class ChatbotContractTest {
     safe(row);
     assertEquals(model.at("/result/rules/0/code"),row.at("/failedRules/0/code"));
     assertEquals("[1]",row.at("/failedRules/0/ordinals").toString());
+    int failures=row.path("failedRules").size();
+    model.withObject("/result").withArray("rules").addObject().put("code","QUARANTINE_RELATION").put("status","FAIL")
+        .put("severity","WARNING").putArray("fields").add("titolo");
+    CodelistChatProjection.failedRules(row,model);
+    assertEquals(failures,row.path("failedRules").size());
   }
 
   private JsonNode visibleWithAnomalies() throws Exception {

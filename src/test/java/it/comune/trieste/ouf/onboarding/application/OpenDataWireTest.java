@@ -4,7 +4,9 @@ import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.VisibilityWire.uuid;
 import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -297,5 +299,22 @@ class OpenDataWireTest {
       OpenDataRecovery.reconcile(j,saved,"tenant","source",Instant.now());
       assertEquals(prior,j);
     }
+  }
+
+  @Test void previewPageMatchesTheUdpContract() {
+    var columns=JSON.createArrayNode();
+    columns.addObject().put("header","nome");
+    var draft=TextNode.valueOf("draft");
+    var none=NullNode.getInstance();
+    var page=JSON.createObjectNode().put("contract",OpenDataWire.CONTRACT).put("draftHash","draft").putNull("nextCursor").put("partial",false);
+    page.putArray("header").add("id").add("nome");
+    page.putArray("items");
+    assertSame(page,OpenData.page(page,columns,"FILE",none,draft));
+    // Stopped at the deadline without a visible row: only the cursor lets the person go on.
+    assertThrows(RuntimeException.class,()->OpenData.page(page.put("partial",true),columns,"FILE",none,draft));
+    assertSame(page,OpenData.page(page.put("nextCursor","next"),columns,"FILE",none,draft));
+    assertThrows(RuntimeException.class,()->OpenData.page(page.put("partial","no"),columns,"FILE",none,draft));
+    page.remove("partial");
+    assertThrows(RuntimeException.class,()->OpenData.page(page,columns,"FILE",none,draft));
   }
 }

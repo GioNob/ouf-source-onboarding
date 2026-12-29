@@ -463,7 +463,9 @@ public final class CodelistChatProjection {
     if ("PASS".equals(model.at("/result/status").asText())) return;
     var ordinals=RowCsvRowOutcome.ordinals(model.at("/source/projection/header"));
     var failures=out.putArray("failedRules");
-    for (var rule:model.at("/result/rules")) if ("FAIL".equals(rule.path("status").asText())) {
+    // A WARNING does not stop the model: its rows are told by rowOutcome.
+    for (var rule:model.at("/result/rules")) if ("FAIL".equals(rule.path("status").asText())
+        && !"WARNING".equals(rule.path("severity").asText())) {
       String code=switch(rule.path("code").asText()) {
         case "CSV_MAPPING","RECORD_CLASS","SCHEMA_MAPPING","GROUP_PARTITION","READER_FORMAT","TARGET_OWNER",
              "TARGET_VALUES_INVALID","TERMINAL_RANGE","KEY_COMPLETENESS_UNIQUENESS","VALUE_COVERAGE",

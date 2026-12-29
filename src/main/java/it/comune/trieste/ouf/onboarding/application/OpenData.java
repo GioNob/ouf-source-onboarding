@@ -309,9 +309,12 @@ public final class OpenData {
     query.set("cursor",cursor);
     query.set("draftHash",j.get("draftHash"));
     require(size(query)<=4096,OpenDataRule.INVALID);
-    var page=fetch.apply(query);
+    return page(fetch.apply(query),j.at("/rule/columns"),part,cursor,query.get("draftHash"));
+  }
+
+  static ObjectNode page(ObjectNode page,JsonNode columns,String part,JsonNode cursor,JsonNode draftHash) {
     var headers=JSON.createArrayNode().add("id");
-    for(var column:j.at("/rule/columns")) {
+    for(var column:columns) {
       String name=column.required("header").asText();
       headers.add(name);
       // A controlled column is always represented by three consecutive fields.
@@ -320,11 +323,13 @@ public final class OpenData {
         headers.add(name+"_uri").add(name+"_fino_al");
       }
     }
-    fresh(headers.equals(page.get("header")) && CONTRACT.equals(page.path("contract").asText()) && query.get("draftHash").equals(page.get("draftHash"))
-        && page.size()==5 && page.path("header").isArray() && page.path("items").isArray() && page.get("items").size()<=50
+    fresh(headers.equals(page.get("header")) && CONTRACT.equals(page.path("contract").asText()) && draftHash.equals(page.get("draftHash"))
+        && page.size()==6 && page.path("partial").isBoolean() && page.path("header").isArray() && page.path("items").isArray() && page.get("items").size()<=50
         && (page.path("nextCursor").isNull() || page.path("nextCursor").isTextual()
             && !page.path("nextCursor").asText().isBlank() && page.path("nextCursor").asText().length()<=4096
-            && !cursor.equals(page.get("nextCursor"))));
+            && !cursor.equals(page.get("nextCursor")))
+        // UDP stopped at its deadline: the reading continues only from its cursor.
+        && (!page.get("partial").booleanValue() || page.get("nextCursor").isTextual()));
     for(var row:page.get("items")) {
       uuid(row.path("id"));
       fresh(row.size()==4 && row.path("values").isArray() && row.path("signals").isArray()
