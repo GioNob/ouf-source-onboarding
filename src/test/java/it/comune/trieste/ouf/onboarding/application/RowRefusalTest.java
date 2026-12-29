@@ -8,6 +8,24 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class RowRefusalTest {
+  @Test void onlyKnownCorrectionsSurviveTheChatBoundary() {
+    for (var reason:RowCsvCorrection.values()) {
+      assertThat(RowCsvCorrection.fromStored(reason.message)).isSameAs(reason);
+      assertThat(blocked(RowCsvCorrection.REQUIRED,reason.message)).isEqualTo(reason.message);
+    }
+    assertThat(blocked(RowCsvCorrection.REQUIRED,RowCsvCorrection.CATALOG.message+" private-cell"))
+        .isEqualTo(RowCsvCorrection.UNKNOWN.message);
+    assertThat(blocked("GROUP_REASON","private-cell")).isEqualTo(RowRefusal.instruction("GROUP_REASON"));
+    assertThat(blocked("UNKNOWN","private-cell")).doesNotContain("private-cell");
+  }
+
+  private static String blocked(String code,String text) {
+    var next=SourceApiNext.blocked(code,"AGENT",List.of(),text);
+    var wire=CodelistChatProjection.workflow(Map.of("message","private-cell","next",next));
+    assertThat(wire.toString()).doesNotContain("private-cell");
+    return wire.requiredAt("/next/userMessage").asText();
+  }
+
   private static final String STALE_PROOF="SEM_ASSESS_BINDING_STALE";
 
   private static RowRefusal.Verdict answer(int status,String code) {

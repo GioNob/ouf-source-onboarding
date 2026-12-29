@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -248,8 +250,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(receipt).containsEntry("sourceId","s").containsEntry("state","IN_REVIEW")
         .containsEntry("parentVersionId",parent).containsEntry("diagnostics",List.of());
     assertThat(onboarding.version("s",parent)).isEqualTo(original);
-    var unit=files.unitView(null,ref.profileId(),p.tenantId(),p.subjectId(),"UNIT","table:0",null,null,null);
-    var pin=new SourceUnitProfiles.Reference(ref.profileId(),((Number)unit.get("profileVersion")).intValue(),"table:0",(String)unit.get("schemaHash"));
+    var pin=it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.reference(files,null,ref.profileId(),p.tenantId(),p.subjectId(),"table:0");
     var replay=new SourceRevisionService.Prepare(command.sourceId(),command.parentVersionId(),command.expectedVersion(),
         command.configurationHash(),command.commandKey(),command.publicationEffect(),null,null,command.newColumns(),command.compositions(),pin);
     assertThat(revisions.prepare(p,replay,"unit-replay")).isEqualTo(receipt);
@@ -379,7 +380,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     var parent=activeCsv(p);
     var ref=csv("id,amount,price,notes\nr1,10,15,private\n",p.tenantId(),null,true);
     var excluded=new ManagedCsvRevision.NewColumn("notes","EXCLUDE",null);
-    var mapping=new ManagedCsvRevision.Mapping("urn:price","DECIMAL_DOT_V1",rule(),"PERSONAL",List.of("s"),null);
+    var mapping=new ManagedCsvRevision.Mapping("urn:price","DECIMAL_DOT_V1",rule(),"RESTRICTED",List.of("s"),null);
     var mapped=new ManagedCsvRevision.NewColumn("price","MAP",mapping);
     var command=replace(parent,ref,List.of(excluded,mapped));
     // A string-only normalizer on a decimal must roll back just as in a property revision.
@@ -396,7 +397,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(first).containsEntry("state","IN_REVIEW");
     assertThat(card.get("newColumns")).isEqualTo(List.of(Map.of("column","notes","decision","EXCLUDE"),
         Map.of("column","price","decision","MAP","mapping",Map.of("propertyIri","urn:price","transform","DECIMAL_DOT_V1",
-            "accessLabel","PERSONAL","authorityOrder",List.of("s"),"reconciliation",rule()))));
+            "accessLabel","RESTRICTED","authorityOrder",List.of("s"),"reconciliation",rule()))));
     assertThat(revisions.prepare(p,command,"repeat")).isEqualTo(first);
     assertThat(revisions.readCommand(p,"s",parent,command.commandKey())).isEqualTo(first);
     assertThat(revisions.read(p,"s",version)).isEqualTo(first);
@@ -409,11 +410,11 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(section(extraction,"projection")).containsEntry("FILE",List.of("id","amount","price"));
     assertThat(((List<?>)section(config,"semanticMapping").get("propertyMappings")).getLast())
         .isEqualTo(Map.of("sourceField","price","targetPropertyIri","urn:price","transform","DECIMAL_DOT_V1"));
-    assertThat(((List<?>)config.get("dataAccessPolicies")).getLast()).isEqualTo(Map.of("target","urn:price","scope","PROPERTY","label","PERSONAL"));
+    assertThat(((List<?>)config.get("dataAccessPolicies")).getLast()).isEqualTo(Map.of("target","urn:price","scope","PROPERTY","label","RESTRICTED"));
     var udp=section(section(extraction,"runtime"),"udp");
     var properties=(List<?>)section(udp,"materialization").get("properties");
     assertThat(properties.getLast()).isEqualTo(Map.of("sourceField","urn:price","propertyIri","urn:price",
-        "datatype","http://www.w3.org/2001/XMLSchema#decimal","accessLabel","PERSONAL","authorityOrder",List.of("s"),"reconciliation",rule()));
+        "datatype","http://www.w3.org/2001/XMLSchema#decimal","accessLabel","RESTRICTED","authorityOrder",List.of("s"),"reconciliation",rule()));
   }
 
   private SourceRevisionService.AssetRef csv(String content,String tenant,String source,boolean profile){
@@ -421,6 +422,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     UUID asset=(UUID)files.registerOwned(source,"object://fixture/"+UUID.randomUUID(),hashes.ofBytes(bytes),"text/csv",
         bytes.length,human.subject(),"retention://fixture",tenant).get("asset_id");
     UUID id=profile?(UUID)files.profile(asset,bytes,"sample://fixture").get("profile_id"):UUID.randomUUID();
+    if (profile) confirmCsv(files,asset,id,tenant,human.subject());
     return new SourceRevisionService.AssetRef(asset,id);
   }
   @SuppressWarnings("unchecked") private static Map<String,Object> section(Map<String,Object> map,String key){

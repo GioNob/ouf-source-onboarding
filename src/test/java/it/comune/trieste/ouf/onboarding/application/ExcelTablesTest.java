@@ -68,17 +68,84 @@ class ExcelTablesTest {
       for (int i=1;i<=31382;i++) {
         line(sheet,"70","VIA","MARIO BIANCHI",String.valueOf(i),i%100==0?"A":"","07","5");
         if (i==12 || i==31382) {
-          var preview=reader.preview(bytes(book),"xlsx",null,null);
+          byte[] file=bytes(book);
+          var preview=reader.preview(file,"xlsx",null,null);
           if (i==12) {
             assertThat(preview.choice()).isNotNull();
             assertThat(preview.warnings()).doesNotContain("UNCERTAIN_HEADER");
           } else {
             assertThat(preview.rejection()).isEqualTo("SHEET_LIMIT");
             assertThat(preview.choice()).isNull();
+            assertThat(preview.detail()).contains("31.382 righe","10.000","Dividilo");
+            assertThatThrownBy(() -> CsvLimits.DEFAULT.check(31382,7)).hasMessage(preview.detail());
+            assertThatThrownBy(() -> reader.confirm(file,"xlsx",preview.choice())).hasMessage(preview.detail());
+            var inspector=new ManagedFileContentInspector(new MockEnvironment()
+                .withProperty(CsvChainRows.OWN,"31382"));
+            var raised=inspector.excel();
+            var allowed=raised.preview(file,"xlsx",null,null);
+            assertThat(allowed.limits().rows()).isEqualTo(31382);
+            assertThat(allowed.choice()).isNotNull();
+            long start=System.nanoTime();
+            var table=raised.confirm(file,"xlsx",allowed.choice());
+            byte[] csv=table.csv();
+            System.out.printf("Excel confirm 31382 x 7: %d ms, %d CSV bytes%n",(System.nanoTime()-start)/1_000_000,csv.length);
+            assertThat(table.origin().sheetRows()).hasSize(31382).startsWith(2).endsWith(31383);
+            assertThat(table.origin().issues()).isEmpty();
+            inspector.verify(inspector.requireFormat(ManagedFileContentInspector.CSV),csv);
+            try (var parser=org.apache.commons.csv.CSVFormat.RFC4180.parse(new StringReader(new String(csv,UTF_8)))) {
+              int ordinal=0;
+              for (var record:parser) {
+                assertThat(record.size()).isEqualTo(7);
+                if (ordinal>0) assertThat(record.get(3)).isEqualTo(String.valueOf(ordinal));
+                ordinal++;
+              }
+              assertThat(ordinal).isEqualTo(31383);
+            }
           }
           assertThat(preview.headerRow()).isEqualTo(1);
         }
       }
+    }
+  }
+
+  @Test void trailingEmptyRowsAndSemicolons() throws Exception {
+    try (var book=new XSSFWorkbook()) {
+      var sheet=book.createSheet();
+      line(sheet,"Codice","Valori");
+      line(sheet,1,"A; B;;C;");
+      line(sheet,2,"D;E;F");
+      line(sheet,""," ");
+      line(sheet);
+      var file=bytes(book);
+      var exact=new ManagedFileContentInspector(new MockEnvironment().withProperty(CsvChainRows.OWN,"2")).excel();
+      var table=exact.confirm(file,"xlsx",exact.preview(file,"xlsx",null,null).choice());
+      assertThat(table.origin().sheetRows()).containsExactly(2,3);
+      assertThat(new String(table.csv(),UTF_8)).isEqualTo("Codice,Valori\r\n1,A; B;;C;\r\n2,D;E;F\r\n");
+    }
+  }
+
+  @Test void refusalsTakePrecedenceOverFingerprintMismatch() throws Exception {
+    try (var book=new HSSFWorkbook()) {
+      var sheet=book.createSheet();
+      line(sheet,"Codice","Valori");
+      line(sheet,1,"A;B");
+      line(sheet,2,"C;D");
+      var file=bytes(book);
+      var choice=reader.preview(file,"xls",0,1).choice();
+      var cells=new ManagedFileContentInspector(new MockEnvironment()
+          .withProperty("ouf.onboarding.row-model.csv-max-cells","3")).excel();
+      var rejected=cells.preview(file,"xls",0,1);
+      assertThat(rejected.detail()).contains("4 celle","massimo 3");
+      assertThatThrownBy(()->cells.confirm(file,"xls",choice)).hasMessage(rejected.detail());
+      var bytes=new ManagedFileContentInspector(new MockEnvironment()
+          .withProperty("ouf.onboarding.files.csv.max-bytes","8")).excel();
+      assertThatThrownBy(()->bytes.confirm(file,"xls",choice)).hasMessageContaining("CSV generato");
+      assertThatThrownBy(()->reader.confirm(file,"xls",new ExcelTables.Choice(0,3,choice.fingerprint())))
+          .hasMessageContaining("Non ci sono righe");
+      assertThatThrownBy(()->reader.confirm(file,"xls",new ExcelTables.Choice(1,1,choice.fingerprint())))
+          .hasMessageContaining("non è disponibile");
+      assertThatThrownBy(()->reader.confirm(file,"xls",null)).hasMessageContaining("Manca la scelta");
+      assertThatThrownBy(()->ExcelTables.Choice.parse("bad")).hasMessageContaining("non è valida");
     }
   }
 
@@ -220,7 +287,7 @@ class ExcelTablesTest {
       assertThat(chosen.choice()).isNotNull();
       hidden.getRow(2).getCell(0).setCellValue("002");
       assertThatThrownBy(() -> reader.confirm(bytes(book),"xlsx",chosen.choice()))
-          .isInstanceOf(DomainFailure.class).hasMessageContaining("anteprima");
+          .isInstanceOf(DomainFailure.class).hasMessageContaining("sono cambiati");
     }
   }
 

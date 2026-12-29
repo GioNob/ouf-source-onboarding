@@ -48,7 +48,7 @@ function internetNotice(parent,kind,count) {
   const same = (a,b) => a?.node===b.node && a.iri===b.iri;
   const date = t => new Date(t).toLocaleString('it-IT',{timeZone:'Europe/Rome'});
   const caption=c=>c.label && c.label!==c.field ? c.field+' · '+c.label : c.field;
-  const online=()=>page.state?.published && page.state.rule?.columns;
+  const online=(data=page)=>data.state?.published && data.state.rule?.columns;
   const missing=c=>c.open && !c.personal && Array.isArray(online()) && !online().some(s=>same(s,c));
   function publicationGap() {
     const absent=page.form?.columns.filter(missing) || [];
@@ -142,7 +142,7 @@ function internetNotice(parent,kind,count) {
       'Il servizio è occupato o non risponde. Riprova fra poco.';
   }
   let errors, editor, reviewActor;
-  let updating, reviewChoices;
+  let updating, reviewChoices, reviewCurrent=false;
   function reread(rejected=false,back=false,input) {
     if (closed || removal || removing || posting) return;
     if (editor) editor.prepare.disabled=true;
@@ -303,6 +303,7 @@ function internetNotice(parent,kind,count) {
   async function command(action,data={}) {
     if (closed || removal || updating || sending || checking || (ThsSession.state && ThsSession.state!=='person')) return;
     sending=posting=true;
+    reviewCurrent=false;
     // The preview and the protective stop stay accessible during delivery.
     clearTimeout(timer); timer=null;
     const turn=++generation;
@@ -331,13 +332,14 @@ function internetNotice(parent,kind,count) {
           const reason=e===422?'Le risposte non sono valide. Controlla il modulo.':
             e===400?'Il servizio non ha accettato la richiesta. Controlla il modulo.':problem(e);
           const text=reason+' Il file già su internet non è cambiato.';
+          reviewCurrent=e!==403;
           guide(e===403?'blocked':'internet',text,editor?.prepare || body);
           message(text,true);
         } else {
           guide('unknown');
           message('Salvataggio non confermato. Verifico lo stato senza ripetere l’invio.',true);
           if ([408,425,429,502,503,504].includes(e) || ['TypeError','TimeoutError','SyntaxError'].includes(e?.name))
-            await refresh();
+            await refresh(false,false,null,true);
           else failure(e);
         }
       }
@@ -396,6 +398,7 @@ function internetNotice(parent,kind,count) {
     const localHeaders=local?.headers;
     f.columns.forEach(c=>{
       const row=add(columns,'div',undefined,'column');
+      add(row,'small','1. Chi lavora in ouf e ha il permesso. 2. Le persone autorizzate, anche attraverso il chatbot. 3. Tutti, su internet. Se includi la colonna e confermi la pubblicazione, chiunque potrà scaricarla. Ciò che è già uscito non torna indietro.');
       const available=c.open && !c.personal;
       const local=c.iri==='urn:ouf:csv:local-key:v1';
       const flags=new Set(signals.filter(s=>same(s,c)).map(s=>s.signal));
@@ -636,6 +639,7 @@ function internetNotice(parent,kind,count) {
     const confirmArea=add(body,'div');
     let viewed=false,viewedOut=page.state.waiting?.code!=='EXCLUDED_ROWS_UNKNOWN',dirty=false,version=0;
     const accepted=[...(input.accepted || [])];
+    reviewCurrent=true;
     reviewChoices=()=>({seen,dirty,input:{...input,accepted,rows:[...decisions.values()]}});
     function confirmFile() {
       confirmArea.replaceChildren();
@@ -645,9 +649,9 @@ function internetNotice(parent,kind,count) {
         !viewedOut?'Apri «Righe escluse» prima di approvare.':
         !viewed?'Controlla «Vedi il file».':'Per approvare premi «Pubblica su internet».';
       const gap=publicationGap();
-      guide('internet',gap?gap+' '+next:next,()=>[...body.querySelectorAll('button')].find(b=>next.includes('«'+b.textContent+'»')) || body);
+      if (reviewCurrent) guide('internet',gap?gap+' '+next:next,()=>[...body.querySelectorAll('button')].find(b=>next.includes('«'+b.textContent+'»')) || body);
       const state=gap || (page.state.published?'Il file è su internet.':'Il file non è ancora su internet.');
-      message(pending && !dirty ? partialWarning+' '+(emptyHeld || !viewedOut || !viewed?next:'Apri «Righe da decidere».')+' '+state : state+' '+next);
+      if (reviewCurrent) message(pending && !dirty ? partialWarning+' '+(emptyHeld || !viewedOut || !viewed?next:'Apri «Righe da decidere».')+' '+state : state+' '+next);
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
         decision(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,accepted,rows:[...decisions.values()]}));
@@ -811,12 +815,15 @@ function internetNotice(parent,kind,count) {
     guide('publishing',page?.stopping?'Verifico la rimozione da internet.':'Verifico la pubblicazione su internet.');
     timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls++*1000));
   }
-  function show(editing,local) {
-    reviewChoices=null;
+  // Refresh the protective action and the edition link independently of unsaved choices.
+  let shownFile;
+  function fileActions(page,keep=false) {
     const state=page.state;
+    const key=JSON.stringify([page.publishing,page.stopping,state?.status,state?.published]);
+    if (keep && shownFile===key) return;
+    shownFile=key;
     errors=null;
     actions.replaceChildren();
-    body.replaceChildren();
     area.hidden=false;
     const publicFile=state?.published;
     const active=['ACTIVE','HELD'].includes(state?.status);
@@ -830,7 +837,6 @@ function internetNotice(parent,kind,count) {
       for (const item of page.history) add(history,'p',[date(item.at),item.actor==='UDP'?'Servizio dati':item.actor,
         labels[item.kind] || 'Modifica',item.reviewOffice?'Dubbio registrato nella pratica':''].filter(Boolean).join(' · '));
     }
-    const behind=publicationGap();
     if (active && publicFile) {
       add(actions,'p',downloads);
       // Only this management link gets a per-edition cache key. Keep the public address for sharing.
@@ -841,7 +847,7 @@ function internetNotice(parent,kind,count) {
         const separator=publicFile.url.includes('?')?'&':'?';
         link.href=publicFile.url+(dated?separator+new URLSearchParams({edizione:publicFile.publishedAt}):'');
       }
-      const fields=online()?.map(c=>{
+      const fields=online(page)?.map(c=>{
         const field=page.form?.columns.find(s=>same(s,c))?.field;
         return field && field!==c.header ? field+' ('+c.header+')' : c.header;
       });
@@ -853,6 +859,15 @@ function internetNotice(parent,kind,count) {
       add(actions,'p','Ultima edizione · '+date(publicFile.publishedAt)+' · Righe pubblicate · '+publicFile.rows+
         (fields?' · Colonne nel file · '+fields.join(', '):''));
     }
+  }
+  function show(editing,local) {
+    reviewChoices=null;
+    body.replaceChildren();
+    fileActions(page);
+    const state=page.state;
+    const publicFile=state?.published;
+    const active=['ACTIVE','HELD'].includes(state?.status);
+    const behind=publicationGap();
     if (page.verifying) {
       message(page.stopping?'Rimozione in corso. Attendo la conferma.':
         page.reason && !['SERVICE','DATABASE'].includes(page.reason)?
@@ -907,6 +922,7 @@ function internetNotice(parent,kind,count) {
     clearTimeout(timer);
     const turn=++generation;
     checking=true;
+    reviewCurrent=false;
     guide('reading','Verifico lo stato della pubblicazione su internet.');
     try {
       const {data,actor}=await request(null,null,force,afterWrite);
@@ -915,6 +931,11 @@ function internetNotice(parent,kind,count) {
       if (page && (data.state?.status!==page.state?.status || !!data.state?.published!==!!page.state?.published ||
           data.result!==page.result || !!data.publishing!==!!page.publishing ||
           !!data.stopping!==!!page.stopping || !!data.pending!==!!page.pending)) exposureChanged();
+      if (page && actor===reviewActor && !removal && (editor || reviewChoices)) {
+        page.csrfToken=data.csrfToken;
+        page.csrfHeader=data.csrfHeader;
+        fileActions(data,true);
+      }
       if (updating) {
         if (actor!==reviewActor || !actor) {
           updating=null;
@@ -954,7 +975,6 @@ function internetNotice(parent,kind,count) {
           guide('stale');
           changed('È cambiato l’accesso alla pratica.',true);
         } else if (data.waiting || data.verifying || data.pending || data.stopping) {
-          page.csrfToken=data.csrfToken;
           return follow();
         } else if (data.draftVersion!==page.draftVersion || data.visibilityHash!==page.visibilityHash ||
             data.state?.stateHash!==page.state?.stateHash || data.cardHash!==page.cardHash ||
@@ -971,11 +991,12 @@ function internetNotice(parent,kind,count) {
         return;
       }
       // A status read must not discard unsent decisions on individual rows.
-      const review=reviewChoices && !sending && !editing && actor===reviewActor ? reviewChoices() : null;
-      if (review?.dirty && (data.pending || data.verifying || data.waiting)) return follow();
+      const review=reviewChoices && (!sending || afterWrite) && !editing && actor===reviewActor ? reviewChoices() : null;
+      if (review?.dirty && (data.pending || data.verifying || data.waiting || data.stopping)) return follow();
       if (review && data.cardHash &&
           data.cardHash===page.cardHash && data.visibilityHash===page.visibilityHash && data.ready &&
-          !data.verifying && !data.waiting && !data.pending) {
+          !data.verifying && !data.waiting && !data.pending && !data.stopping) {
+        reviewCurrent=true;
         page=data;
         errors?.replaceChildren();
         guide('internet','Verifica le scelte sulle righe e la bozza.',body);

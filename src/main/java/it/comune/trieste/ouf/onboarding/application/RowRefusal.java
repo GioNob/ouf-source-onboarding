@@ -25,7 +25,7 @@ final class RowRefusal {
   private static final Verdict WAITING=new Verdict(Outcome.WAIT,null), WITHDRAWN=new Verdict(Outcome.CLOSED,null);
 
   /** Permissions, pin or rules changed after Semantic checked the columns. */
-  private static final String PROOF_STALE="SEM_ASSESS_BINDING_STALE";
+  static final String PROOF_STALE="SEM_ASSESS_BINDING_STALE";
 
   // Each code belongs to the content of the proposal. Pins, authority and bindings are not here: no correction can fix them.
   private static final Map<String,String> CORRECTIONS=corrections();

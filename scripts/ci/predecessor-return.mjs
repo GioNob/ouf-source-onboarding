@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {app, caps, policy, sha256, startFixture, tenant} from './predecessor-fixture.mjs';
-import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, json, prepareTimeZero, readPicker,
+import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, json, prepareTimeZero, previewFileUnit, readPicker,
   verifyApprovedRowProvenance, verifyReturn, verifyTimeZeroBlocked, verifyTimeZeroFeed, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
 import {verifyAuthorizationReturn, writeAuthorizationCandidate} from './predecessor-authorization.mjs';
 import {startMandateFixture} from './predecessor-mandates.mjs';
@@ -264,8 +264,14 @@ try {
   if (mandateReturn) {
     const {assetId, profileId} = result.typedFile;
     const params = new URLSearchParams({profileId, view: 'UNIT', unitRef: 'table:0'});
-    fileUnit = await json(`/api/onboarding/v1/managed-files/${assetId}/preview?${params}`,
+    const retainedUnit = await json(`/api/onboarding/v1/managed-files/${assetId}/preview?${params}`,
       {headers: {Authorization: 'Bearer ' + fixture.bearer()}});
+    fileUnit = await previewFileUnit(fixture, result.typedFile);
+    for (const key of ['profileId', 'profileVersion', 'unitRef'])
+      assert.equal(fileUnit[key], retainedUnit[key]);
+    assert.equal(fileUnit.origin.assetId, assetId);
+    assert.match(fileUnit.schemaHash, /^sha256:[0-9a-f]{64}$/);
+    assert.notEqual(fileUnit.schemaHash, retainedUnit.schemaHash);
   }
   docker('stop', next);
   verifyPeriodicTablesUnused();

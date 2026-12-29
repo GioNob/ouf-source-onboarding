@@ -215,7 +215,11 @@
 
   function reread(message='') {
     const owner=actor;
-    const edits=new Map((inputs || []).map(({id,k,field})=>[id+':'+k,field.value]));
+    const edits=new Map();
+    for (const {id,k,field} of inputs || []) {
+      const original=(id ? current.rows[id] : current.defaults)?.[k];
+      if (field.value!==(original==null ? '' : display(k,original))) edits.set(id+':'+k,field.value);
+    }
     return send('settings',null,data=>{
       render(data);
       if (actor && actor===owner) {

@@ -3,10 +3,10 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OUF · Importa file</title><script src="picker.js" defer></script></head>
 <body>
 <main>
-  <h1>Importa un file in OUF</h1>
-  <p>Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
+  <h1 id="title">Importa un file in OUF</h1>
+  <p id="instructions">Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
   <form id="upload">
-    <label for="file">Scegli file</label> <input id="file" type="file" multiple accept="{{extensions}}" data-formats='{{formats}}' required>
+    <label id="fileLabel" for="file">Scegli file</label> <input id="file" type="file" multiple accept="{{extensions}}" data-formats='{{formats}}' required>
     {{shapeHint}}
     <fieldset id="excel" hidden>
       <legend>Quale tabella vuoi caricare?</legend>
@@ -17,6 +17,8 @@
       <p id="columns"></p>
       <ul id="warnings"></ul>
     </fieldset>
+    <ol id="csvHeader" hidden></ol>
+    <p>Controlla che i nomi delle colonne non contengano dati. Se confermi, il chatbot esterno potrà leggere i nomi e i tipi. I valori restano in ouf.</p>
     <button id="send" type="submit">Carica file</button>
     <button id="cancelRetry" type="button" hidden>Interrompi i tentativi</button>
   </form>

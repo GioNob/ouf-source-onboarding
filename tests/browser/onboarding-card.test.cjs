@@ -161,7 +161,7 @@ test('la THS rende ogni colonna, raccoglie modifiche e distingue la nuova revisi
       if(state==='UNAVAILABLE')assert.ok(notices.some(text=>text.includes('Registro semantico non disponibile')));
       else assert.match(await table.innerText(),/ha codice/);
       assert.ok(await page.locator('#approve').isDisabled());
-      assert.ok(await page.locator('#reject').isEnabled());
+      assert.equal(await page.locator('#reject').isEnabled(),state!=='UNAVAILABLE');
       assert.doesNotMatch(await article.textContent(),/FALSO-AGENTE/);
     }
     card.termVerification='COMPLETE';card.verifiedTerms=semantic;

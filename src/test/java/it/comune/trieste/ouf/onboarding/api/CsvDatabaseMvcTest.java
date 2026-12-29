@@ -225,15 +225,22 @@ class CsvDatabaseMvcTest {
     var event=JSON.createObjectNode().put("outcomeHash","sha256:"+"a".repeat(64));
     event.putObject("lot").putObject("scope").put("tenant","ente-esempio").put("sourceId","fixture");
     when(exchange.csvExecution("ente-esempio","fixture")).thenThrow(jdbc("57P03",null)).thenReturn(true);
-    for(int expected:List.of(503,409)) {
-      mvc.perform(owner(post(ONB+"lot-outcomes").contentType("application/json")
-          .header("Idempotency-Key",event.get("outcomeHash").textValue()).content(JSON.writeValueAsBytes(event)),
-          "ouf.onboarding.lot-outcome.write")).andExpect(database(expected));
-    }
-    when(exchange.receive(any(),any())).thenThrow(new IllegalArgumentException("private"));
-    mvc.perform(owner(post(ONB+"lot-outcomes").contentType("application/json")
+    var request=owner(post(ONB+"lot-outcomes").contentType("application/json")
         .header("Idempotency-Key",event.get("outcomeHash").textValue()).content(JSON.writeValueAsBytes(event)),
-        "ouf.onboarding.lot-outcome.write")).andExpect(status().is(422))
+        "ouf.onboarding.lot-outcome.write");
+    mvc.perform(request).andExpect(database(503));
+    verify(exchange,never()).receive(any(),any());
+
+    var stored=new RowExchange.Receipt(UUID.randomUUID(),"sha256:"+"b".repeat(64),false);
+    when(exchange.receive(any(),eq(event))).thenThrow(new RowExchange.RejectedOutcome(stored))
+        .thenThrow(new IllegalArgumentException("private"));
+    var conflict=mvc.perform(request).andExpect(status().isConflict()).andReturn().getResponse();
+    assertThat(conflict.getHeader("Retry-After")).isNull();
+    assertThat(conflict.getHeader("Cache-Control")).contains("no-store");
+    assertThat(JSON.readTree(conflict.getContentAsByteArray())).isEqualTo(JSON.createObjectNode()
+        .put("code","ONB_LOT_OUTCOME_CONFLICT").put("receiptRef",stored.receiptRef().toString())
+        .put("outcomeHash",stored.outcomeHash()));
+    mvc.perform(request).andExpect(status().is(422))
         .andExpect(content().string("{\"code\":\"OUTCOME_SCHEMA\"}"));
   }
 

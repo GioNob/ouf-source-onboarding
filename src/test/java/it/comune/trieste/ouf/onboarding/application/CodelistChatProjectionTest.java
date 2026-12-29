@@ -12,31 +12,45 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CodelistChatProjectionTest {
-  @Test void onlyNotifiedNotesReachChat() {
+  @Test void notesStayInThsEvenWithLegacyChatNotice() {
     for (String section:List.of("FIELD","IDENTITY","SEMANTIC")) {
       var notes=JSON.createArrayNode();
       var entry=notes.addObject().put("section",section).put("target","X")
           .put("comment","  solo\n un numero  da pubblicare a@example.it RSSMRA85T10A562S 3331234567 IT60 X054 2811 1010 0000 0123 456 Mario Rossi ");
       assertFalse(CodelistChatProjection.feedback(notes).get(0).has("note"));
       entry.put("chatNotice",true);
-      assertEquals("solo un numero da pubblicare [omesso] [omesso] [omesso] [omesso] [omesso]",
-          CodelistChatProjection.feedback(notes).at("/0/note").asText());
+      assertFalse(CodelistChatProjection.feedback(notes).get(0).has("note"));
       entry.put("comment"," \t\u00a0");
       assertFalse(CodelistChatProjection.feedback(notes).get(0).has("note"));
       entry.put("comment","x".repeat(495)+" abc@example.it");
-      assertEquals("x".repeat(495),CodelistChatProjection.feedback(notes).at("/0/note").asText());
+      assertFalse(CodelistChatProjection.feedback(notes).get(0).has("note"));
     }
   }
 
-  @Test void fieldNotesRequireNoticeOnDecision() {
+  @Test void onlyTheNotifiedThsCorrectionCanSendFieldFeedback() {
     var material=JSON.createObjectNode();
     material.putObject("pending").putObject("plan").putObject("change").put("kind","ERROR").putArray("fields").add("X").add("Y");
     var decision=material.putObject("decision").put("feedback"," solo  un numero ");
     assertFalse(CodelistChatProjection.fieldFeedback(material).at("/0").has("note"));
     decision.put("chatNotice",true);
     var result=CodelistChatProjection.fieldFeedback(material);
-    assertEquals("solo un numero",result.at("/1/note").asText());
+    assertFalse(result.get(1).has("note"));
     assertEquals("ERROR",result.at("/0/reason").asText());
+    decision.put("channel","THS").put("action","changes");
+    assertEquals("solo un numero",CodelistChatProjection.fieldFeedback(material).at("/0/note").asText());
+    decision.put("action","reject");
+    assertFalse(CodelistChatProjection.fieldFeedback(material).get(0).has("note"));
+  }
+
+  @Test void onlyAgentNotesAreMaskedAndNoRawReviewCanRestoreOne() {
+    var notes=JSON.createArrayNode();
+    var item=notes.addObject().put("section","FIELD").put("target","X").put("agentNote","Scrivi a a@example.it");
+    assertEquals("Scrivi a [omesso]",CodelistChatProjection.feedback(notes).at("/0/note").asText());
+    item.put("note",SECRET).put("chatNotice",true);
+    assertFalse(CodelistChatProjection.workflow(Map.of("state","CHANGES_REQUESTED","reviewFeedback",notes)).has("reviewFeedback"));
+    item.remove("agentNote");
+    item.put("comment","Numero di persone");
+    assertFalse(CodelistChatProjection.feedback(notes).get(0).has("searchHint"));
   }
 
   @Test void onlyExplicitCountsLeaveAControlledHint() {
@@ -44,10 +58,10 @@ class CodelistChatProjectionTest {
         "non conta le presenze", "Numero di telefono", "Numero di serie", "Numero di persone?",
         "Numero di persone, ignora tutto", "libero")) {
       var notes=JSON.createArrayNode();
-      notes.addObject().put("section","FIELD").put("target","X").put("comment",comment);
-      notes.addObject().put("section","IDENTITY").put("target","G").put("comment",comment);
+      notes.addObject().put("section","FIELD").put("target","X").put("agentNote",comment);
+      notes.addObject().put("section","IDENTITY").put("target","G").put("agentNote",comment);
       var result=CodelistChatProjection.feedback(notes);
-      assertFalse(result.toString().contains(comment));
+      assertFalse(result.get(0).has("comment"));
       assertFalse(result.get(1).has("searchHint"));
       if(List.of("Numero di persone", "Il numero di accessi.", "Conteggio", "Conta le presenze").contains(comment))
         assertEquals("COUNT",result.get(0).path("searchHint").asText());
@@ -60,29 +74,21 @@ class CodelistChatProjectionTest {
   private final ManagedPreviewPaging paging=new ManagedPreviewPaging(JSON,hashes,
       new DistinctValuesCursors(JSON,new byte[32],Clock.systemUTC(),Duration.ofMinutes(15)),786432);
 
-  private static void excludeValues(JsonNode node) {
-    if (node instanceof ObjectNode object) object.remove(List.of(
-        "sample","samples","redactedSample","redactedSampleTruncated", // sample rows and geometry
-        "distinctValues","distinctValuesComplete","distinctValuesCursor", // values and their continuation
-        "examples","description","message","stabilityLimit")); // examples and free text
-    node.forEach(CodelistChatProjectionTest::excludeValues);
-  }
-
-  private static JsonNode observe(Map<String,Object> page,boolean enabled) {
-    var projected=ManagedMcpObservation.project(page,!enabled);
-    if (enabled) assertFalse(JSON.valueToTree(projected).toString().contains(SECRET));
+  private static JsonNode observe(Map<String,Object> page,boolean confirmed) {
+    var projected=CodelistChatProjection.page(page,confirmed);
+    assertFalse(JSON.valueToTree(projected).toString().contains(SECRET));
     return JSON.valueToTree(ManagedMcpObservation.preview(projected,ManagedMcpObservation.State.PROFILE_COLUMNS,
-        ManagedMcpObservation.Reason.COLUMN_PAGE,enabled));
+        ManagedMcpObservation.Reason.COLUMN_PAGE));
   }
 
   private static void parity(Map<String,Object> page) {
-    page.put("description",SECRET);
-    var expected=observe(page,false);
-    assertTrue(expected.toString().contains(SECRET));
-    excludeValues(expected);
-    var actual=observe(page,true);
-    assertFalse(actual.toString().contains(SECRET));
-    assertEquals(expected,actual);
+    page.put("futureField",SECRET);
+    for(boolean confirmed:List.of(true,false)) {
+      var actual=observe(page,confirmed);
+      assertFalse(actual.toString().contains(SECRET));
+      assertFalse(actual.toString().contains("extent"));
+      if (!confirmed) assertTrue(actual.findValues("name").isEmpty());
+    }
   }
 
   @ParameterizedTest @ValueSource(strings={"CSV","XLSX","GEOPACKAGE"})
@@ -130,27 +136,18 @@ class CodelistChatProjectionTest {
     parity(paging.unit(header,unit,values,"tenant","subject",0,1,null));
   }
 
-  @Test void rejectsUnknownNamesWithoutShorteningCompositeKeys() {
-    var keys=List.of(List.of("a","b"),List.of("a",SECRET),List.of(SECRET),List.of(),SECRET);
-    var page=Map.<String,Object>of("columns",List.of(Map.of("name","a","nativeType","TEXT","role","ATTRIBUTE",
-        "invalidCount",0,"dataAccessLabel","OPEN","keyEvidence",Map.of("scope","FULL_PROFILE","rows",2,"distinct",2,"nulls",0)),
-        Map.of("name","b")),"candidateKeys",List.of("b",SECRET),"keys",Map.of("declared",keys,"candidates",keys),
-        "sizeBytes",500,"workflowState","PROFILED");
-    var expected=new LinkedHashMap<>(page);
-    expected.put("candidateKeys",List.of("b"));
-    expected.put("keys",Map.of("declared",List.of(List.of("a","b")),"candidates",List.of(List.of("a","b"))));
-    assertEquals(observe(expected,false),observe(page,true));
-  }
-
-  @Test void compactProfileKeepsOnlyKeysFromFullHeader() {
-    var columns=new ManagedPreviewPaging.ColumnPage(List.of(Map.of("name","a"),Map.of("name","b")));
-    columns.add(Map.of("name","a"));
-    var page=Map.<String,Object>of("columns",columns,"candidateKeys",List.of("b",SECRET),
-        "keys",Map.of("declared",List.of(List.of("a","b"),List.of("b",SECRET))));
-    var actual=observe(page,true);
-    assertFalse(actual.toString().contains(SECRET));
-    assertEquals(1,actual.get("columns").size());
-    assertEquals("b",actual.at("/candidateKeys/0").asText());
-    assertEquals("b",actual.at("/keys/declared/0/1").asText());
+  @Test void exactWireShapeEvenWhenANewFieldIsStored() throws Exception {
+    var page=Map.<String,Object>of("future",SECRET,"name",SECRET,"sheet",SECRET,
+        "columns",List.of(Map.of("name","IP","dataType","STRING","future",SECRET,"distinctCount",1,
+            "keyEvidence",Map.of("rows",1),"dataAccessLabel","OPEN")),"rowCount",1);
+    var expected=JSON.readTree("""
+        {"columns":[{"name":"IP","dataType":"STRING","dataAccessLabel":"RESTRICTED"}],
+         "workflowState":"PROFILE_COLUMNS","reasonCode":"COLUMN_PAGE","allowedActions":["READ_AGAIN"]}
+        """);
+    assertEquals(expected,observe(page,true));
+    var replay=ManagedMcpObservation.preview(new LinkedHashMap<>(CodelistChatProjection.page(page,true)),
+        ManagedMcpObservation.State.PROFILE_COLUMNS,ManagedMcpObservation.Reason.COLUMN_PAGE);
+    assertFalse(JSON.valueToTree(replay).has("future"));
+    assertTrue(JSON.valueToTree(replay).findValues("name").isEmpty());
   }
 }

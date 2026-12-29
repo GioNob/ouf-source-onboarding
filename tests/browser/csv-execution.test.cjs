@@ -33,7 +33,8 @@ test('approved card uses verified terms and offers no unsupported operations',()
   const script=view('workflow-review');
   const vm=require('node:vm'), seen=[];
   const context={semantic:false,element:(tag,t)=>{seen.push(t);return {setAttribute(){}};},detail:()=>{}};
-  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
+    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
     script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'))+
     script.slice(script.indexOf('const canComplete'),script.indexOf('const canResume'))+
     script.match(/const canResume = .*;/)[0];
@@ -49,7 +50,8 @@ test('approved card uses verified terms and offers no unsupported operations',()
 
 test('CSV explains the ordered operations, inputs and differences without claiming unchanged data',()=>{
   const script=view('workflow-review');
-  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
+    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
     script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
   const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[1].callback.model);
   const leaf=model.plan.leaves[1];
@@ -138,7 +140,8 @@ test('CSV personal rejection with an unknown outcome prevents approval until ref
 
 test('a term named after the proposal is shown with its name in every view', async () => {
   const script=view('workflow-review');
-  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
+    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
     script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
   const iri='https://example.org/onto/'+'x'.repeat(80), prefix='«Etichetta assente · '+iri.slice(0,60)+'…» ';
   for (const personal of [false,true]) for (const named of [true,false]) {
@@ -159,7 +162,8 @@ test('a term named after the proposal is shown with its name in every view', asy
 });
 test('CSV access uses header order, separate personal review and one final decision', async () => {
   const script=view('workflow-review');
-  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
+    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
     script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
   const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
   model.plan.roots.dataset='http://www.w3.org/ns/dcat#Dataset';
@@ -173,7 +177,7 @@ test('CSV access uses header order, separate personal review and one final decis
   const context={card,element,detail(){},canApprove:()=>true,queueAccess:(card,rows)=>edits.push(rows)};
   require('node:vm').runInNewContext(source+';csvReview(card,{},()=>{});',context);
   const input=label=>nodes.find(n=>n.tag==='input'&&n['aria-label']?.includes(label));
-  const open=input('Rendi pubblica questa proprietà · titolo');
+  const open=input('Apri alle persone autorizzate, anche attraverso il chatbot · titolo');
   const checked=input('Ho verificato: non contiene dati personali · titolo');
   assert.ok(open && checked);
   assert.ok(!open.checked && !checked.checked && open.disabled);
@@ -308,7 +312,7 @@ test('published choices use ordinary save without carrying checks or approval',a
   assert.ok(meaningNode(ui,'meaning-0-0').checked);
   assert.ok(!meaningNode(ui,'private-1').checked && !meaningNode(ui,'checked-1').checked);
   assert.ok(meaningNode(ui,'private-2').checked && meaningNode(ui,'exclude-3').checked);
-  assert.ok(ui.nodes.some(n=>n.textContent==="L'ultima volta era pubblica. Verifica i valori per renderla di nuovo pubblica."));
+  assert.ok(ui.nodes.some(n=>n.textContent==="Nella versione precedente era aperta. Per aprirla di nuovo verifica i valori e scegli chi potrà leggerla."));
   assert.ok(ui.nodes.some(n=>n.textContent==='Come nella versione pubblicata.'));
   assert.match(ui.context.turn[1],/Altezza.*scegli di nuovo/i);
   choose(ui,'private-1');
@@ -365,11 +369,11 @@ test('before approving the person reads which public columns would become privat
   assert.equal(ui.fields.approve.disabled,false);
   assert.match(ui.fields.outside.textContent,/^La colonna «.+» oggi è pubblica e diventerà riservata\./);
 });
-test('a fresh check allows one click to publish and unflagged columns keep their visibility',async()=>{
+test('a fresh check allows opening and no column inherits earlier access',async()=>{
   const data=meaningData(), columns=data.card.meaningReview.columns;
   for (const i of [1,2]) columns[i].published={action:'SELECT',optionId:columns[i].options[0].optionId,open:true};
   const ui=await page(()=>response(200,data));
-  assert.ok(meaningNode(ui,'public-2').checked);
+  assert.ok(!meaningNode(ui,'public-2').checked && meaningNode(ui,'private-2').checked);
   assert.ok(meaningNode(ui,'public-1').disabled);
   choose(ui,'checked-1');
   choose(ui,'public-1');
@@ -587,7 +591,7 @@ test('meanings require explicit choices including sole proposals, keys and publi
   const text=ui.nodes.map(n=>n.textContent).join(' ');
   for(const s of ['0 colonne su 5','Serve anche a distinguere le righe.','Opera → Ingombro','Dimensione rilevata.',
     'testo','numero intero','data di calendario','elenco ufficiale','Il titolo','Possibili dati personali.',
-    'Mantieni riservata','Rendi pubblica','Non ho trovato','La ricerca non ha potuto']) assert.ok(text.includes(s),s);
+    'Mantieni riservata','Apri alle persone autorizzate','Non ho trovato','La ricerca non ha potuto']) assert.ok(text.includes(s),s);
   assert.doesNotMatch(text,/sha256:|urn:|PROPERTY_LABEL|TYPE_COMPATIBLE|INTEGER_V1|DATE_ISO_V1/);
   choose(ui,'meaning-1-0');
   assert.ok(meaningNode(ui,'public-1').disabled);
@@ -1061,13 +1065,16 @@ test('meanings report every conflicting column and allow per-column feedback bef
   choose(ui,flag.id);
   const comment=ui.nodes.find(n=>n.tag==='textarea' && !n.hidden);
   const notice=ui.nodes.find(n=>n.id && n.id===comment['aria-describedby']);
-  assert.equal(notice?.textContent,'Il chatbot leggerà questa nota. Non scrivere nomi di persone o valori del file.');
+  assert.match(notice?.textContent,/La nota resta in ouf se non scegli di inviarla/);
+  const share=ui.nodes.find(n=>n['aria-label']?.startsWith('Invia la nota all’agente') && n['aria-label'].includes('Fioritura'));
+  assert.equal(share.checked,false);
+  share.checked=true;
   assert.ok(!notice.hidden);
   comment.value='Indica il periodo della fioritura.';
   assert.equal(ui.fields.changes.disabled,false);
   await ui.fields.changes.onclick();
   assert.equal(posts(ui).at(-1).path,'api/'+firstId+'/changes');
-  assert.deepEqual(JSON.parse(posts(ui).at(-1).options.body).reviewFeedback,[{section:'FIELD',target:'Fioritura',comment:comment.value}]);
+  assert.deepEqual(JSON.parse(posts(ui).at(-1).options.body).reviewFeedback,[{section:'FIELD',target:'Fioritura',agentNote:comment.value}]);
 });
 test('meanings stale selection rebases only matching options, preserves concurrent work and flags',async()=>{
   let reads=0;
@@ -2098,7 +2105,8 @@ test('changing a verified property into a local key only requests a revised plan
 // D-081: the card alone must be understandable to the person who approves.
 function plainCard(change=()=>{}) {
   const script=view('workflow-review');
-  const source=script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
+  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
+    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
     script.slice(script.indexOf('function csvReview'),script.indexOf('const selected ='));
   const {rounds}=structuredClone(require('../../contracts/row-qualification/csv-practice.json'));
   const card={csvPractice:true,rowModel:rounds[1].callback.model,previousPlan:rounds[0].callback.model.plan,verifiedTerms:{},

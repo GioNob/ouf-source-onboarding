@@ -35,7 +35,14 @@ final class RowCsvExecution {
     };
   }
 
+  record LoadOutcome(boolean hasExcluded,boolean hasAnomalies,boolean hasUnreadable,Boolean hasPending,
+                     boolean hasBlocks,Set<Integer> anomalyOrdinals,Set<Integer> unreadableOrdinals,Set<Integer> pendingOrdinals) {}
+
   static void describe(Map<String,Object> out,String state,JsonNode scope,JsonNode outcome) {
+    describe(out,state,scope,outcome,null);
+  }
+
+  static void describe(Map<String,Object> out,String state,JsonNode scope,JsonNode outcome,JsonNode model) {
     var msg=switch(state) {
       case "APPROVED" -> "Hai approvato questa revisione. Sto preparando il caricamento.";
       case "PREFLIGHT","CHECKING" -> "Sto verificando che i servizi possano caricare il file.";
@@ -58,10 +65,28 @@ final class RowCsvExecution {
     if(outcome!=null) {
       long excluded=0,anomalies=0,unreadable=0;
       var columns=new java.util.TreeMap<String,Long>();
+      var ordinals=model==null?Map.<String,Integer>of():RowCsvRowOutcome.ordinals(model.at("/source/projection/header"));
+      var leaves=model==null?Map.<String,JsonNode>of():RowModel.index(model.at("/plan/leaves"),"field");
+      var affected=new TreeSet<Integer>();
+      var formats=new TreeSet<Integer>();
+      var pendingFields=new TreeSet<Integer>();
       for(var entry:outcome.required("excluded")) excluded=Math.addExact(excluded,counter(entry,"count",0));
       for(var entry:outcome.required("anomalies")) {
         long count=counter(entry,"count",0);
         anomalies=Math.addExact(anomalies,count);
+        Integer index=ordinals.get(entry.path("field").asText());
+        if (count>0 && index!=null) {
+          affected.add(index);
+          switch (entry.path("code").asText()) {
+            case "DOUBT" -> pendingFields.add(index);
+            case "UNRESOLVED_CODE" -> {
+              // LotOutcome counts only verified vocabularies in pendingSummary.
+              var leaf=leaves.get(entry.get("field").asText());
+              if (leaf!=null && CodelistPractice.verified(leaf)) pendingFields.add(index);
+            }
+            case "FORMAT" -> formats.add(index);
+          }
+        }
         if ("FORMAT".equals(entry.path("code").asText())) {
           unreadable=Math.addExact(unreadable,count);
           columns.merge(text(entry,"field"),count,Math::addExact);
@@ -82,6 +107,9 @@ final class RowCsvExecution {
             "occurrences",counter(pending,"occurrences",0)));
       }
       out.put("blocks",blocks);
+      Boolean pending=outcome.has("pendingSummary")?outcome.at("/pendingSummary/occurrences").asLong()>0:null;
+      out.put("loadOutcome",new LoadOutcome(excluded>0,anomalies>0,unreadable>0,pending,blocks>0,
+          affected,formats,Boolean.TRUE.equals(pending)?pendingFields:Set.of()));
       msg+=" Righe rappresentate "+represented+", escluse "+excluded+", anomalie "+anomalies+", blocchi "+blocks
           +(unreadable>0?", celle illeggibili lasciate vuote: "+unreadable:"")+".";
     }
@@ -362,6 +390,10 @@ final class RowCsvExecution {
   private static final String NOTICE=" Avviso per l’amministratore. Verifica il motivo del rifiuto.";
 
   CsvPracticeState progress(UUID practice,Map<String,Object> out) {
+    return progress(practice,out,null);
+  }
+
+  CsvPracticeState progress(UUID practice,Map<String,Object> out,JsonNode model) {
     var rows=db.sql("""
         select %s,o.artifact,b.bundle_ref,p.base_practice
         from ouf_onboarding.csv_execution x
@@ -395,7 +427,7 @@ final class RowCsvExecution {
     var scope=row.get("bundle_ref")==null?null:facts.required("scope");
     if(scope!=null) require(row.get("bundle_ref").equals(text(scope,"bundleRef")),"CSV_REF");
     if("VISIBLE".equals(state)) require(RowCsvGrant.promoted(outcome,doc(row,"visible_head")),"CSV_VISIBLE");
-    describe(out,state,scope,outcome);
+    describe(out,state,scope,outcome,model);
     if("VISIBLE".equals(state) && db.sql("select state='SUPERSEDED' from ouf_onboarding.onboarding_version where onboarding_version_id=:p")
         .param("p",practice).query(Boolean.class).single()) {
       String message="Questa versione dell’elenco è stata sostituita da una più recente. I dati di oggi sono in quella.";
@@ -422,7 +454,10 @@ final class RowCsvExecution {
           :"DUPLICATE".equals(closed) && !alreadyPublished(practice)?"CSV_DUPLICATE_WITHDRAWN":"CSV_BLOCKED","OPERATOR",List.of(),message));
     }
     // Only told, so the run stays open: a later notice, a receipt or a recorded closure still replaces this answer.
-    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING","PROMOTING").contains(state)?ended(doc(row,"lot_notice")):null;
+    var notice=doc(row,"lot_notice");
+    if ("PROMOTING".equals(state) && notice!=null && !notice.path("receiptId").asText().equals(String.valueOf(row.get("receipt_id"))))
+      notice=null;
+    String ended=Set.of("PUBLISHED","INSTALLING","INSTALLED","EXECUTING","PROMOTING").contains(state)?ended(notice):null;
     if(ended!=null && "PROMOTING".equals(state))
       ended="La ricevuta è arrivata, ma Ingestion segnala che la consegna si è fermata. "
           +"Chiedi all’amministratore di verificare la disponibilità dei dati.";
@@ -459,7 +494,7 @@ final class RowCsvExecution {
         String message=waiting(row,scheduled || administrative);
         out.put("message",message);
         poll.put("userMessage",message);
-      } else if(processing && lot(doc(row,"lot_notice")) instanceof String message) {
+      } else if(processing && lot(notice) instanceof String message) {
         out.put("message",message);
         poll.put("userMessage",message);
       }

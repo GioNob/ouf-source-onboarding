@@ -33,7 +33,8 @@ final class CsvComparison {
     var destination=create.required("destination");
     var binding=RowModel.binding(model);
     require(binding.equals(model.at("/result/binding")) && "PASS".equals(model.at("/result/status").asText())
-        && create.required("unitProfileRef").equals(source.get("unitProfileRef"))
+        && (create.required("unitProfileRef").equals(source.get("unitProfileRef"))
+            || SourceUnitProfiles.chatTable(source).equals(SourceUnitProfiles.Reference.parse(create.get("unitProfileRef"))))
         && SourceApiSchemaV2.fingerprint(source.required("schemaVersion").asText(),source.required("projection"))
             .equals(source.required("schemaHash").asText()),"ROW_EXECUTION_PINS");
     var frozen=RowCsv.freeze(model,file,choices);

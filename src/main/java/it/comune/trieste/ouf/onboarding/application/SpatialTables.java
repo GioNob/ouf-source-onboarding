@@ -41,7 +41,7 @@ public final class SpatialTables {
     public Table read(byte[] source,String format) {
       if(closed || !Set.of("zip","gpkg").contains(format)) throw new IllegalStateException();
       if(source.length==0 || source.length>ManagedFileContentInspector.MAX_BYTES) throw failure("ARCHIVE_SIZE");
-      return ReaderProcess.run(SpatialWorker.class,30_000,process->exchange(process,source,format),()->failure("STOPPED"));
+      return ReaderProcess.run(SpatialWorker.class,30_000,process->exchange(process,source,format),()->failure("STOPPED"),()->failure("STOPPED"));
     }
   }
 

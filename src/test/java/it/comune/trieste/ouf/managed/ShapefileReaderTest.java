@@ -8,7 +8,19 @@ import java.util.zip.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-class ShapefileReaderTest {
+public class ShapefileReaderTest {
+  public static byte[] point(String code,double x,double y) throws IOException {
+    var files=fixture();
+    for(String part:List.of("assets.shp","assets.shx"))
+      ByteBuffer.wrap(files.get(part)).order(ByteOrder.LITTLE_ENDIAN).putDouble(36,x).putDouble(44,y).putDouble(52,x).putDouble(60,y);
+    ByteBuffer.wrap(files.get("assets.shp")).order(ByteOrder.LITTLE_ENDIAN).putDouble(112,x).putDouble(120,y);
+    byte[] value=code.getBytes(StandardCharsets.US_ASCII);
+    var dbf=ByteBuffer.wrap(Arrays.copyOf(files.get("assets.dbf"),67+value.length)).order(ByteOrder.LITTLE_ENDIAN);
+    dbf.putShort(10,(short)(1+value.length)).put(48,(byte)value.length).position(66);
+    dbf.put(value).put((byte)26);
+    files.put("assets.dbf",dbf.array());
+    return zip(files);
+  }
   @Test void readsPointAndPreservesDbfIdentifier() throws Exception {
     var files=fixture();
     try(var reader=new ShapefileReader(zip(files))){

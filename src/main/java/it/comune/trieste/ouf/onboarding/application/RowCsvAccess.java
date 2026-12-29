@@ -100,8 +100,9 @@ public final class RowCsvAccess {
     var proposal=origin.deepCopy();
     CodelistPractice.reset(proposal,saved);
     proposal.set("source",CodelistChatProjection.source(origin.required("source")));
-    // Undo previousBasis only for the correction that started this access history.
-    if (proposal.at("/plan/change") instanceof ObjectNode change && previous!=null && !hash(proposal).equals(sent))
+    // The digest belongs to the proposal as sent, before owner-only evidence was resolved.
+    RowCsvReaderBinding.references(proposal);
+    if (proposal.at("/plan/change") instanceof ObjectNode change && previous!=null)
       change.put("previousBasisHash",previous);
     require(hash(proposal).equals(sent),"CODELIST_PIN");
     csvAccess(proposal,true);

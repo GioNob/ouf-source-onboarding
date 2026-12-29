@@ -242,7 +242,7 @@ class RowModelPostgresTest {
         insert into ouf_onboarding.row_csv_binding(practice_id,tenant_id,issuer,subject_id,batch_id,analysis_id,
           unit_pin,draft_version,binding_hash) values(:p,:t,'issuer','owner',:b,:a,:pin,1,:h)
         """).param("p",practice).param("t",tenant).param("b",batch).param("a",analysis)
-        .param("pin",canonical(source.get("unitProfileRef"))).param("h",digest).update();
+        .param("pin",canonical(JSON.valueToTree(SourceUnitProfiles.chatTable(source).asMap()))).param("h",digest).update();
     policyForTests();
     when(grants.keepsMandate(anyString(),any(),eq(tenant),eq("owner"),anyList())).thenReturn(true);
     when(semantic.codesEnabled()).thenReturn(true);
@@ -259,7 +259,7 @@ class RowModelPostgresTest {
           1,'ACTIVE',1,ms,ms,ms+86400000,'table:0',1,1
         from (select floor(extract(epoch from clock_timestamp())*1000)::bigint ms) stamp
         """).param("b",batch).param("a",asset).param("id",profile).param("t",tenant)
-        .param("schema",source.get("schemaHash").asText().substring(7)).update();
+        .param("schema",SourceUnitProfiles.chatTable(source).schemaHash().substring(7)).update();
     var verifier=new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"verifier","acr","issuer","audience",
         Set.of(RowCsvPractice.PIN));
     ObjectNode evidence=vectors.at("/VERIFY_FINAL/request/body/context").deepCopy();
@@ -267,7 +267,11 @@ class RowModelPostgresTest {
     var proposal=vectors.at("/VERIFY_FINAL/request/body/proposal");
     var pending=new CodelistCheckpoint(db,evidence,proposal,false,"2026-03-01");
     pending.advance(evidence,hash(evidence),0,"VERIFYING");
-    assertThat(csv.pin(verifier,()->null,profile,1).at("/evidenceHashes/0").asText())
+    var historical=csv.pin(verifier,()->null,profile,1);
+    assertThat(historical.has("accessPolicyRef")).isFalse();
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",true);
+    assertThat(csv.pin(verifier,()->null,profile,1)).isEqualTo(historical);
+    assertThat(historical.at("/evidenceHashes/0").asText())
         .isEqualTo(CodelistCheckpoint.attestation(proposal,hash(evidence)));
     db.sql("""
         update ouf_authorization.analysis_mandate_file_unit set state='REVOKED',version=2,terminal_reason='CANCELLED'

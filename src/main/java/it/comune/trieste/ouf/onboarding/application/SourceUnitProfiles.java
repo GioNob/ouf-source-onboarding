@@ -175,13 +175,51 @@ public final class SourceUnitProfiles {
         .orElseThrow(() -> error(HttpStatus.NOT_FOUND,"ONB_PROFILE_UNIT_NOT_FOUND"));
   }
 
+  // A managed CSV has ordered text columns. Inferred readers and nullability are
+  // separate observations. The same identity can be derived from a frozen source.
+  static String tableHash(com.fasterxml.jackson.databind.JsonNode header,String delimiter) {
+    return RowJson.hash(RowJson.JSON.createArrayNode().add("TABLE").add(delimiter).add(header));
+  }
+
+  static Reference chatTable(com.fasterxml.jackson.databind.JsonNode source) {
+    var ref=Reference.parse(source.required("unitProfileRef"));
+    var projection=source.required("projection");
+    return new Reference(ref.profileId(),ref.profileVersion(),ref.unitRef(),
+        tableHash(projection.required("header"),projection.required("delimiter").asText()));
+  }
+
+  private String chatHash(Unit unit) {
+    if ("TABLE".equals(unit.kind())) return tableHash(
+        RowJson.JSON.valueToTree(unit.columns().stream().map(c->c.get("name")).toList()),
+        (String)unit.evidence().get("delimiter"));
+    return hashes.of(List.of(unit.kind(),unit.recordModel(),unit.structuralColumns().stream()
+        .map(c->List.of(c.get("ordinal"),c.get("name"),c.get("dataType"),c.get("role"))).toList()));
+  }
+
+  Map<String,Object> chatHeader(Unit unit,String media) {
+    var header=header(unit,media);
+    header.put("schemaHash",chatHash(unit));
+    return header;
+  }
+
+  Reference resolveChat(Reference reference) {
+    var unit=checked(reference);
+    if (!chatHash(unit).equals(reference.schemaHash())) throw error(HttpStatus.CONFLICT,"ONB_UNIT_SCHEMA_CHANGED");
+    return new Reference(reference.profileId(),reference.profileVersion(),unit.ref(),hashes.of(unit.structure()));
+  }
+
   Unit verify(Reference reference) {
+    var unit=checked(reference);
+    if (!hashes.of(unit.structure()).equals(reference.schemaHash())) throw error(HttpStatus.CONFLICT,"ONB_UNIT_SCHEMA_CHANGED");
+    return unit;
+  }
+
+  private Unit checked(Reference reference) {
     if (!reference.profileId().equals(file.get("profile_id")) || ((Number)file.get("version")).intValue() != reference.profileVersion())
       throw error(HttpStatus.CONFLICT,"ONB_UNIT_PROFILE_CHANGED");
     var unit = find(reference.unitRef());
     if (!unit.ready()) throw new DomainFailure(HttpStatus.UNPROCESSABLE_ENTITY,"ONB_UNIT_REJECTED","Unit was rejected",
         Map.of("rejection",unit.rejection()));
-    if (!hashes.of(unit.structure()).equals(reference.schemaHash())) throw error(HttpStatus.CONFLICT,"ONB_UNIT_SCHEMA_CHANGED");
     return unit;
   }
 

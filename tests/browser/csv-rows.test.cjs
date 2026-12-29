@@ -280,6 +280,24 @@ test('a file made of copies only has its question on the same page, and the answ
   },'?practice='+practice);
 });
 
+test('la rilettura trova la risposta già registrata e non propone di inviarla due volte',async()=>{
+  await visit((name,method,posts)=>{
+    if (method==='POST') return [503,{code:'CSV_ROWS_WAIT'}];
+    const data=sheet(posts.length>0);
+    data.questions[0].version=posts.length;
+    return [200,{...data,editable:false,answerable:true,basisHash:hash(first),version:1,
+      csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture-csrf'}];
+  },async(page,posts)=>{
+    await page.locator('#row-yes-0').check();
+    await page.locator('#row-apply').click();
+    await total(page,'6 in quarantena, 1 copia identica');
+    assert.equal(await page.locator('#row-yes-0').isChecked(),true);
+    assert.match(await page.locator('#status').innerText(),/Torna alla chat e chiedi di continuare/);
+    assert.equal(await page.locator('#row-apply').isDisabled(),true);
+    assert.equal(posts.length,1);
+  },'?practice='+practice);
+});
+
 test('a late conflict keeps the unsent No and reloads the version before resubmission',async()=>{
   let release,started;
   const delayed=new Promise(resolve=>{ release=resolve; });

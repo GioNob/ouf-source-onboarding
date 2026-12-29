@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -66,6 +67,32 @@ public class ManagedFileChatHandoff {
     return clock.instant().truncatedTo(ChronoUnit.MICROS);
   }
 
+  // A read must never restart the automatic wait. The immutable profile, not the browser, starts it.
+  record HeaderWait(String reviewUrl,Instant until,Map<String,Object> next) {}
+
+  HeaderWait headerWait(UUID asset,UUID profile) {
+    var created=db.queryForObject("""
+        select created_at from ouf_onboarding.file_profile where asset_id=? and profile_id=? and format='CSV'
+        """,Timestamp.class,asset,profile);
+    Instant until=created.toInstant().plusSeconds(waitSeconds);
+    String url=ThsPublicOrigin.base(publicOrigin)+"/trusted-human/managed-files/?assetId="+asset+"&profileId="+profile;
+    var human=Map.of("decisionKind","CHOOSE_FILE","reviewUrl",url);
+    var message="Tocca a te. Controlla in OUF che la prima riga del CSV contenga solo nomi di colonne e conferma.";
+    String reason="CSV_HEADER_CONFIRMATION_REQUIRED";
+    if (!now().isBefore(until))
+      return new HeaderWait(url,until,SourceApiNext.blocked("WAIT_DEADLINE_EXPIRED","HUMAN_THS",List.of(Map.of(
+          "action","WAIT_FOR_HUMAN","reasonCode",reason,"human",human,"userMessage",message)),
+          "L’attesa automatica è terminata. Puoi ancora controllare il file in OUF se è disponibile."));
+    var next=SourceApiNext.step("WAIT_FOR_HUMAN",reason,message);
+    next.put("actor","HUMAN_THS");
+    next.put("human",human);
+    next.put("deadline",until.toString());
+    next.put("tool","ouf.wait");
+    // Owner read selector only. MCP must bind it to a signed waitRef before calling ouf.wait.
+    next.put("arguments",Map.of("assetId",asset,"profileId",profile));
+    return new HeaderWait(url,until,next);
+  }
+
   public Map<String,Object> issue(UUID commandKey, String tenant, String subject) {
     String base = ThsPublicOrigin.base(publicOrigin);
     reclaim();
@@ -76,10 +103,13 @@ public class ManagedFileChatHandoff {
       if (rows.isEmpty()) throw conflict("ONB_HANDOFF_COMMAND_CONFLICT");
       var receipt = rows.getFirst();
       // This is the original command acknowledgement. Only /handoff observes later transitions.
-      return Map.of("handoffId", receipt.id(), "pickerUrl", base + "/trusted-human/managed-files/?handoff=" + receipt.id(),
-          "issuedAt", receipt.issued().toString(), "waitUntil", receipt.until().toString(),
-          "state", "PENDING", "observationVersion", "1");
+      return issued(base,receipt.id(),receipt.issued(),receipt.until());
     });
+  }
+
+  static Map<String,Object> issued(String base,UUID id,Instant issued,Instant until) {
+    return Map.of("handoffId",id,"pickerUrl",base+"/trusted-human/managed-files/?handoff="+id,
+        "issuedAt",issued.toString(),"waitUntil",until.toString(),"state","PENDING","observationVersion","1");
   }
 
   private int insert(UUID id, UUID commandKey, String tenant, String subject) {
@@ -110,6 +140,11 @@ public class ManagedFileChatHandoff {
     var ids = db.queryForList("select handoff_id from " + TABLE +
         " where command_key=? and tenant_id=? and subject_id=?", UUID.class, commandKey, tenant, subject);
     return ids.isEmpty() ? LEGACY_PENDING : result(ids.getFirst(), tenant, subject);
+  }
+
+  /** Called by the authenticated picker after Gateway has checked the exact upload digest. */
+  public void confirmHeader(UUID asset,String tenant,String subject,String digest,List<String> names) {
+    files.confirmHeader(asset,tenant,subject,digest,names);
   }
 
   public void complete(UUID id, UUID asset, String tenant, String subject) {

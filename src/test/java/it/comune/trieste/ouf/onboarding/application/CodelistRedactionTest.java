@@ -71,8 +71,11 @@ class CodelistRedactionTest {
             """).query(String.class).list());
         db.sql("select reader_revision,reader_scope,proposal_hash from ouf_onboarding.csv_revision limit 0").query().listOfRows();
 
+        // Keep the historical migration checks above. Current profiling also uses Excel provenance and header decisions.
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding").load().migrate();
         ReflectionTestUtils.setField(files,"codelistEnabled",true);
         UUID id=(UUID)files.profile(asset,csv,"profile://protected").get("profile_id");
+        ChatUnitFixture.confirmCsv(files,asset,id,"tenant","owner");
         ReflectionTestUtils.setField(files,"codelistEnabled",false);
         // The predecessor reads these columns directly, without using the marker.
         assertTrue(db.sql("""
@@ -141,12 +144,12 @@ class CodelistRedactionTest {
     Map<String,Object> cached=Map.of("status","SUCCEEDED","samples",List.of("private"),
         "columns",List.of(Map.of("name","field","distinctValues",List.of("private"),
             "distinctValuesCursor","private","distinctValuesComplete",false)));
-    for (var view:List.of(ManagedMcpObservation.profile(cached,false),
+    for (var view:List.of(ManagedMcpObservation.profile(cached),
         ManagedMcpObservation.preview(cached,ManagedMcpObservation.State.PROFILE_COLUMNS,
-            ManagedMcpObservation.Reason.COLUMN_PAGE,false))) {
+            ManagedMcpObservation.Reason.COLUMN_PAGE))) {
       assertFalse(view.toString().contains("private"));
       assertFalse(view.toString().contains("READ_DISTINCT_VALUES"));
-      assertEquals(List.of(Map.of("name","field")),view.get("columns"));
+      assertEquals(List.of(Map.of("dataAccessLabel","RESTRICTED")),view.get("columns"));
     }
   }
 
@@ -166,10 +169,10 @@ class CodelistRedactionTest {
         "examples",List.of("private"),"distribution",Map.of("private",1),"distinctValuesComplete",false);
     var view=ManagedMcpObservation.preview(Map.of("metadata",Map.of("layers",List.of(Map.of("columns",List.of(column)))),
         "columns",List.of(column),"message","private","unknown","private","nextOffset",2),
-        ManagedMcpObservation.State.PROFILE_COLUMNS,ManagedMcpObservation.Reason.COLUMN_PAGE,true);
+        ManagedMcpObservation.State.PROFILE_COLUMNS,ManagedMcpObservation.Reason.COLUMN_PAGE);
     assertFalse(view.toString().contains("private"));
     assertFalse(view.toString().contains("READ_DISTINCT_VALUES"));
     assertEquals(2,view.get("nextOffset"));
-    assertEquals(List.of(Map.of("name","field")),view.get("columns"));
+    assertEquals(List.of(Map.of("dataAccessLabel","RESTRICTED")),view.get("columns"));
   }
 }

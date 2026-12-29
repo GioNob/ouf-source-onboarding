@@ -183,8 +183,10 @@ public class WorkflowThsApi {
       if("changes".equals(action)){
         var notes=proposed.path("reviewFeedback");
         if(!notes.isArray()||notes.isEmpty()||notes.size()>128)throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
-        for(var note:notes)if(!note.isObject()||note.size()!=(note.has("comment")?3:2)
+        for(var note:notes)if(!note.isObject()||note.size()!=(note.has("comment")||note.has("agentNote")?3:2)
             ||!Set.of("FIELD","IDENTITY","SEMANTIC","LIMITS").contains(note.path("section").asText(""))
+            ||note.has("agentNote")&&(!note.get("agentNote").isTextual()||note.get("agentNote").textValue().isBlank()
+                ||note.get("agentNote").textValue().length()>500)
             ||!note.path("target").isTextual()||note.has("comment")&&(!note.get("comment").isTextual()||note.get("comment").textValue().length()>500))
           throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"THS_REVIEW_INVALID");
       }

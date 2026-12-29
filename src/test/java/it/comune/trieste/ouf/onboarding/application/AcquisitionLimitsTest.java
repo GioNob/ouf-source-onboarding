@@ -29,7 +29,7 @@ class AcquisitionLimitsTest {
     assertThatThrownBy(()->csv("a;b\r\n1;2\r\n\r\n")).isInstanceOf(IllegalArgumentException.class)
         .hasMessage("CSV row shorter than declared headers");
     assertThat(profile.get("metadata")).isEqualTo(Map.of("delimiter",";","encoding","UTF-8","headerRow",1,
-        "rows",2,"columns",2,"maxCellChars","  😀\";\r\nx ".length()));
+        "rows",2,"columns",2,"textKeys",java.util.List.of("MISSING","MISSING"),"maxCellChars","  😀\";\r\nx ".length()));
   }
 
   @Test void headerOnlyAndEmptyDataCellsAdmitOneWithZeroHeadroom() {

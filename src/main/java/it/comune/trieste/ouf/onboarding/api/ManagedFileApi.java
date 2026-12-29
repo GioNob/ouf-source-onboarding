@@ -57,7 +57,15 @@ public class ManagedFileApi {
     try{body=new com.fasterxml.jackson.databind.ObjectMapper().readTree(raw);}catch(java.io.IOException e){throw new IllegalArgumentException("Profile options must be JSON");}
     if(body==null||body.isNull()||body.isObject()&&body.isEmpty())return null;
     if(!body.isObject()||body.size()!=1||!body.has("readOptions"))throw new IllegalArgumentException("Only readOptions may be supplied");
-    return ManagedFileMcpApi.headerRows(body.get("readOptions"));
+    JsonNode options=body.get("readOptions");
+    JsonNode xlsx=options.get("xlsx");
+    if(!options.isObject()||options.size()!=1||xlsx==null||!xlsx.isObject()||xlsx.size()!=1||!xlsx.path("headerRows").isObject())
+      throw new IllegalArgumentException("invalid managed-file arguments");
+    var rows=new LinkedHashMap<String,Integer>();
+    xlsx.get("headerRows").fields().forEachRemaining(e->{
+      if(!e.getValue().isInt())throw new IllegalArgumentException("invalid managed-file arguments");
+      rows.put(e.getKey(),e.getValue().intValue());});
+    return rows;
   }
 }
 

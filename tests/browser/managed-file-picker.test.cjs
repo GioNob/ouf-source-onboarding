@@ -9,24 +9,31 @@ const csv = {mediaType: 'text/csv', maxBytes: 50};
 const xlsx = {mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', maxBytes: 50};
 const gpkg = {mediaType: 'application/geopackage+sqlite3', maxBytes: 50};
 
-async function submit(name, formats, size = 3, search = "") {
+async function submit(name, formats, size = 3, search = "", preview = {columns:['IP','MAC']}) {
   const calls = [];
   let onSubmit, turn;
   const file = {name, size, arrayBuffer: async () => new ArrayBuffer(size)};
   const elements = {
     upload: {addEventListener: (_, fn) => { onSubmit = fn; }},
     file: {files: [file], dataset: {formats: JSON.stringify(formats)}},
-    status: {}, send: {}, result: {}
+    status: {}, send: {}, result: {}, csvHeader:{replaceChildren(...nodes){this.nodes=nodes;}}
   };
   const session = {turn:key=>{turn=key;},fetch: async (path, options) => {
     calls.push({path, options});
     return {ok: true, json: async () => path.endsWith('/session')
       ? {csrfToken: 'fixture', csrfHeader: 'X-CSRF'}
-      : {assetId: '00000000-0000-4000-8000-000000000001'}};
+      : path.includes('preview')?preview: {assetId: '00000000-0000-4000-8000-000000000001'}};
   }};
-  runInNewContext(script, {document: {getElementById: id => elements[id]}, URLSearchParams,
+  runInNewContext(script, {document: {getElementById: id => elements[id],createElement:()=>({})}, URLSearchParams,
     window: {location: {search}}, crypto: webcrypto, ThsSession: session});
   await onSubmit({preventDefault() {}});
+  if (turn==='preview') {
+    assert.equal(calls.length,2);
+    assert.deepEqual(elements.csvHeader.nodes.map(n=>n.textContent),preview.columns);
+    assert.equal(elements.send.textContent,'Conferma e carica');
+    await onSubmit({preventDefault() {}});
+    assert.equal(calls.at(-1).options.headers['X-Confirmed-CSV'],calls.at(-1).options.headers['X-Content-SHA256']);
+  }
   return {calls, file, turn, status: elements.status.textContent};
 }
 
@@ -42,6 +49,14 @@ for (const [name, formats, type] of [
     assert.match(upload.options.headers['X-Content-SHA256'], /^sha256:[0-9a-f]{64}$/);
   });
 }
+
+test('anche id e nome richiedono la conferma esplicita sullo stesso file', async () => {
+  const {calls} = await submit('dati.csv', {csv}, 3, '', {columns:['id','nome']});
+  assert.equal(calls.length, 4);
+  assert.match(calls[1].path, /preview/);
+  assert.equal(calls[3].path, '/trusted-human/managed-files/upload');
+  assert.match(calls[3].options.headers['X-Confirmed-CSV'], /^sha256:[0-9a-f]{64}$/);
+});
 
 // The Gateway removes X-OUF-* and Authorization from every browser request to the THS pages.
 test('il nome del file supera la pulizia delle intestazioni riservate', async () => {
@@ -65,6 +80,7 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     const nodes = Object.fromEntries(['upload','file','status','result','send','excel','sheet','header','lines','columns','warnings']
       .map(id => [id,element()]));
     nodes.file.files=[file];
+    nodes.excel.hidden=true;
     nodes.file.dataset={formats:JSON.stringify({[extension.toLowerCase()]:format})};
     nodes.upload.requestSubmit=()=>nodes.upload.onsubmit({preventDefault(){}});
     const help=[];
@@ -84,7 +100,8 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
          issues:[{row:8,column:1,code:'XLSX_TIME_GAP'}],
          limits:{columns:512,rows:10000,cells:2000000,bytes:10485760},
          warnings:['CACHED_FORMULAS','UNCERTAIN_HEADER'],choice:{sheetIndex,headerRow,fingerprint:'sha256:'+'1'.repeat(64)},
-         ...(sheetIndex===1 && !query.has('header') ? {headerRow:null,choice:null,warnings:[],columns:[],rejection:'INVALID_HEADER'} : {})}:
+         ...(sheetIndex===1 && !query.has('header') ? {headerRow:null,choice:null,warnings:[],columns:[],rejection:'INVALID_HEADER'} :
+           sheetIndex===0 ? {choice:null,rejection:'SHEET_LIMIT',detail:'31.382 righe, massimo 10.000'} : {})}:
         {assetId:'00000000-0000-4000-8000-000000000001'}};
     }};
     const delays=[];
@@ -100,6 +117,8 @@ for (const [extension, format] of [['XLSX', xlsx], ['xls', {mediaType:'applicati
     assert.equal(nodes.lines.children[0].children[1].textContent,'<b>nome</b>');
     assert.equal(nodes.lines.children[0].children[2].children[0].textContent,' 001\n02 ');
     assert.equal(nodes.header.value,'2');
+    assert.equal(nodes.status.textContent,'31.382 righe, massimo 10.000');
+    assert.equal(nodes.send.textContent,'Mostra anteprima');
     assert.match(nodes.warnings.children.map(n=>n.textContent).join(' '),/intestazione è incerta/);
     nodes.sheet.value='1';
     await nodes.sheet.onchange();
@@ -253,4 +272,18 @@ test('a rejected ZIP explains the mismatched index and frees the form',async()=>
   await submit({preventDefault(){}});
   assert.match(elements.status.textContent,/\.shx.*\.shp/);
   assert.equal(elements.send.disabled,false);
+});
+
+test('ogni scelta di accesso distingue il chatbot da internet e avverte delle copie',()=>{
+  const text=name=>readFileSync('src/main/resources/ths/'+name+'.js','utf8');
+  const review=text('workflow-review');
+  const render=review.slice(review.indexOf('function columnAudience('),review.indexOf('const accessNames ='));
+  const words=[];
+  runInNewContext(render+'\ncolumnAudience({})',{element:(tag,label)=>{ words.push(label); return {}; }});
+  for (const page of [words.join(' '),text('published-data'),text('open-data')])
+    assert.match(page,/Chi lavora in ouf.*Le persone autorizzate, anche attraverso il chatbot.*Tutti, su internet/i);
+  assert.match(words.join(' '),/ciò che è già uscito non torna indietro/);
+  assert.match(review,/columnAudience\(body\)/);
+  assert.match(review,/columnAudience\(row\)/);
+  assert.match(review,/columnAudience\(element\('td',row.access/);
 });

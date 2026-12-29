@@ -35,7 +35,8 @@ public final class ExcelTables {
   public record Issue(int row, int column, String code) {}
   public record Choice(int sheetIndex, int headerRow, String fingerprint) {
     public static Choice parse(String value) {
-      if (value == null || !value.matches("[0-9]{1,2}:[1-9][0-9]{0,6}:sha256:[0-9a-f]{64}")) throw Failure.CHOICE.error();
+      if (value == null) throw Failure.CHOICE.error();
+      if (!value.matches("[0-9]{1,2}:[1-9][0-9]{0,6}:sha256:[0-9a-f]{64}")) throw Failure.BAD_CHOICE.error();
       var fields = value.split(":",3);
       return new Choice(Integer.parseInt(fields[0]),Integer.parseInt(fields[1]),fields[2]);
     }
@@ -43,7 +44,7 @@ public final class ExcelTables {
   public record Bounds(int columns,int rows,int cells,int bytes) {}
   public record Preview(List<SheetInfo> sheets, int sheetIndex, Integer headerRow, List<Line> lines,
                         List<Column> columns, List<String> warnings, String rejection, Choice choice,
-                        Bounds limits,List<Issue> issues) {}
+                        Bounds limits,List<Issue> issues,String detail) {}
   public record Origin(String reader, String originalHash, String format, int sheetIndex, String sheet,
                        int headerRow, String calendar, String timeZone, List<Group> groups, List<Column> columns,
                        List<Integer> sheetRows, List<Issue> issues, List<String> warnings, String tableHash) {
@@ -66,12 +67,17 @@ public final class ExcelTables {
       this(format,sheet,header,zone,limits,csv,limits.maxColumns(),Map.of());
     }
     public Bounds bounds() {
-      return new Bounds(columns,Math.min(csv.maxRows(),limits.maxRows()),csv.maxCells(),Math.min(MAX_CSV,csv.maxBytes()));
+      // The native XLSX unit reader has its own row limit. This table goes through CSV intake.
+      return new Bounds(columns,csv.maxRows(),csv.maxCells(),Math.min(MAX_CSV,csv.maxBytes()));
     }
   }
   public record Result(List<SheetInfo> sheets, int sheetIndex, Integer headerRow, List<Line> lines,
-                       String rejection, Origin origin) {}
-  private record Read(Preview preview, Table table) {}
+                       String rejection, Origin origin, String detail) {
+    public Result(List<SheetInfo> sheets,int sheetIndex,Integer headerRow,List<Line> lines,String rejection,Origin origin) {
+      this(sheets,sheetIndex,headerRow,lines,rejection,origin,null);
+    }
+  }
+  private record Read(Preview preview, Table table, Failure refusal) {}
 
   public Preview preview(byte[] bytes, String format, Integer sheet, Integer header) {
     try (var reader=reserve()) { return reader.preview(bytes,format,sheet,header,null); }
@@ -102,9 +108,14 @@ public final class ExcelTables {
       return read(bytes,format,sheet,header,names).preview();
     }
     public Table confirm(byte[] bytes,String format,Choice choice,String names) {
+      var read = read(bytes,format,choice==null ? null : choice.sheetIndex(),choice==null ? null : choice.headerRow(),names);
+      var preview=read.preview();
+      if (read.refusal()!=null) {
+        if (CsvLimits.refused(preview.detail())) throw CsvLimits.failure(preview.detail());
+        throw read.refusal().error();
+      }
       if (choice == null) throw Failure.CHOICE.error();
-      var read = read(bytes,format,choice.sheetIndex(),choice.headerRow(),names);
-      if (!choice.equals(read.preview().choice())) throw Failure.CHOICE.error();
+      if (!choice.equals(preview.choice())) throw Failure.CHANGED.error();
       return read.table();
     }
     private Read read(byte[] bytes,String format,Integer sheet,Integer header,String names) {
@@ -119,20 +130,20 @@ public final class ExcelTables {
 
   private static Map<Integer,String> edits(String encoded) {
     if (encoded == null) return Map.of();
-    if (encoded.length()>4096 || !encoded.matches("[!-~]+")) throw Failure.CHOICE.error();
+    if (encoded.length()>4096 || !encoded.matches("[!-~]+")) throw Failure.NAMES.error();
     try {
       var node=JSON.readTree(java.net.URLDecoder.decode(encoded,java.nio.charset.StandardCharsets.UTF_8));
-      if (!node.isObject()) throw Failure.CHOICE.error();
+      if (!node.isObject()) throw Failure.NAMES.error();
       var edits=new TreeMap<Integer,String>();
       node.fields().forEachRemaining(entry->{
         String label=entry.getValue().textValue();
         if (!entry.getKey().matches("[1-9][0-9]{0,3}") || label==null || label.isBlank()
             || label.length()>ManagedFileLimits.MAX_COLUMN_NAME_CHARS || label.chars().anyMatch(Character::isISOControl))
-          throw Failure.CHOICE.error();
+          throw Failure.NAMES.error();
         edits.put(Integer.parseInt(entry.getKey()),label);
       });
       return edits;
-    } catch (IOException | IllegalArgumentException bad) { throw Failure.CHOICE.error(); }
+    } catch (IOException | IllegalArgumentException bad) { throw Failure.NAMES.error(); }
   }
 
   public enum Failure {
@@ -140,7 +151,27 @@ public final class ExcelTables {
     PROTECTED("Il file Excel è cifrato. Carica una copia senza password di apertura."),
     ACTIVE("Il file contiene macro, collegamenti esterni o oggetti non ammessi."),
     LIMIT("Il foglio supera i limiti di lettura. Dividilo in fogli più piccoli."),
-    CHOICE("Il foglio o le regole sono cambiati. Controlla di nuovo l’anteprima."),
+    CHOICE("Manca la scelta da confermare. Seleziona il foglio e l’intestazione nell’anteprima."),
+    BAD_CHOICE("La scelta inviata non è valida. Seleziona di nuovo il foglio e l’intestazione."),
+    CHANGED("Il foglio o le regole sono cambiati. Controlla di nuovo l’anteprima."),
+    SHEET("Il foglio indicato non è disponibile. Scegli un foglio di dati."),
+    EMPTY_SHEET("Il foglio è vuoto. Scegline un altro."),
+    NO_VISIBLE_SHEET("Nessun foglio è visibile. Scegli un foglio."),
+    INVALID_HEADER("Indica una riga di intestazione con i nomi delle colonne."),
+    MERGED_CELLS("Ci sono celle unite nell’intestazione o nei dati. Separale o scegli un’altra intestazione."),
+    NO_DATA("Non ci sono righe di dati dopo l’intestazione."),
+    SHEET_LIMIT("Il foglio supera i limiti di lettura. Scegli un altro foglio o dividi il file."),
+    COLUMNS("La tabella ha troppe colonne. Riduci il numero di colonne o dividi il foglio."),
+    TOO_MANY_ISSUES("Il foglio contiene troppi errori nelle celle. Correggili o dividi il foglio."),
+    TEXT("Il foglio contiene troppo testo. Dividilo in fogli più piccoli."),
+    MERGES("Il foglio contiene troppe aree unite. Separa le celle o dividi il foglio."),
+    CSV_BYTES("Il CSV generato supera il limite di byte. Dividi il foglio in file più piccoli."),
+    NAMES("I nomi delle colonne inviati non sono validi. Controlla i nomi inseriti."),
+    COLUMN("La colonna da nominare è fuori dalla tabella. Verifica l’intestazione."),
+    NAMED("Puoi assegnare un nome solo alle colonne senza intestazione."),
+    WRONG_FORMAT("Le opzioni Excel si possono usare solo con file Excel."),
+    INTEGRITY("Il file o la tabella non corrisponde ai dati verificati. Caricamento interrotto."),
+    TIMEOUT("La lettura del file Excel si è interrotta per tempo scaduto. Dividi il file in fogli più piccoli."),
     STOPPED("La lettura del file Excel si è interrotta. Il file non è stato caricato.");
     private final String message;
     Failure(String message) { this.message = message; }
@@ -151,7 +182,8 @@ public final class ExcelTables {
 
   // The timer covers both pipes. In particular a child stuck before reading stdin cannot block the caller.
   static Read run(Request request, byte[] bytes, long timeoutMillis) {
-    return ReaderProcess.run(ExcelWorker.class,timeoutMillis,child->exchange(child,request,bytes),Failure.STOPPED::error);
+    return ReaderProcess.run(ExcelWorker.class,timeoutMillis,child->exchange(child,request,bytes),
+        Failure.STOPPED::error,Failure.TIMEOUT::error);
   }
 
   private static Read exchange(Process child, Request request, byte[] original) throws Exception {
@@ -164,7 +196,7 @@ public final class ExcelTables {
       if (!"OK".equals(status)) throw Failure.valueOf(status).error();
       byte[] metadata = frame(in,MAX_METADATA);
       var result = JSON.readValue(metadata,Result.class);
-      byte[] csv = frame(in,Math.min(MAX_CSV,request.csv().maxBytes()));
+      byte[] csv = frame(in,request.bounds().bytes());
       if (in.read() != -1 || child.waitFor() != 0) throw Failure.STOPPED.error();
       var origin = result.origin();
       Choice choice = null;
@@ -175,10 +207,16 @@ public final class ExcelTables {
         request.csv().check(origin.sheetRows().size(),origin.columns().size());
         choice = new Choice(origin.sheetIndex(),origin.headerRow(),RowCsv.digest(JSON.writeValueAsBytes(origin)));
       }
+      Failure refusal=result.rejection()==null ? null : Failure.valueOf(result.rejection());
+      // Keep the existing preview code for column limits, with the specific reason in detail.
+      String rejection=refusal==Failure.COLUMNS ? "SHEET_LIMIT" : result.rejection();
+      String detail=refusal==null ? null : refusal.message;
+      if (CsvLimits.refused(result.detail())) detail=result.detail();
       var preview = new Preview(result.sheets(),result.sheetIndex(),result.headerRow(),result.lines(),
-          origin == null ? List.of() : origin.columns(),origin == null ? List.of() : origin.warnings(),result.rejection(),choice,
-          request.bounds(),origin == null ? List.of() : origin.issues().stream().limit(12).toList());
-      return new Read(preview,origin == null ? null : new Table(origin,csv));
+          origin == null ? List.of() : origin.columns(),origin == null ? List.of() : origin.warnings(),rejection,choice,
+          request.bounds(),origin == null ? List.of() : origin.issues().stream().limit(12).toList(),
+          detail);
+      return new Read(preview,origin == null ? null : new Table(origin,csv),refusal);
     }
   }
 

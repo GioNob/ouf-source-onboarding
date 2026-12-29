@@ -112,10 +112,11 @@ abstract class RowCsvPracticeFixture {
           values(:p,:a,1,'CSV',cast(:m as jsonb),cast(:columns as jsonb),'[]','object://sample/fixture','[]')
           """).param("p",profile).param("a",asset)
           .param("m",canonical(JSON.createObjectNode().put("rows",rows).put("delimiter",";"))).param("columns",canonical(columns)).update();
-      var unit=files.unitView(asset,profile,tenant,"author","UNIT","table:0",null,null,null);
+      ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
+      var unit=ChatUnitFixture.reference(files,asset,profile,tenant,"author","table:0");
       open=vector.get("create").deepCopy();
       open.put("assetId",asset.toString()).put("commandKey",UUID.randomUUID().toString());
-      ((ObjectNode)open.get("unitProfileRef")).put("profileId",profile.toString()).put("schemaHash",(String)unit.get("schemaHash"));
+      ((ObjectNode)open.get("unitProfileRef")).put("profileId",profile.toString()).put("schemaHash",unit.schemaHash());
       var analysis=UUID.randomUUID();
       if (typed) open.put("readerProofsContract",RowCsvReaderProofs.V3).put("batchId",batch()).put("analysisId",analysis.toString())
           .put("expectedRevision",17);
@@ -124,7 +125,7 @@ abstract class RowCsvPracticeFixture {
       var opened=csv.open(user,open,"open");
       id=(String)opened.get("sourceId");
       scope=new RowModelArchive.Scope((UUID)opened.get("onboardingVersionId"),analysis);
-      source=RowCsv.source(id,open.get("unitProfileRef"),"projection-1",";",bytes);
+      source=RowCsv.source(id,JSON.valueToTree(files.retainedUnit(files.fileProfile(asset,profile),unit).asMap()),"projection-1",";",bytes);
       when(semantic.terms(eq(tenant),any())).thenAnswer(call->{
         // Like the registry: only the terms that were asked for, in the same order.
         var terms=terms();
@@ -169,17 +170,18 @@ abstract class RowCsvPracticeFixture {
         basis.withObject("/plan").withArray("leaves").add(leaf);
       }
       basis.put("tenant",tenant).put("analysisId",scope.analysisId().toString()).set("source",source);
+      RowCsvAccessTest.restrict(basis);
+      ((ObjectNode)basis.at("/evidence/0")).set("detail",source.at("/observed/fileHash"));
       if (typed) {
-        var proofs=RowCsv.prove(id,open.get("unitProfileRef"),"projection-1",";",bytes,RowCsvReaderProofs.V3,
+        var proofs=RowCsv.prove(id,source.get("unitProfileRef"),"projection-1",";",bytes,RowCsvReaderProofs.V3,
             new RowCsvReaderProofs.PartialRule(950,20));
-        ((ObjectNode)basis.at("/evidence/0")).set("detail",source.at("/observed/fileHash"));
         basis.withArray("evidence").addObject().put("id",RowCsvReaderBinding.MARKER).put("kind","DECLARED")
             .put("ref",RowCsvReaderProofs.V3).put("detail",hash(proofs.transport()));
       }
       return bound(command);
     }
 
-    void propose() { assertThat(csv.propose(()->user,scope,1,proposal())).containsEntry("state","VERIFYING"); }
+    void propose() { assertThat(csv.propose(()->user,scope,1,ChatUnitFixture.proposal(proposal()))).containsEntry("state","VERIFYING"); }
 
     ObjectNode page(int version,int offset,int limit) {
       var body=JSON.createObjectNode().put("practiceRef",scope.practiceRef().toString()).put("analysisId",scope.analysisId().toString())

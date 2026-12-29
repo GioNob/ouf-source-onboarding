@@ -9,7 +9,15 @@ public class ManagedFileProfiler {
   static final int MAX_COLUMNS=ManagedFileLimits.MAX_COLUMNS;
   static final int MAX_DISTINCT_VALUES=2_000,MAX_DISTINCT_VALUE_LENGTH=128;
   static final String FLAT_PROFILE="";
-  public record ColumnProfile(String name,String dataType,boolean nullable,long distinctValues) {}
+  public record ColumnProfile(String name,String dataType,boolean nullable,long distinctValues,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String dateReader) {
+    public ColumnProfile(String name,String type,boolean nullable,long distinct) { this(name,type,nullable,distinct,null); }
+  }
+  static String dateReader(Set<String> values) {
+    if (!values.isEmpty()) for (var reader:RowCsvReaderProofs.Reader.values())
+      if (reader.dates() && values.stream().allMatch(v->reader.date(v)!=null)) return reader.name();
+    return null;
+  }
   public record Profile(String format,Map<String,Object> metadata,List<ColumnProfile> columns,List<String> candidateKeys,
       List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues) {}
 
@@ -93,7 +101,7 @@ public class ManagedFileProfiler {
         type=merge(type,infer(value));
       }
       String name=headers.get(c);
-      profiles.add(new ColumnProfile(name,type==null?"STRING":type,nullable,distinct.size()));
+      profiles.add(new ColumnProfile(name,type==null?"STRING":type,nullable,distinct.size(),dateReader(distinct)));
       if(!nullable&&!rows.isEmpty()&&distinct.size()==rows.size())keys.add(name);
       if(!"ACCESS".equals(kind))retainDistinct(values,name,distinct);
     }

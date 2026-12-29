@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 import static org.assertj.core.api.Assertions.*;
@@ -79,6 +81,15 @@ class LocalMandatePostgresTest {
           '[{"name":"id","dataType":"LONG","nullable":false,"distinctValues":1}]',
           '["id"]','object://samples/fixture','[{"id":"1"}]')
         """).param(profile).param(asset).update();
+    confirmCsv(files,asset,profile,tenant,subject);
+  }
+
+  @Test void explicitConfirmationCannotBeReplacedByRecognisingTheColumnName() {
+    assertThat(db.sql("update ouf_onboarding.managed_file_asset set confirmed_header_hash=? where asset_id=?")
+        .param(hashes.of(java.util.List.of("other"))).param(asset).update()).isOne();
+    var page=files.previewColumns(asset,profile,"city","alice",null,0,1,null);
+    assertThat(page).containsEntry("headerConfirmationRequired",true).doesNotContainKey("schemaHash");
+    assertThat(page.get("columns").toString()).doesNotContain("name=");
   }
 
   @AfterEach void close() { if (fixture!=null) fixture.close(); }

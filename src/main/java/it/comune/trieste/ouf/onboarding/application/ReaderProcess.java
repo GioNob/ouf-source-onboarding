@@ -12,7 +12,8 @@ final class ReaderProcess {
   static final Semaphore SLOT=new Semaphore(1);
   interface Exchange<T> { T read(Process child) throws Exception; }
 
-  static <T> T run(Class<?> worker,long timeoutMillis,Exchange<T> exchange,Supplier<DomainFailure> stoppedError) {
+  static <T> T run(Class<?> worker,long timeoutMillis,Exchange<T> exchange,
+                   Supplier<DomainFailure> stoppedError,Supplier<DomainFailure> timeoutError) {
     var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),
         "-Xmx320m","-XX:MaxDirectMemorySize=32m","-XX:MaxMetaspaceSize=96m","-XX:ActiveProcessorCount=2",
         "-XX:+ExitOnOutOfMemoryError","-XX:-UsePerfData","-XX:+DisableAttachMechanism","-Djava.awt.headless=true",
@@ -37,7 +38,9 @@ final class ReaderProcess {
     } catch (ExecutionException failed) {
       if (failed.getCause() instanceof DomainFailure known) throw known;
       throw stoppedError.get();
-    } catch (IOException | TimeoutException stopped) {
+    } catch (TimeoutException expired) {
+      throw timeoutError.get();
+    } catch (IOException stopped) {
       throw stoppedError.get();
     } finally {
       if (child != null && child.isAlive()) child.destroyForcibly();

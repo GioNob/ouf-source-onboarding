@@ -101,7 +101,7 @@ test('con Tab e Invio controllo le esclusioni e annullo solo la scelta manuale',
       assert.fail('Comando non raggiungibile con Tab');
     };
     assert.equal(await page.getByRole('button',{name:'Togli da internet'}).count(),0);
-    await page.getByText('Apri «Righe escluse» prima di approvare.').waitFor();
+    await page.locator('#internet-status').filter({hasText:'Apri «Righe escluse» prima di approvare.'}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Pubblica su internet'}).count(),0);
     await enter('Righe escluse');
     await page.getByText('Escluse prima, non trovate in questo caricamento').waitFor();
@@ -138,7 +138,7 @@ test('proposte, nomi accessibili e rimozione prima della pubblicazione',async t=
     async function load() {
       await page.goto('https://ths.test/?practice=00000000-0000-4000-8000-000000000001');
       await page.addScriptTag({content:asset('session.js').toString()+'\n;\n'+asset('open-data.js').toString()});
-      await page.getByRole('button',{name:'Aggiorna lo stato'}).waitFor({timeout:3000});
+      await page.locator('#open-data').getByRole('button',{name:'Aggiorna lo stato'}).waitFor({timeout:3000});
     }
     await load();
     await t.test('nomi nel file',async()=>{

@@ -33,9 +33,9 @@ final class CsvVersionDestinations {
         && grants.authorizeActive(actor,resource,PREPARE,"COMMAND",Instant.now()).allowed();
   }
 
-  private static final String OWNED=VisibilityStore.PUBLICATION+"""
+  private static final String LISTED=VisibilityStore.PUBLICATION+"""
       join ouf_onboarding.csv_review rv on rv.practice_id=p.practice_id and rv.challenge_id=x.challenge_id
-      join ouf_onboarding.csv_comparison j on j.practice_id=p.practice_id and j.revision=rv.revision
+      left join ouf_onboarding.csv_comparison j on j.practice_id=p.practice_id and j.revision=rv.revision
         and j.tenant_id=p.tenant_id and j.source_id=p.source_id
       join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id and o.bundle_ref=b.bundle_ref
       join ouf_onboarding.managed_file_asset a on a.asset_id=p.asset_id and a.tenant_id=p.tenant_id
@@ -46,9 +46,12 @@ final class CsvVersionDestinations {
         and not exists(select from ouf_onboarding.csv_visibility z where z.tenant_id=p.tenant_id
           and z.source_id=p.source_id and (z.journal->'state'->>'withdrawn')='true')
       """+VisibilityStore.ACTIVE;
+  private static final String OWNED=LISTED+" and j.practice_id is not null ";
+
+  record Entry(String source,ObjectNode item) {}
 
   /**
-   * MCP and THS receive the display name, the exact REPLACE selector and what tells two lists with the same name apart:
+   * Older lists have only a name and a reason. Versioned lists include the exact REPLACE selector and
    * since when the current version is visible, and how many of its rows are. The kept ones are visible too.
    */
   ArrayNode list(PrincipalContext actor) {
@@ -56,18 +59,21 @@ final class CsvVersionDestinations {
     if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || !actor.scopes().contains(PREPARE)) return out;
     var entries=db.sql("""
         select p.source_id,p.practice_id,b.bundle_ref,a.display_name,coalesce(x.visible_at,o.created_at),
-          (o.artifact::jsonb->>'represented')::bigint+(j.checkpoint::jsonb#>>'{result,counts,kept}')::bigint
-        """+OWNED+" order by p.source_id")
+          (o.artifact::jsonb->>'represented')::bigint+(j.checkpoint::jsonb#>>'{result,counts,kept}')::bigint,
+          j.practice_id is null
+        """+LISTED+" order by p.source_id")
         .param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
         .query((r,i)->{
           var item=JSON.createObjectNode().put("name",Objects.toString(r.getString(4),"Pubblicazione"));
-          item.putObject("destination").put("mode","REPLACE").put("sourceId",r.getString(1))
+          String source=r.getString(1);
+          if(r.getBoolean(7)) return new Entry(source,item.put("reasonCode","CSV_BEFORE_VERSIONS"));
+          item.putObject("destination").put("mode","REPLACE").put("sourceId",source)
               .put("basePracticeRef",r.getString(2)).put("basePublicationRef",r.getString(3));
           item.put("visibleSince",r.getTimestamp(5).toInstant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString())
               .put("visibleRows",r.getLong(6));
-          return item;
+          return new Entry(source,item);
         }).list();
-    for(var entry:entries) if(allowed(actor,entry.at("/destination/sourceId").asText())) out.add(entry);
+    for(var entry:entries) if(allowed(actor,entry.source())) out.add(entry.item());
     return out;
   }
 

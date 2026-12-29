@@ -251,7 +251,7 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     RowCsvAccessTest.restrict(p.basis);
     var offers=RowCsvMeaningsTest.offers(p.basis);
     proposal.set("meaningOffers",offers);
-    assertThat(csv.propose(()->p.user,p.scope,1,proposal)).containsEntry("state","VERIFYING");
+    assertThat(csv.propose(()->p.user,p.scope,1,ChatUnitFixture.proposal(proposal))).containsEntry("state","VERIFYING");
     assertThat(afterProposal(p)).containsEntry("state","IN_REVIEW");
     return RowCsvMeaningsTest.command(offers).put("configurationHash",(String)p.review.get("configurationHash"))
         .put("expectedVersion",(int)p.review.get("version"));

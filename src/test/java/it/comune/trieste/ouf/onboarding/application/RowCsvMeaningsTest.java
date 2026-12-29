@@ -262,6 +262,7 @@ class RowCsvMeaningsTest {
     var part=option(basis.at("/plan/leaves/1"));
     var leaf=part.withObject("/leaf");
     leaf.withObject("/target").put("propertyIri","urn:property:other");
+    RowCsvReaderProofs owner=null;
     switch (example) {
       case "path","shared" -> {
         addPath(part,basis);
@@ -269,6 +270,11 @@ class RowCsvMeaningsTest {
       }
       case "integer","date" -> {
         boolean integer="integer".equals(example);
+        var csv="sigla,titolo\nA,"+(integer?"42":"2026-01-02")+"\n";
+        owner=RowCsv.prove("fixture",basis.at("/source/unitProfileRef"),"1",",",
+            csv.getBytes(java.nio.charset.StandardCharsets.UTF_8),RowCsvReaderProofs.V1);
+        basis.set("source",CodelistChatProjection.source(owner.source()));
+        RowCsvReaderBinding.references(basis);
         leaf.put("reader",integer?"INTEGER_V1":"DATE_ISO_V1");
         leaf.putArray("evidenceRefs").add("file").add(RowCsvReaderBinding.MARKER).add("assessment-1").add("reader-1");
         var proofs=part.withArray("evidence");
@@ -278,6 +284,7 @@ class RowCsvMeaningsTest {
             case "reader-1" -> "http://www.w3.org/2001/XMLSchema#"+(integer?"integer":"date");
             default -> "urn:assessment";
           });
+        RowCsvReaderBinding.references(part);
       }
       case "vocabulary" -> {
         var proposal=CodelistCsvV2Test.proposal(CodelistCsvV2Test.vector("11-observed").at("/published/rule"));
@@ -301,7 +308,7 @@ class RowCsvMeaningsTest {
     if ("shared".equals(example)) input.withObject("/columns/2").set("optionId",offers.at("/columns/2/options/1/optionId"));
     var before=hash(basis);
     var original=hash(offers);
-    RowCsvMeanings.validate(basis,offers);
+    RowCsvMeanings.validate(basis,offers,owner);
     var choices=parseChoice(input).columns();
     var next=RowCsvMeanings.compose(basis,offers,choices,JSON.createObjectNode());
     assertThat(hash(basis)).isEqualTo(before);

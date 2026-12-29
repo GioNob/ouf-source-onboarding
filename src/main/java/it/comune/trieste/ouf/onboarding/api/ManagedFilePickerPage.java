@@ -4,6 +4,7 @@ import java.io.IOException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileContentInspector;
 import it.comune.trieste.ouf.onboarding.application.ExcelTables;
+import it.comune.trieste.ouf.onboarding.application.CsvLimits;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import org.springframework.http.CacheControl;
@@ -77,13 +78,7 @@ public class ManagedFilePickerPage {
   @GetMapping("/trusted-human/managed-files/")
   public ResponseEntity<byte[]> page(HttpServletRequest request) throws IOException {
     requireSession(request);
-    return asset("managed-file-picker.html", MediaType.TEXT_HTML);
-  }
-
-  @GetMapping("/trusted-human/managed-files/picker.js")
-  public ResponseEntity<byte[]> script(HttpServletRequest request) throws IOException {
-    requireSession(request);
-    return asset("managed-file-picker.js", MediaType.valueOf("text/javascript"));
+    return asset("managed-file-picker.html", MediaType.TEXT_HTML, inspector, json);
   }
 
   @GetMapping("/trusted-human/managed-files/session")
@@ -133,6 +128,12 @@ public class ManagedFilePickerPage {
     var principal = requireSession(request);
     if (handoff != null) handoffs.checkUpload(handoff,principal.tenantId(),principal.subjectId());
     var format = inspector.uploadFormat(request.getContentType());
+    if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
+      try (var source=request.getInputStream()) {
+        byte[] bytes=verifiedBody(source,request.getContentLengthLong(),format,inspector);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("columns",inspector.csvHeader(bytes)));
+      }
+    }
     if (!format.excel()) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
     try (var reader=inspector.excel().reserve();var source = request.getInputStream()) {
       byte[] bytes = verifiedBody(source,request.getContentLengthLong(),format,inspector);
@@ -146,7 +147,7 @@ public class ManagedFilePickerPage {
   }
 
   /** Browser session adapter; invokes the one existing Gateway upload API. */
-  @PostMapping(path="/trusted-human/managed-files/upload",params="!preview")
+  @PostMapping(path="/trusted-human/managed-files/upload",params={"!preview","!profileId"})
   public ResponseEntity<Map<String,String>> upload(HttpServletRequest request,
       @RequestHeader("X-Content-SHA256") String hash,
       @RequestParam(value="handoff",required=false) UUID handoff) throws IOException {
@@ -158,6 +159,8 @@ public class ManagedFilePickerPage {
     inspector.checkSize(format, declaredSize);
     if (declaredSize == 0 || !hash.matches("sha256:[0-9a-f]{64}"))
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "UPLOAD_METADATA_INVALID");
+    if (ManagedFileContentInspector.CSV.equals(format.mediaType()) && !hash.equals(request.getHeader("X-Confirmed-CSV")))
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
     if (handoff != null) handoffs.checkUpload(handoff, principal.tenantId(), principal.subjectId());
     var auth = SecurityContextHolder.getContext().getAuthentication();
     if (!(auth instanceof OAuth2AuthenticationToken session))
@@ -175,10 +178,17 @@ public class ManagedFilePickerPage {
       PrincipalContext principal,ManagedFileContentInspector.Format format,OAuth2AuthorizedClient client,
       String choice,long declaredSize) throws IOException {
     String names=request.getHeader(ManagedFileStagingApi.NAMES);
-    if (names!=null && (!format.excel() || !names.matches("[!-~]{1,4096}"))) throw ExcelTables.Failure.CHOICE.error();
+    if (!format.excel() && (names!=null || choice!=null)) throw ExcelTables.Failure.WRONG_FORMAT.error();
+    if (names!=null && !names.matches("[!-~]{1,4096}")) throw ExcelTables.Failure.NAMES.error();
     byte[] verified;
     try (var source = request.getInputStream()) {
       verified = verifiedBody(source, declaredSize, format, inspector);
+    }
+    java.util.List<String> csvHeader=null;
+    if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
+      if (!hash.equals(ExcelTables.digest(verified)))
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
+      csvHeader=inspector.csvHeader(verified);
     }
     String direct = request.getHeader("X-Upload-Receipt");
     if (direct != null) {
@@ -225,6 +235,10 @@ public class ManagedFilePickerPage {
         if (direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
         return busy(connection.getHeaderField("Retry-After"),format);
       }
+      if (format.excel() && code==422) {
+        var refusal=excelRefusal(connection.getErrorStream());
+        if (refusal!=null) return ResponseEntity.status(422).cacheControl(CacheControl.noStore()).body(refusal);
+      }
       if (code != 201)
         throw new ResponseStatusException(HttpStatus.valueOf(code >= 400 && code < 600 ? code : 502), "GATEWAY_UPLOAD_REJECTED");
       try (InputStream body = connection.getInputStream()) {
@@ -237,6 +251,8 @@ public class ManagedFilePickerPage {
           throw new IOException("Gateway upload result missing GeoPackage");
         var id = result.path("asset_id").asText();
         if (!id.matches("[0-9a-f-]{36}")) throw new IOException("Gateway upload result missing asset ID");
+        if (format.excel() || csvHeader!=null)
+          handoffs.confirmHeader(UUID.fromString(id),principal.tenantId(),principal.subjectId(),hash,csvHeader);
         if (handoff != null) handoffs.complete(handoff, UUID.fromString(id), principal.tenantId(), principal.subjectId());
         var response=new java.util.LinkedHashMap<String,String>();
         response.put("assetId",id);
@@ -249,6 +265,25 @@ public class ManagedFilePickerPage {
       }
     } finally {
       connection.disconnect();
+    }
+  }
+
+  Map<String,String> excelRefusal(InputStream body) throws IOException {
+    if (body==null) return null;
+    try (body) {
+      byte[] bytes=body.readNBytes(4097);
+      if (bytes.length>4096) return null;
+      var problem=json.readTree(bytes);
+      if (problem==null) return null;
+      String code=problem.path("code").asText();
+      String detail=problem.path("detail").asText();
+      if ("ONB_FILE_LIMIT_EXCEEDED".equals(code) && CsvLimits.refused(detail))
+        return Map.of("code",code,"limit","csv.counts","detail",detail);
+      for (var failure:ExcelTables.Failure.values())
+        if (code.equals("ONB_EXCEL_"+failure.name())) return Map.of("code",code,"detail",failure.error().getMessage());
+      return null;
+    } catch (com.fasterxml.jackson.core.JsonProcessingException malformed) {
+      return null;
     }
   }
 
@@ -279,7 +314,7 @@ public class ManagedFilePickerPage {
     return bytes;
   }
 
-  private ResponseEntity<byte[]> asset(String name, MediaType type) throws IOException {
+  static ResponseEntity<byte[]> asset(String name, MediaType type, ManagedFileContentInspector inspector, ObjectMapper json) throws IOException {
     byte[] body = ThsAssets.read(name);
     if (type.equals(MediaType.TEXT_HTML)) {
       // Extensions and MIME values come exclusively from the closed format registry.

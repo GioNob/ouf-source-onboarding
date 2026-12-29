@@ -199,7 +199,16 @@ class CodelistExchangeTest {
     var basis=body("PROPOSE","request").at("/Arguments/basis");
     assertEquals(hash(basis),body("SUMMARY","response").get("basisHash").asText());
     var model=body("CHECK_I","request").at("/evidence/model");
-    assertEquals(basis.get("source"),CodelistChatProjection.source(model.get("source")));
+    ObjectNode legacy=basis.get("source").deepCopy();
+    assertEquals(model.at("/source/observed/rowCount"),legacy.at("/observed/rowCount"));
+    ObjectNode counts=model.at("/source/observed/columns").deepCopy();
+    counts.forEach(column->((ObjectNode)column).remove("frequenciesHash"));
+    assertEquals(counts,legacy.at("/observed/columns"));
+    legacy.remove("observed");
+    legacy.at("/projection/columns").forEach(column->((ObjectNode)column).remove("nullable"));
+    legacy.put("schemaHash","sha256:38197c4bfbd72e0384e2e45a1f7e272421bd0b8946cde4d19f6de6fb1647c9ee");
+    legacy.withObject("/unitProfileRef").put("schemaHash","sha256:50e545c516cb65099a6a1a3572bfb53989b72c3847444c2f1565c325af929663");
+    assertEquals(legacy,CodelistChatProjection.source(model.get("source")));
     var reply=body("VERIFY_FINAL","response");
     var request=body("VERIFY_FINAL","request");
     var page=body("VERIFY_PAGE","request");

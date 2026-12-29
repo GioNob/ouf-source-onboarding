@@ -32,12 +32,16 @@ class RowCsvAccessTest {
     sent.set("source",CodelistChatProjection.source(origin.get("source")));
     sent.withObject("/plan/change").put("previousBasisHash",previous);
     CodelistPractice.reset(sent);
+    var privateHash=hash(sent);
+    RowCsvReaderBinding.references(sent);
     var opened=RowCsvAccess.revise(origin,cmd,JSON.createObjectNode());
     var expected=sent.deepCopy().put("revision",3L);
     expected.withObject("/plan").remove("change");
     var selected=(ObjectNode)expected.at("/plan/leaves/1");
     selected.put("dataAccessLabel","OPEN").put("accessReason","Apertura esplicita in THS.");
     assertThat(RowCsvAccess.proposalHash(origin,hash(sent),previous,cmd,opened)).isEqualTo(hash(expected));
+    assertThatThrownBy(()->RowCsvAccess.proposalHash(origin,privateHash,previous,cmd,opened))
+        .isInstanceOf(IllegalArgumentException.class);
     var correction=opened.deepCopy().put("revision",4);
     var change=correction.withObject("/plan/change").put("previousRevision",3)
         .put("previousBasisHash",hash(expected)).put("kind","ERROR");
@@ -76,6 +80,30 @@ class RowCsvAccessTest {
   ObjectNode propose() {
     return RowDraft.first(UUID.fromString(basis.get("analysisId").asText()),vector.get("pin"),basis.get("source"),basis,null);
   }
+  @Test void chatRevisionsRestoreTheExactOwnerBasisBeforeVerification() {
+    var source=basis.required("source");
+    ObjectNode prior=null;
+    String previousHash=null;
+    for (var round:vector.required("rounds")) {
+      ObjectNode proposal=round.required("proposal").deepCopy();
+      var expected=proposal.withObject("/basis");
+      restrict(expected);
+      ((ObjectNode)expected.at("/evidence/0")).set("detail",source.at("/observed/fileHash"));
+      if (prior!=null) expected.withObject("/plan/change").put("previousBasisHash",hash(prior));
+      var sent=ChatUnitFixture.proposal(proposal).withObject("/basis");
+      assertThat(sent.get("source").has("observed")).isFalse();
+      assertThat(sent.at("/evidence/0").has("detail")).isFalse();
+      if (prior!=null) sent.withObject("/plan/change").put("previousBasisHash",previousHash);
+      var digest=hash(sent);
+      RowCsvReaderBinding.restore(sent,source,null);
+      if (prior!=null) CodelistPractice.previousHash(sent,prior,previousHash);
+      prior=RowDraft.first(UUID.fromString(sent.required("analysisId").asText()),vector.required("pin"),source,sent,prior);
+      assertThat(prior).isEqualTo(expected);
+      assertThat(hash(prior)).isNotEqualTo(digest);
+      previousHash=digest;
+    }
+  }
+
   @Test void restrictedProposalAndEvidence() {
     assertThat(propose()).isEqualTo(basis);
     assertThat(RowCsvFiles.columns(basis,vector.get("csv").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8))).isNotEmpty();

@@ -110,17 +110,19 @@ record CsvMeaningHistory(JdbcClient db) {
               where x.practice_id=m.practice_id and m.version=any(x.commands))
           order by m.version desc limit 1
         """).param("p",practice).param("origin",plan.origin()).param("r",revision).query((r,i)->{
-          var choices=document(r.getString(2)).get("columns");
-          // Never describe a provisional exclusion as the person's previous selection.
-          if (RowCsvMeanings.carry(plan.offers(),choices,document(r.getString(3))).size()!=choices.size()) return null;
-          var result=JSON.createObjectNode().put("originRevision",plan.origin())
-              .put("originBasisHash",hash(document(r.getString(1)))).put("revision",revision)
-              .put("basisHash",hash(plan.basis()));
-          result.set("basis",plan.basis());
-          var columns=result.putArray("columns");
-          for (var c:choices) columns.add(((ObjectNode)c).without("checked"));
-          return result;
+          return change(plan,revision,document(r.getString(1)),document(r.getString(2)).get("columns"),document(r.getString(3)));
         }).optional();
+  }
+
+  static ObjectNode change(Plan plan,int revision,JsonNode original,JsonNode choices,JsonNode previous) {
+    // Never describe a provisional exclusion as the person's previous selection.
+    if (RowCsvMeanings.carry(plan.offers(),choices,previous).size()!=choices.size()) return null;
+    var result=JSON.createObjectNode().put("originRevision",plan.origin())
+        .put("originBasisHash",hash(original)).put("revision",revision).put("basisHash",hash(plan.basis()));
+    result.set("basis",plan.basis());
+    var columns=result.putArray("columns");
+    for (var c:choices) columns.add(((ObjectNode)c).without("checked"));
+    return result;
   }
 
   /** The automatic recheck, when no complete selection of the person still holds. */

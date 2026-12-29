@@ -30,12 +30,14 @@ const pages={
 };
 
 // No browser, sockets or services. Run each shipped script against the same controlled DOM and clock.
-async function surface(name,search) {
+async function surface(name,search,initialAnswer) {
   const [query,fixture,write]=pages[name], nodes={},listeners={},timers=new Map(),storage=new Map(),calls=[];
-  let now=100000,clock,answer=()=>fixture;
+  let now=100000,clock,answer=initialAnswer??(()=>fixture);
   class Element {
     constructor(tag) {
-      Object.assign(this,{tag,children:[],style:{},dataset:{},disabled:false,value:'',checked:false,isConnected:true,
+      // A browser exposes the style property names through read-only numeric indices.
+      const style=Object.defineProperty({},'0',{enumerable:true,get:()=>Object.keys(style)[1]});
+      Object.assign(this,{tag,children:[],style,dataset:{},disabled:false,value:'',checked:false,isConnected:true,
         textContent:'',validity:{valid:true},classList:{add(){},toggle(){},remove(){}}});
     }
     append(...items){for(const item of items){item.parentNode=this;this.children.push(item);}}
@@ -79,8 +81,9 @@ async function surface(name,search) {
     setInterval(fn){clock=fn;return fn;},clearInterval(){clock=null;},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout:fn=>timers.delete(fn),
     async fetch(path,options={}){
-      calls.push({path,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
-      const result=path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',items:[]}:
+      const csvPreview=name==='managed-file-picker' && path.includes('upload?preview=1');
+      calls.push({path,csvPreview,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
+      const result=csvPreview?{columns:['id']}:path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
         path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
       return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     }};
@@ -164,6 +167,45 @@ for(const name of Object.keys(pages)) test(name+' · stato × comando, tastiera,
   assert.equal(p.calls.filter(c=>c.method!=='GET'&&!c.path.endsWith('/preview')).length,0);
 });
 
+async function showCsvBeforeConfirmation(p) {
+  assert.equal(p.dispatch('submit',p.get('upload')),true);
+  for(let i=0;i<30 && p.write().textContent!=='Conferma e carica';i++) await tick();
+  assert.equal(p.write().textContent,'Conferma e carica');
+  assert.equal(p.get('csvHeader').children[0].textContent,'id');
+  assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,0);
+}
+
+test('allegato in chat · un solo gesto, nessun invio del file e rilettura dopo risposta persa',async()=>{
+  const search='?assetId='+id+'&profileId='+id;
+  const fingerprint='sha256:'+'1'.repeat(64);
+  let confirmed=false;
+  const p=await surface('managed-file-picker',search,(path,options)=>{
+    if (options.method==='POST') {
+      assert.equal(path,'/trusted-human/managed-files/upload'+search);
+      assert.equal(options.body,undefined);
+      assert.equal(options.headers['X-Confirmed-CSV'],fingerprint);
+      assert.equal(options.headers[csrf.csrfHeader],csrf.csrfToken);
+      confirmed=true;
+      throw new TypeError('risposta persa');
+    }
+    assert.equal(path,'/trusted-human/managed-files/session'+search);
+    return {...csrf,header:{confirmed,columns:['Mario','Rossi'],fingerprint}};
+  });
+  assert.equal(p.calls.length,1);
+  assert.equal(p.get('file').disabled,true);
+  assert.deepEqual(p.get('csvHeader').children.map(n=>n.textContent),['Mario','Rossi']);
+  assert.equal(p.session.state,'person');
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,0);
+  assert.equal(p.dispatch('submit',p.get('upload')),true);
+  assert.equal(p.dispatch('submit',p.get('upload')),false);
+  await tick();
+  assert.equal(confirmed,true);
+  assert.equal(p.session.state,'finished');
+  assert.equal(p.get('csvHeader').children.length,0);
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.at(-1).method,'GET');
+});
+
 for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta persa',async()=>{
   const p=await surface(name);
   p.valid();
@@ -176,6 +218,7 @@ for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta per
   const action=['file-expiry','certificate-settings'].includes(name)?p.get('save'):p.write();
   const form={'managed-file-picker':'upload','ingestion-run-recovery':'#decision form',r2f:'decision'}[name];
   const send=()=>form?p.dispatch('submit',p.get(form)):p.dispatch('click',action);
+  if(name==='managed-file-picker') await showCsvBeforeConfirmation(p);
   const start=p.calls.length;
   let reject;
   p.answer((path,options)=>options.method==='POST' ? new Promise((_,fail)=>reject=fail) : pages[name][1]);
@@ -184,13 +227,13 @@ for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta per
   assert.equal(send(),false);
   for(let i=0;i<20 && !reject;i++)await tick();
   assert.ok(reject,'invio atteso');
-  const posts=()=>p.calls.slice(start).filter(c=>c.method==='POST'&&!c.path.endsWith('/preview')).length;
+  const posts=()=>p.calls.slice(start).filter(c=>c.method==='POST'&&!c.csvPreview&&!c.path.endsWith('/preview')).length;
   assert.equal(posts(),1);
   reject(new TypeError('risposta persa'));
   await tick();
   assert.equal(posts(),1);
   const writes=p.calls.slice(start);
-  assert.ok(writes.slice(writes.findIndex(c=>c.method==='POST')+1).some(c=>c.method==='GET'),'rilettura dopo la risposta persa');
+  assert.ok(writes.slice(writes.findIndex(c=>c.method==='POST'&&!c.csvPreview)+1).some(c=>c.method==='GET'),'rilettura dopo la risposta persa');
 });
 
 test('fine della lavorazione internet · restano lettura e protezione, poi torna la decisione',async()=>{
@@ -219,10 +262,12 @@ test('la ricevuta del caricamento torna dopo la perdita della risposta',async()=
     if (options.method==='POST') { staged=true; throw new TypeError('risposta persa'); }
     return {...csrf,uploadStatus:staged?'STAGED':'PENDING'};
   });
+  await showCsvBeforeConfirmation(p);
   p.dispatch('submit',p.get('upload'));
   for(let i=0;i<30 && p.session.state!=='finished';i++)await tick();
   assert.equal(p.get('status').textContent,'File caricato.');
-  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.filter(c=>c.csvPreview).length,1);
+  assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,1);
   assert.equal(p.write().disabled,true);
 });
 
@@ -240,12 +285,14 @@ test('anche un file scelto senza link di chat ha una ricevuta verificabile',asyn
     if (options.method==='POST') { receipt=options.headers['X-Upload-Receipt']; throw new TypeError('risposta persa'); }
     return receipt && path.endsWith('?receipt='+receipt) ? {...csrf,uploadStatus:'STAGED',assetId:id} : csrf;
   });
+  await showCsvBeforeConfirmation(p);
   p.dispatch('submit',p.get('upload'));
   for(let i=0;i<30 && !receipt;i++)await tick();
   await tick();
   assert.ok(receipt);
   assert.match(p.get('result').textContent,new RegExp(id));
-  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.filter(c=>c.csvPreview).length,1);
+  assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,1);
 });
 
 test('il ritiro prevale su una lettura iniziata prima di Togli da internet',async()=>{
@@ -268,4 +315,96 @@ test('il ritiro prevale su una lettura iniziata prima di Togli da internet',asyn
   await Promise.all([pending,stop]);
   assert.match(p.get('internet-status').textContent,/tolto da internet/);
   assert.equal(p.find('Togli da internet'),undefined);
+});
+
+test('dopo un 401 senza scadenza esplicita la visibilità si può rileggere',async()=>{
+  const p=await surface('published-data');
+  p.answer((path,options)=>options.method==='POST'?401:visibility);
+  p.dispatch('click',p.write());
+  await tick();
+  assert.equal(p.session.state,'verify');
+  await p.session.refresh();
+  assert.equal(p.session.state,'person');
+  assert.equal(p.write().disabled,false);
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('la protezione segue lo stato del file anche a parità di bozza',async()=>{
+  const p=await surface('open-data');
+  p.answer(()=>({...internet,publishing:false,state:{status:'OFF',draft:internet.state.draft}}));
+  await p.session.refresh();
+  assert.equal(!!p.find('Togli da internet'),false);
+  p.answer(()=>internet);
+  await p.session.refresh();
+  assert.equal(p.find('Togli da internet')?.disabled,false);
+});
+
+test('il modulo conserva le scelte e permette di togliere il file durante una nuova pubblicazione',async()=>{
+  const p=await surface('open-data');
+  const off={...internet,publishing:false,cardHash:null,state:{status:'OFF'}};
+  p.answer(()=>off);
+  await p.session.refresh();
+  const field=p.find('Titolo').querySelector('input');
+  field.value='Scelta locale';
+  p.answer(()=>({...off,publishing:true,pending:true}));
+  await p.session.refresh();
+  assert.equal(p.session.state,'working');
+  assert.equal(p.find('Togli da internet')?.disabled,false);
+  assert.equal(p.find('Titolo').querySelector('input').value,'Scelta locale');
+  p.answer(()=>off);
+  await p.session.refresh();
+  assert.equal(!!p.find('Togli da internet'),false);
+  assert.equal(p.find('Titolo').querySelector('input').value,'Scelta locale');
+});
+
+test('la risposta persa durante un aggiornamento non ripete la decisione sui permessi',async()=>{
+  const p=await surface('permissions');
+  let fail;
+  p.answer((path,options)=>options.method==='POST'?new Promise((_,reject)=>fail=reject):pages.permissions[1]);
+  p.dispatch('click',p.write());
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  fail(new TypeError('risposta persa'));
+  await tick();
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.session.state,'person');
+  assert.equal(p.write().disabled,false);
+});
+
+test('una risposta persa lascia la scelta sulla riga della stessa bozza',async()=>{
+  const p=await surface('open-data');
+  p.dispatch('click',p.find('Lascia fuori'));
+  p.answer((path,options)=>{
+    if (options.method==='POST') throw new TypeError('risposta persa');
+    return internet;
+  });
+  await p.find('Aggiorna la bozza').onclick();
+  await tick();
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/prepare')).length,1);
+  assert.ok(p.find('Aggiorna la bozza'));
+  assert.equal(!!p.find('Pubblica su internet'),false);
+});
+
+test('la lettura dell’anteprima non riattiva le decisioni durante la consegna',async()=>{
+  const p=await surface('open-data');
+  p.dispatch('click',p.find('Lascia fuori'));
+  p.answer(()=>({...internet,pending:true}));
+  await p.session.refresh();
+  assert.equal(p.session.state,'working');
+  await p.find('Vedi il file').onclick();
+  assert.equal(p.session.state,'working');
+  assert.equal(p.write().disabled,true);
+  assert.equal(p.find('Togli da internet').disabled,false);
+  p.answer(()=>internet);
+  await p.session.refresh();
+  assert.equal(p.find('Aggiorna la bozza').disabled,false);
+});
+
+test('la rilettura dei certificati non trasforma valori non toccati in modifiche',async()=>{
+  const p=await surface('certificate-settings');
+  const page=pages['certificate-settings'][1].page;
+  const from={defaults:{},rows:{}};
+  const to={defaults:{days:30},rows:{}};
+  p.answer(()=>({...csrf,page:{...page,changes:[{from,to,version:1}]}}));
+  await p.session.refresh();
+  assert.equal(p.get('general').querySelector('input').value,'30');
 });

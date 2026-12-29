@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.application;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowCsvReaderProofs.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.*;
 
 /** Verify local facts. Semantic owns the opaque assessment binding and must attest this exact basis. */
@@ -36,6 +37,59 @@ final class RowCsvReaderBinding {
   static String contract(JsonNode model) {
     for (var item:model.path("evidence")) if (MARKER.equals(item.path("id").asText())) return item.path("ref").asText();
     return "";
+  }
+
+  static void restore(ObjectNode basis,JsonNode source,RowCsvReaderProofs proofs) {
+    require(CodelistChatProjection.source(source).equals(basis.get("source")),MISMATCH);
+    for (var item:basis.path("evidence")) {
+      String id=item.path("id").asText();
+      if ("file".equals(id) || MARKER.equals(id) || id.startsWith("reader-")) require(!item.has("detail"),MISMATCH);
+    }
+    basis.set("source",source);
+    complete(basis,proofs);
+  }
+
+  // MCP knows evidence IDs only. Resolve omitted details from the already bound owner
+  // document. Supplied details are never repaired. The normal verifier still checks all bindings.
+  static void complete(JsonNode basis,RowCsvReaderProofs proofs) {
+    for (var item:basis.path("evidence")) {
+      if (!(item instanceof ObjectNode entry) || entry.has("detail")) continue;
+      String id=entry.path("id").asText();
+      if ("file".equals(id)) entry.set("detail",basis.at("/source/observed/fileHash"));
+      else if (proofs!=null && MARKER.equals(id)) entry.put("detail",hash(proofs.transport()));
+      else if (proofs!=null && id.matches("reader-[0-9]{1,3}")) {
+        var proof=proofs.transport().path("columns").path(Integer.parseInt(id.substring(7)));
+        require(proof.has("columnHash"),MISMATCH);
+        entry.set("detail",proof.get("columnHash"));
+      }
+    }
+  }
+
+  // Validate a frozen alternative without changing its public optionId or its
+  // equality with the proposed evidence. The file proof is shared by all options.
+  static JsonNode optionProof(JsonNode item,RowCsvReaderProofs proofs,String marker,int ordinal,JsonNode leaf) {
+    var id=item.path("id").asText();
+    if (!MARKER.equals(id) && !id.startsWith("reader-")) return item;
+    var reader=Reader.named(leaf.path("reader").asText());
+    require(proofs!=null && !item.has("detail") && "DECLARED".equals(item.path("kind").asText())
+        && reader!=null && proofs.contract().readers().contains(reader),MISMATCH);
+    var copy=(ObjectNode)item.deepCopy();
+    if (MARKER.equals(id)) {
+      require(proofs.contract().id().equals(item.path("ref").asText()),MISMATCH);
+      return copy.put("detail",marker);
+    }
+    require(id.equals("reader-"+ordinal),MISMATCH);
+    var proof=proofs.transport().required("columns").required(ordinal);
+    eligible(proof,reader,item.path("ref").asText());
+    return copy.set("detail",proof.required("columnHash"));
+  }
+
+  static void references(JsonNode basis) {
+    for (var entry:basis.path("evidence")) {
+      String id=entry.path("id").asText();
+      if ("file".equals(id) || MARKER.equals(id) || id.matches("reader-[0-9]{1,3}"))
+        ((ObjectNode)entry).remove("detail");
+    }
   }
 
   static void verify(JsonNode model,RowCsvReaderProofs proofs) {

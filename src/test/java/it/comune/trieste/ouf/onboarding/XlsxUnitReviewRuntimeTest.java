@@ -65,18 +65,18 @@ class XlsxUnitReviewRuntimeTest {
     var pin=new SourceUnitProfiles.Reference(profile,((Number)unit.get("profileVersion")).intValue(),"sheet:0",(String)unit.get("schemaHash"));
     String semanticId="https://example.org/onto/Place",property="urn:fixture:name";
     var adopted=new ManagedFileExecutionProposal.SemanticBinding(semanticId,"1.0.0",UUID.randomUUID().toString(),UUID.randomUUID().toString());
-    var fields=List.of(new ManagedFileService.FieldDecision("codice","INCLUDE","OPEN",property,"IDENTITY",null,null,null),
-        new ManagedFileService.FieldDecision("aperta il","EXCLUDE","OPEN",null,null,null,null,null));
-    var draft=files.onboardIdempotent(null,null,source,"Edicole","Mapper",semanticId,List.of(semanticId+"@"+adopted.semanticVersion()),
-        List.of("codice"),fields,null,new OnboardingService.Actor(SUBJECT,"HUMAN_USER"),"create","create:xlsx",TENANT,null,null,null,null,pin);
-    UUID version=(UUID)draft.get("onboardingVersionId");
+    var fields=List.of(new ManagedFileService.FieldDecision("codice","INCLUDE","RESTRICTED",property,"IDENTITY",null,null,null),
+        new ManagedFileService.FieldDecision("aperta il","EXCLUDE","RESTRICTED",null,null,null,null,null));
+    var draft=files.onboard(null,null,source,"Edicole","Mapper",semanticId,List.of(semanticId+"@"+adopted.semanticVersion()),
+        List.of("codice"),fields,null,new OnboardingService.Actor(SUBJECT,"HUMAN_USER"),"create",TENANT,null,null,null,null,pin);
+    UUID version=(UUID)draft.get("onboarding_version_id");
     var signal=Map.of("id",property,"semanticRef",property+"@"+adopted.publicationSetId(),"comparator","TEXT_V1",
         "excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:signal");
     var rule=Map.of("id","name-rule","signalIds",List.of(property),"assertionRef","urn:fixture:rule");
     var identity=Map.of("ref","urn:fixture:identity","version","1","tenantId",TENANT,"sourceId",source,
         "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",List.of(signal),"sufficientRules",List.of(rule));
     var materialized=Map.of("sourceField",property,"propertyIri",property,"datatype","http://www.w3.org/2001/XMLSchema#string",
-        "accessLabel","OPEN","authorityOrder",List.of(source));
+        "accessLabel","RESTRICTED","authorityOrder",List.of(source));
     var udp=new LinkedHashMap<String,Object>(Map.of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1",
         "policyRef","urn:fixture:identity","governedIdentity",identity),"materialization",Map.of("policyRef","urn:fixture:authority",
         "properties",List.of(materialized),"bitemporalProperties",List.of(),"checkpointInterval",1)));
@@ -85,7 +85,7 @@ class XlsxUnitReviewRuntimeTest {
     var mapper=new PrincipalContext(SUBJECT,TENANT,PrincipalContext.ActorType.HUMAN,"test-mcp","test-acr","https://issuer.example","test-audience",
         Set.of(ManagedOnboardingReviewService.PREPARE,ManagedOnboardingReviewService.READ,"ouf.managed-source.onboarding.create","ouf.onboarding.configuration.write"),
         new PrincipalContext.IdentityClaims(Set.of(),"test-acr",Set.of(),null));
-    var review=reviews.prepare(mapper,new ManagedOnboardingReviewService.Prepare(source,version,0,"review:xlsx",proposal,null,pin),"prepare");
+    var review=reviews.prepare(mapper,new ManagedOnboardingReviewService.Prepare(source,version,0,"review:xlsx",proposal,null,it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.sheet(files,asset,profile,"sheet:0")),"prepare");
     assertThat(review).containsEntry("state","IN_REVIEW");
     var config=(Map<String,Object>)onboarding.version(source,version).get("configuration");
     var runtime=(Map<String,Object>)((Map<String,Object>)config.get("extractionProfile")).get("runtime");

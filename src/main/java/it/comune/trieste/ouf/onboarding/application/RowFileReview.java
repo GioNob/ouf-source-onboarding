@@ -65,7 +65,7 @@ class RowFileReview {
     var config=JSON.<JsonNode>valueToTree(version.get("configuration"));
     var scope=new Scope(practice,analysis);
     require("table:0".equals(pin.path("unitRef").asText()),"VALUE_EVIDENCE_MISSING");
-    var file=files.resolve(null,null,null,SourceUnitProfiles.Reference.parse(pin),tenant,actor.subjectId());
+    var file=files.resolve(null,null,null,SourceUnitProfiles.Reference.parse(pin),tenant,actor.subjectId(),false);
     var asset=files.asset(file.assetId());
     var src=rule.required("source");
     require("CSV".equals(src.path("mode").asText()) && source.equals(src.path("sourceId").asText())
