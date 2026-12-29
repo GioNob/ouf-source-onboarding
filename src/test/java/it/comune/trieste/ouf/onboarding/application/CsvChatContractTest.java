@@ -155,6 +155,19 @@ class CsvChatContractTest {
     }
     example("PIN_CHAT",variant,full.deepCopy(),pin);
     example("SOURCE_CHAT",variant,proofs==null?in.source():full.deepCopy().without(List.of("pin","metadata")),response);
+    if ("mixed".equals(variant)) {
+      var head=in.pin().deepCopy().put("practiceState","DRAFT");
+      head.putArray("evidenceHashes");
+      var responseForSemantic=RowCsvPractice.semanticPin(head.deepCopy(),in.source(),proofs,in.metadata());
+      head.set("readerProofs",proofs.transport());
+      var item=cases.addObject().put("route","PIN_SEMANTIC").put("variant",variant);
+      item.set("full",full);
+      var expected=item.putObject("expected");
+      expected.set("pin",head);
+      expected.set("csvPin",pin);
+      expected.set("csvSource",response);
+      assertEquals(expected,responseForSemantic);
+    }
   }
 
   private void vocabulary() throws Exception {

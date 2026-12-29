@@ -64,15 +64,21 @@ final class CodelistCheckpoint {
     return pin;
   }
 
-  ObjectNode reserve(ObjectNode request,ObjectNode technical,JsonNode profile,String batch,java.time.Instant expires) {
+  ObjectNode reserve(ObjectNode request,ObjectNode technical,CodelistFirstLot.Authority authority) {
+    var expires=authority.expires();
     request.put("operationId",key).put("expiresAt",expires.toString());
     require(db.sql("""
         update ouf_onboarding.codelist_preliminary set mandate_hash=:h,api_pin=:pin,api_batch=:b,api_profile_hash=:profile,
-          profile_id=:id,expires_at=:expires
+          profile_id=:id,expires_at=:expires,
+          api_mandate_ref=case when mandate_hash is null then :ref else api_mandate_ref end,
+          api_mandate_generation=case when mandate_hash is null then :generation else api_mandate_generation end
         where tenant_id=:t and operation_hash=:k and fence=:v and basis='FIRST_API_LOT'
-          and (mandate_hash is null or (mandate_hash=:h and api_pin=:pin and api_batch=:b and api_profile_hash=:profile))
+          and (mandate_hash is null or (mandate_hash=:h and api_pin=:pin and api_batch=:b and api_profile_hash=:profile
+            and expires_at=:expires and (api_mandate_ref is null or
+              (api_mandate_ref=:ref and api_mandate_generation=:generation))))
           and clock_timestamp()<:expires
-        """).param("h",hash(request)).param("pin",canonical(technical)).param("b",batch).param("profile",hash(profile))
+        """).param("h",hash(request)).param("pin",canonical(technical)).param("b",authority.batch()).param("profile",hash(authority.profile()))
+        .param("ref",authority.mandateRef()).param("generation",authority.mandateGeneration())
         .param("id",UUID.fromString(technical.at("/unitProfileRef/profileId").asText()))
         .param("expires",java.sql.Timestamp.from(expires)).param("t",tenant).param("k",key).param("v",fence)
         .update()==1,"CODELIST_MANDATE");

@@ -163,7 +163,8 @@ class RowCsvPersistenceTest {
         .isInstanceOf(DomainFailure.class);
     verify(semantic,times(1)).catalog(tenant);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PINNED").containsEntry("version",1);
-    pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    var discovery=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    pin=(ObjectNode)discovery.required("pin");
     var channel=mock(RowControlGateway.class);
     var route=new RowControlGateway.PreflightRoute(
         new RowPeriodicGrant.Profile("test-onboarding",hash(pin),RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin));
@@ -182,7 +183,12 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->csv.source(worker(RowCsvPractice.PIN),()->user,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.source(mcp(),()->user,profile,2)).isInstanceOf(DomainFailure.class);
     var expectedMetadata=info.getTags().contains("sharedJob")?SHARED_METADATA:Map.of();
-    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,expectedMetadata));
+    var compact=csv.pin(mcp(),()->user,profile,1);
+    assertThat(compact).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,expectedMetadata));
+    assertThat(compact.has("pin") || compact.has("csvSource") || compact.has("fileHash")).isFalse();
+    assertThat(discovery).hasSize(3);
+    assertThat(discovery.get("csvPin")).isEqualTo(compact);
+    assertThat(discovery.get("csvSource")).isEqualTo(csv.source(mcp(),()->user,profile,1));
     var other=new PrincipalContext("different",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",user.scopes());
     assertThatThrownBy(()->csv.source(mcp(),()->other,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.pin(mcp(),()->other,profile,1)).isInstanceOf(SecurityException.class);
@@ -205,7 +211,7 @@ class RowCsvPersistenceTest {
     when(semantic.jointCatalog(tenant,false,false)).thenReturn(release);
     var opened=csv.open(user,open,"create");
     assertThat(csv.open(user,open,"retry").get("onboardingVersionId")).isEqualTo(opened.get("onboardingVersionId"));
-    for (var pin:List.of(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1),csv.pin(mcp(),()->user,profile,1))) {
+    for (var pin:List.of(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin"),csv.pin(mcp(),()->user,profile,1))) {
       CodelistProfiles.requireVersion(pin,CodelistProfiles.V2);
       assertThat(pin.has("sourceCurrent") || pin.has("observedDate") || pin.has("confirmedDateField")).isFalse();
     }
@@ -219,7 +225,7 @@ class RowCsvPersistenceTest {
     when(semantic.jointCatalog(tenant,false,false)).thenThrow(new IllegalStateException("CATALOG_UNAVAILABLE")).thenReturn(release);
     assertThatThrownBy(()->csv.open(user,open,"create")).hasMessage("CATALOG_UNAVAILABLE");
     var opened=csv.open(user,open,"retry");
-    var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    var technical=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin");
     CodelistProfiles.requireVersion(technical,CodelistProfiles.V2);
     var compact=csv.pin(mcp(),()->user,profile,1);
     var stored=parse(db.sql("select document from ouf_onboarding.csv_pin where practice_id=:p and version=1")
@@ -408,7 +414,7 @@ class RowCsvPersistenceTest {
         .isInstanceOf(DomainFailure.class);
     assertThat(db.sql("select status from ouf_onboarding.approval_challenge where challenge_id=:c")
         .param("c",challenge).query(String.class).single()).isEqualTo("INVALIDATED");
-    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).get("generation")).isEqualTo(changed.generation());
+    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin").get("generation")).isEqualTo(changed.generation());
     verify(semantic,times(1)).codelistCsv(eq(tenant),any(),any());
   }
 
@@ -651,7 +657,7 @@ class RowCsvPersistenceTest {
     ((com.fasterxml.jackson.databind.node.ArrayNode)input.at("/basis/plan/leaves")).set(1,leaf);
     RowCsvAccessTest.restrict(input.withObject("/basis"));
     // Semantic reads the pin to search classes before anyone proposes a model.
-    var searching=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    var searching=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin");
     assertThat(searching.get("evidenceHashes")).isEmpty();
     assertThat(searching.get("practiceState").asText()).isEqualTo("DRAFT");
     // Another attempt is waiting for Semantic; an expired one was abandoned by a crash.
@@ -1949,7 +1955,7 @@ class RowCsvPersistenceTest {
   @Test void newPinKeepsRestrictedDefaultsWhenColumnEditingIsEnabledLater() {
     assertThat(pin.path("accessPolicyRef").textValue()).isEqualTo(RowV2.CSV_POLICY);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",true);
-    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1)).isEqualTo(pin);
+    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin")).isEqualTo(pin);
     assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,Map.of()));
   }
 
@@ -8201,12 +8207,15 @@ class RowCsvPersistenceTest {
             .advance(pending,hash(pending),0,"VERIFYING");
       }
       pin=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1,context);
-      assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1)).isEqualTo(pin);
+      var discovery=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+      assertThat(discovery.required("pin")).isEqualTo(pin);
+      assertThat(discovery.required("csvSource")).isEqualTo(envelope);
       assertThatThrownBy(()->csv.pin(mcp(),()->user,profile,1)).hasMessage(RowCsvReaderProofs.BINDING);
       assertThat(envelope.get("readerProofs")).isEqualTo(publicReaders(pin,envelope.get("source")));
       assertThat(pin.path("evidenceHashes").size()).isEqualTo(codes?1:0);
       var compact=csv.pin(mcp(),()->user,profile,1,context);
-      assertThat(compact.has("readerProofs") || compact.has("evidenceHashes")).isFalse();
+      assertThat(compact).isEqualTo(discovery.required("csvPin"));
+      assertThat(compact.has("pin") || compact.has("csvSource") || compact.has("readerProofs") || compact.has("evidenceHashes")).isFalse();
       assertThat(compact.has("fileHash")).isFalse();
       var evidence=(com.fasterxml.jackson.databind.node.ArrayNode)vector.at("/rounds/0/proposal/basis/evidence");
       ((ObjectNode)evidence.get(0)).set("detail",pin.get("fileHash"));
@@ -8643,7 +8652,7 @@ class RowCsvPersistenceTest {
       assertThatThrownBy(opening::get).hasCauseInstanceOf(DomainFailure.class);
     }
     var opened=csv.open(user,open,"same");
-    var current=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1);
+    var current=csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin");
     assertThat(current.path("generation")).isEqualTo(next.generation());
     assertThat(current.path("version").asInt()).isOne();
     assertThat(csv.open(user,open,"again")).isEqualTo(opened);
@@ -9371,7 +9380,7 @@ class RowCsvPersistenceTest {
     doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),anyBoolean());
     assertThatThrownBy(()->csv.attest(()->worker(RowModelService.ATTEST),scope,2,callback(0))).isInstanceOf(SecurityException.class);
     csv.invalidate(worker(RowModelService.INVALIDATE),next);
-    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).get("version").asInt()).isEqualTo(2);
+    assertThat(csv.pin(worker(RowCsvPractice.PIN),()->null,profile,1).required("pin").get("version").asInt()).isEqualTo(2);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","STALE");
     verify(semantic,times(1)).assess(eq(tenant),any());
   }

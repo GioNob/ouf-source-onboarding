@@ -111,6 +111,13 @@ final class PublishedReviewTerms {
       entry.put("publicationSetId",text(pin,"publicationSetId"));
       entry.put("labelIt",text(term.path("label"),"it"));
       entry.put("descriptionIt",text(term.path("description"),"it"));
+      for (String key:List.of("datatype","vocabularyRef"))
+        if (!text(term,key).isBlank()) entry.put(key,text(term,key));
+      var unit=term.path("unit");
+      if (!text(unit,"label").isBlank()) {
+        var measure=entry.putObject("unit").put("label",text(unit,"label"));
+        if (!text(unit,"iri").isBlank()) measure.put("iri",text(unit,"iri"));
+      }
       var publisher=text(term,"publisher");
       entry.put("publisher",publisher.isBlank()?text(term,"authority_ref"):publisher);
     }

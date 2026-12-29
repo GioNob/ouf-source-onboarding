@@ -147,6 +147,8 @@ public class RowModelApi {
       if (source==null || source.isBlank()) throw new SecurityException();
       var actor=serviceActor(request,probe?CodelistSource.PROBE:CodelistSource.MANDATE,source);
       return csvResponse(preliminary.answer(actor,body,probe));
+    } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException unavailable) {
+      return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).cacheControl(CacheControl.noStore()).build();
     } catch (SecurityException denied) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).cacheControl(CacheControl.noStore()).build();
     } catch (IllegalArgumentException invalid) {

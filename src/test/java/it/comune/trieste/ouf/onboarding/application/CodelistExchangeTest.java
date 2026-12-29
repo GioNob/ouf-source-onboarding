@@ -149,9 +149,9 @@ class CodelistExchangeTest {
     var until=Instant.now().plusSeconds(120);
     expected.put("expiresAt",until.toString());
     var api=new CodelistFirstLot.Authority("a".repeat(64),profile,pin.get("catalog"),pin.get("generation"),
-        expected.get("collection").asText(),expected.get("fieldsSha256").asText(),until);
+        expected.get("collection").asText(),expected.get("fieldsSha256").asText(),until,java.util.UUID.randomUUID(),1);
     var checkpoint=mock(CodelistCheckpoint.class);
-    when(checkpoint.reserve(any(),any(),eq(profile),eq(api.batch()),eq(until))).thenAnswer(call->{
+    when(checkpoint.reserve(any(),any(),eq(api))).thenAnswer(call->{
       assertEquals(profile,call.getArgument(1,ObjectNode.class));
       return call.getArgument(0,ObjectNode.class).put("operationId",operation).put("expiresAt",until.toString());
     });

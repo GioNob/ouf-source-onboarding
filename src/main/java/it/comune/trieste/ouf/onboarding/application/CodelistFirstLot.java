@@ -8,7 +8,7 @@ import java.util.*;
 /** A separate read scope with no ordinary grant, cursor or activation claim. */
 final class CodelistFirstLot {
   record Authority(String batch,JsonNode profile,JsonNode catalog,JsonNode generation,
-                   String collection,String fieldsSha256,java.time.Instant expires) {}
+                   String collection,String fieldsSha256,java.time.Instant expires,UUID mandateRef,long mandateGeneration) {}
 
   static ObjectNode read(RowSemantic gateway,ObjectNode context,JsonNode proposal,JsonNode source,String epoch,
       CodelistCheckpoint checkpoint,Authority api) {
@@ -38,7 +38,7 @@ final class CodelistFirstLot {
     for (String k:List.of("field","evidenceRef")) request.set(k,context.required(k));
     CodelistPractice.negotiate(request);
     request.set("proposal",proposal);
-    checkpoint.reserve(request,pin,api.profile(),api.batch(),api.expires());
+    checkpoint.reserve(request,pin,api);
     var answer=gateway.firstLot(context.required("tenant").asText(),request);
     CodelistPractice.requireProfile(answer);
     require(answer.size()==3 && hash(request).equals(answer.path("requestHash").asText())

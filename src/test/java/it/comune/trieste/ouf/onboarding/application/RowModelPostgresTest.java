@@ -8,6 +8,9 @@ import static org.mockito.Mockito.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.AuthorizationDecision;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.CapabilityDescriptor;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.Grant;
+import it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
@@ -851,7 +854,9 @@ class RowModelPostgresTest {
         .param("i",incident).query(Boolean.class).single()).isTrue();
   }
 
-  @Test void firstLotSurvivesRestartButCannotOutliveTheOwnerMandate() throws Exception {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"REVOKED","EXPIRED","REPLACED","OWNER_CHANGED","PERMISSION_LOST","MISSING"})
+  void firstLotSurvivesRestartButCannotOutliveTheOwnerMandate(String change) throws Exception {
     var vectors=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts","ouf.codelist-exchange.v1","vectors.json")));
     var scope=new RowModelArchive.Scope(UUID.randomUUID(),UUID.randomUUID());
     String tenant=UUID.randomUUID().toString(),id="src1";
@@ -886,8 +891,11 @@ class RowModelPostgresTest {
     db.sql("update ouf_onboarding.api_conversation_selection set profile_id=:id where practice_id=:p")
         .param("id",pin.profileId()).param("p",scope.practiceRef()).update();
     var policies=new AuthorizationPolicyRegistry(db,mapper,canonicalHash);
-    var bundle=policies.publish(new it.comune.trieste.ouf.authorization.AuthorizationPolicy.PolicyBundle(
-        "test-"+scope.analysisId(),1,java.time.Instant.now(),List.of(),List.of()),"test");
+    var now=java.time.Instant.now();
+    var search=new CapabilityDescriptor("ouf.semantic.search.batch","READ","ouf.semantic.search",
+        Set.of(PrincipalContext.ActorType.HUMAN));
+    var grant=new Grant("search",search.capabilityId(),tenant,user.subjectId(),null,null,now.minusSeconds(1),now.plusSeconds(600));
+    var bundle=policies.publish(new PolicyBundle("test-"+scope.analysisId(),1,now,List.of(search),List.of(grant)),"test");
     policies.activate(bundle.bundleId(),bundle.version());
     db.sql("""
         insert into ouf_authorization.analysis_mandate_api(mandate_ref,installation,analysis_id,unit_ref,
@@ -921,10 +929,10 @@ class RowModelPostgresTest {
         Set.of(CodelistSource.PROBE));
     var context=request.deepCopy();
     var checkpoint=new CodelistCheckpoint(db,context,request.get("proposal"),true,"test-1");
-    checkpoint.reserve(request,technical,profile,batch,authority.expires());
+    checkpoint.reserve(request,technical,authority);
     var resumed=new CodelistCheckpoint(db,context,request.get("proposal"),true,"test-1");
-    assertThatThrownBy(()->checkpoint.reserve(request,technical,profile,batch,authority.expires())).isInstanceOf(IllegalArgumentException.class);
-    resumed.reserve(request,technical,profile,batch,authority.expires());
+    assertThatThrownBy(()->checkpoint.reserve(request,technical,authority)).isInstanceOf(IllegalArgumentException.class);
+    resumed.reserve(request,technical,authority);
     assertThat(source.answer(reader,ticket,false).path("requestHash").asText()).isEqualTo(hash(request));
     ObjectNode probe=vectors.at("/PROBE_MANDATE/request/body").deepCopy();
     probe.set("request",request);
@@ -941,13 +949,71 @@ class RowModelPostgresTest {
     var wrong=ticket.deepCopy();
     ((ObjectNode)wrong.get("request")).put("generation","urn:other");
     assertThatThrownBy(()->source.answer(reader,wrong,false)).isInstanceOf(SecurityException.class);
+    // A changed request cannot learn the state of the original delegation.
+    for (String key:List.of("tenant","operationId","generation","field")) {
+      var mismatch=probe.deepCopy();
+      mismatch.withObject("/request").put(key,"other");
+      assertThatThrownBy(()->source.answer(prober,mismatch,true)).isInstanceOf(SecurityException.class);
+    }
+    if ("MISSING".equals(change)) {
+      db.sql("update ouf_onboarding.codelist_preliminary set api_mandate_ref=gen_random_uuid() where tenant_id=:t")
+          .param("t",tenant).update();
+      assertThatThrownBy(()->source.answer(prober,probe,true)).isInstanceOfSatisfying(DomainFailure.class,
+          failure->assertThat(failure.status().value()).isEqualTo(503));
+      return;
+    }
+    if ("PERMISSION_LOST".equals(change)) {
+      // The service remains authorized. Removing the person's grant does not terminate the API registry row.
+      var reduced=policies.publish(new PolicyBundle(bundle.bundleId(),2,java.time.Instant.now(),List.of(search),List.of()),"test");
+      policies.activate(reduced.bundleId(),reduced.version());
+      assertThatThrownBy(()->source.answer(prober,probe,true)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->source.answer(reader,ticket,false)).isInstanceOf(SecurityException.class);
+    }
+    var state="EXPIRED".equals(change)?"EXPIRED":"REVOKED";
     db.sql("""
-        update ouf_authorization.analysis_mandate_api set state='REVOKED',version=2,terminal_reason='CLOSED'
-        where installation='row-test' and analysis_id=:batch
-        """).param("batch",batch).update();
+        update ouf_authorization.analysis_mandate_api set state=:state,version=2,terminal_reason=:reason
+        where mandate_ref=:ref
+        """).param("ref",authority.mandateRef()).param("state",state)
+        .param("reason","EXPIRED".equals(state)?"FIRST_ROUND_COMPLETE":"HUMAN_REVOCATION").update();
+    if ("OWNER_CHANGED".equals(change)) {
+      db.sql("update ouf_onboarding.api_conversation set subject_id='other' where practice_id=:p")
+          .param("p",scope.practiceRef()).update();
+      assertThatThrownBy(()->source.answer(prober,probe,true)).isInstanceOf(SecurityException.class);
+      assertThatThrownBy(()->source.answer(reader,ticket,false)).isInstanceOf(SecurityException.class);
+      return;
+    }
+    if ("REPLACED".equals(change)) {
+      // A replacement may even share the same millisecond deadline.
+      db.sql("""
+          insert into ouf_authorization.analysis_mandate_api(mandate_ref,installation,analysis_id,unit_ref,
+            profile_version,profile_id,schema_hash,issuer,tenant,subject_id,client_id,mcp_workload,operations,
+            policy_epoch,policy_bundle_hash,rights_hash,scopes,start_ref,command_key,issue_key,issue_hash,generation,
+            state,version,authenticated_at_ms,issued_at_ms,expires_at_ms,discovery_kind,discovery_version)
+          select gen_random_uuid(),installation,analysis_id,unit_ref,profile_version,profile_id,schema_hash,issuer,
+            tenant,subject_id,client_id,mcp_workload,operations,policy_epoch,policy_bundle_hash,rights_hash,scopes,
+            start_ref,command_key,gen_random_uuid(),issue_hash,generation+1,'ACTIVE',1,authenticated_at_ms,
+            issued_at_ms,expires_at_ms,discovery_kind,discovery_version
+          from ouf_authorization.analysis_mandate_api where mandate_ref=:ref
+          """).param("ref",authority.mandateRef()).update();
+      assertThat(archive.mandate(tenant,user.subjectId(),batch)).isEqualTo(pin);
+      var next=archive.preliminary(tenant,batch,scope.practiceRef(),profile,
+          new RowSemantic.Release(technical.get("catalog"),technical.get("generation")));
+      assertThatThrownBy(()->resumed.reserve(request,technical,next)).hasMessage("CODELIST_MANDATE");
+    }
     assertThatThrownBy(()->source.pin(verifier,pin.profileId(),1)).isInstanceOf(SecurityException.class);
-    assertThatThrownBy(()->source.answer(prober,probe,true)).isInstanceOf(SecurityException.class);
+    var terminal=source.answer(prober,probe,true);
+    assertThat(terminal.path("contract").asText()).isEqualTo("ouf.codelist.probe-mandate-terminal.v1");
+    assertThat(terminal.path("status").asText()).isEqualTo(state);
+    assertThat(terminal.path("healthy").booleanValue()).isFalse();
     assertThatThrownBy(()->source.answer(reader,ticket,false)).isInstanceOf(SecurityException.class);
+    if ("REPLACED".equals(change)) {
+      db.sql("""
+          update ouf_onboarding.codelist_preliminary set api_mandate_ref=null,api_mandate_generation=null
+          where tenant_id=:t
+          """).param("t",tenant).update();
+      assertThatThrownBy(()->source.answer(prober,probe,true)).isInstanceOfSatisfying(DomainFailure.class,
+          failure->assertThat(failure.status().value()).isEqualTo(503));
+    }
   }
 
   @Test void preliminaryCheckpointFencesOldWorkersAndBindsEvidenceAfterRestart() throws Exception {
