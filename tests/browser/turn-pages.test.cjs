@@ -30,8 +30,8 @@ const pages={
 };
 
 // No browser, sockets or services. Run each shipped script against the same controlled DOM and clock.
-async function surface(name,search,initialAnswer) {
-  const [query,fixture,write]=pages[name] || [], nodes={},listeners={},timers=new Map(),storage=new Map(),calls=[];
+async function surface(name,search,initialAnswer,custom={},storage=new Map()) {
+  const [query,fixture,write]=pages[name] || [], nodes={},listeners={},timers=new Map(),calls=[];
   let now=100000,clock,answer=initialAnswer??(()=>fixture);
   class Element {
     constructor(tag) {
@@ -68,7 +68,7 @@ async function surface(name,search,initialAnswer) {
     addEventListener:(k,fn)=>(listeners[k]??=new Set()).add(fn),
     removeEventListener:(k,fn)=>listeners[k].delete(fn),
     dispatchEvent:e=>{for(const fn of [...listeners[e.type]||[]])fn(e);}};
-  get('visibility').dataset.enabled='true';
+  get('visibility').dataset.enabled=custom.visibility===false?'false':'true';
   get('confirmed').checked=true;
   get('#decision form').elements={action:Object.assign([{}],{value:'abort'})};
   get('file').dataset.formats=JSON.stringify({csv:{maxBytes:100,mediaType:'text/csv'}});
@@ -83,8 +83,8 @@ async function surface(name,search,initialAnswer) {
     async fetch(path,options={}){
       const csvPreview=name==='managed-file-picker' && path.includes('upload?preview=1');
       calls.push({path,csvPreview,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
-      const result=csvPreview?{columns:['id']}:path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
-        path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
+      const result=(custom.reply && await custom.reply(path,options)) ?? (csvPreview?{columns:['id']}:path.startsWith('api/rows')?{name:'Test',identity:id,count:1,columns:['A'],verified:[true],rows:[['Test']]}:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
+        path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options));
       if (result instanceof Response) return result;
       return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     }};
@@ -106,7 +106,7 @@ async function surface(name,search,initialAnswer) {
     if(!stopped)target['on'+type]?.(event);
     return !stopped;
   }
-  return {session,get,find,valid,write:()=>find(write),calls,dispatch,body,doc,timers,answer:fn=>answer=fn,
+  return {session,storage,get,find,valid,write:()=>find(write),calls,dispatch,body,doc,timers,answer:fn=>answer=fn,
     advance(ms){now+=ms;clock?.();},async retry(){
       const [fn,ms]=[...timers].find(([,delay])=>delay>=5000 && delay<=6000)||[];
       assert.ok(fn,'manca il tentativo automatico');
@@ -152,18 +152,23 @@ for(const name of Object.keys(pages)) test(name+' · stato × comando, tastiera,
   const before=p.calls.length;
   let release;
   p.answer(()=>new Promise(resolve=>release=resolve));
+  const locked=()=>p.write()?.disabled || (name==='published-data' && p.get('visibility').hidden && !p.write());
   p.doc.dispatchEvent({type:'visibilitychange'});
-  assert.equal(p.write().disabled,true);
+  assert.ok(locked());
+  if (!['published-data','open-data'].includes(name)) assert.ok(p.get('main').hidden && p.get('main').inert);
+  else assert.ok(p.get(name==='open-data'?'open-data':'visibility').hidden);
   await tick();
   assert.ok(p.calls.length>before);
-  assert.equal(p.write().disabled,true);
+  assert.ok(locked());
   release(503);
   await tick();
-  assert.equal(p.write().disabled,true);
+  assert.ok(locked());
   p.answer(()=>pages[name][1]);
   await p.retry();
   p.valid();
   assert.equal(p.session.state,'person',summary());
+  assert.ok(!p.get('main').hidden && !p.get('main').inert);
+  if(name==='open-data')assert.ok(!p.get('open-data').hidden && !p.get('open-data').inert);
   assert.equal(p.write()?.disabled,false);
   assert.equal(p.calls.filter(c=>c.method!=='GET'&&!c.path.endsWith('/preview')).length,0);
 });
@@ -372,7 +377,7 @@ test('la risposta persa durante un aggiornamento non ripete la decisione sui per
   p.doc.dispatchEvent({type:'visibilitychange'});
   fail(new TypeError('risposta persa'));
   await tick();
-  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.deepEqual(p.calls.map(c=>c.method),['GET','POST','GET']);
   assert.equal(p.session.state,'person');
   assert.equal(p.write().disabled,false);
 });
@@ -544,7 +549,7 @@ test('Profilo · risposta persa, sessione già avviata, nessun invio da riconcil
   assert.ok(p.get('reconcile').hidden);
 });
 
-for (const name of Object.keys(pages)) for(const code of [401,403])
+for (const name of Object.keys(pages)) for(const code of [401,403,404])
 test(name+' · il ritorno alla pagina nasconde i dati su '+code,async()=>{
   const p=await surface(name);
   const main=p.get('main');
@@ -552,7 +557,7 @@ test(name+' · il ritorno alla pagina nasconde i dati su '+code,async()=>{
   p.answer(()=>code);
   await p.session.refresh();
   await tick();
-  if(name==='profile-recovery' && code===403) {
+  if(name==='profile-recovery' && code!==401) {
     for(const id of ['review','ownership-review']) assert.equal(p.get(id).hidden,true);
     for(const id of ['facts','history','ownership-facts'])assert.deepEqual(p.get(id).children,[]);
   } else {
@@ -579,4 +584,230 @@ for(const change of ['none','version','actor','preview'])test('scadenza · chiav
   }
   assert.equal(posted[0].commandKey===posted[1].commandKey,change==='none');
   assert.deepEqual(p.calls.map(c=>c.method),['GET','GET','POST','GET','GET','POST','GET']);
+});
+
+const hour=()=>Response.json({code:'UDP_MATERIALIZATION_CATALOG_UNAVAILABLE'},{status:503,headers:{'Retry-After':'3600'}});
+async function resumeHour(p) {
+  const timers=[...p.timers].filter(([,ms])=>ms===3600000);
+  assert.equal(timers.length,1);
+  p.advance(3600000);
+  p.timers.delete(timers[0][0]);
+  timers[0][0]();
+  await tick();
+}
+const udp={...csrf,canWrite:true,items:[{id,version:1,reason:'SENTINEL'}]};
+test('UDP · al ritorno durante il dettaglio sospeso verifica la lista e cancella il motivo',async()=>{
+  const p=await surface('recoveries','',path=>path==='api/materialization'?udp:path.endsWith(id)?hour():403);
+  const panel=p.get('materialization'),input=panel.querySelector('input');
+  input.value='Motivo privato';input.oninput();
+  panel.querySelector('button').onclick();await tick();
+  assert.ok([...p.timers.values()].includes(3600000));
+  p.answer(()=>403);
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  assert.ok(panel.hidden || !p.find('SENTINEL'));
+  await tick();
+  assert.equal(p.calls.filter(c=>c.path==='api/materialization').length,2);
+  assert.equal(panel.hidden,true);
+  assert.equal(p.timers.size,0);
+  assert.ok(!p.find('SENTINEL'));
+});
+for(const outcome of [400,404,200]) test('UDP · prima pagina disponibile durante la pausa, poi '+outcome,async()=>{
+  const p=await surface('recoveries','',path=>path==='api/materialization'?{...udp,nextCursor:'a+b'}:path.includes('?')?hour():403);
+  assert.ok(p.find('SENTINEL'));
+  assert.ok(p.get('materialization').children.some(n=>/incomplet/i.test(n.textContent)));
+  p.answer(()=>outcome===200?{...udp,items:[{id:'second',reason:'SECONDA'}]}:outcome);
+  await resumeHour(p);
+  assert.equal(p.calls.at(-1).path,'api/materialization?cursor=a%2Bb');
+  assert.equal(!!p.find('SENTINEL'),outcome!==404);
+  assert.equal(!!p.find('SECONDA'),outcome===200);
+  assert.equal(p.timers.size,0);
+});
+test('UDP · una continuazione non autorizza le vecchie righe dopo il ritorno',async()=>{
+  const p=await surface('recoveries','',path=>path==='api/materialization'?{...udp,nextCursor:'old'}:path.includes('?')?hour():403);
+  p.answer(path=>path.startsWith('api/materialization')?{items:[]}:403);
+  p.doc.dispatchEvent({type:'visibilitychange'});await tick();
+  assert.equal(p.calls.filter(c=>c.path==='api/materialization').length,2);
+  assert.ok(!p.find('SENTINEL'));
+  assert.equal(p.timers.size,0);
+});
+for(const flag of [{partial:true},{catalogueVerifiable:false}]) test('UDP · catalogo non verificato '+JSON.stringify(flag),async()=>{
+  const p=await surface('recoveries','',path=>path==='api/materialization'?{items:[],...flag}:403);
+  assert.ok(!p.find('Nessuna scelta richiesta.'));
+  assert.match(p.get('status').textContent,/parziale/);
+});
+const group={title:'Gruppo',path:1,objects:[],nextCursor:'group'};
+const grid={identity:'grid',name:'SENTINEL',count:2,columns:['Privata'],verified:[true],rows:[['SENTINEL']],heldRows:2,groups:[[group]],nextCursor:'second'};
+for(const enabled of [true,false]) test('Dati pubblicati · sospende subito, scarta la vecchia lettura e rispetta 404, visibilità '+enabled,async()=>{
+  let answer=()=>grid, finish;
+  const p=await surface('published-data',undefined,undefined,{visibility:enabled,reply:path=>path.startsWith('api/rows')?answer():undefined});
+  assert.ok(p.find('SENTINEL'));
+  answer=()=>new Promise(resolve=>finish=resolve);
+  p.get('more').onclick();await tick();
+  answer=()=>404;
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  assert.equal(p.get('grid').hidden,true);
+  await tick();
+  finish({...grid,nextCursor:null});await tick();
+  assert.equal(p.calls.filter(c=>c.path.startsWith('api/rows')).length,3);
+  assert.equal(p.get('rows').children.length+p.get('head').children.length,0);
+  assert.equal(p.get('held').textContent,'');
+  assert.ok(!p.find('SENTINEL'));
+});
+test('Dati pubblicati · il 404 della visibilità cancella anche la griglia',async()=>{
+  const p=await surface('published-data',undefined,undefined,{reply:path=>path.startsWith('api/rows')?grid:undefined});
+  p.answer(()=>404);
+  await p.session.refresh();await tick();
+  assert.equal(p.get('grid').hidden,true);
+  assert.equal(p.get('rows').children.length,0);
+});
+test('Gruppo · scadenza durante la lettura principale, un solo seguito sul cursore originale',async()=>{
+  let finish,n=0;
+  const p=await surface('published-data',undefined,undefined,{visibility:false,reply:path=>
+    path.includes('groupCursor')?++n===1?503:{identity:'grid',group:{...group,nextCursor:null,objects:[[['Nome','TERZA']]]}}:
+    path.includes('cursor=second')?new Promise(resolve=>finish=resolve):grid});
+  p.find('Mostra altri').onclick();await tick();
+  p.get('more').onclick();await tick();
+  await p.retry();
+  finish({...grid,nextCursor:null,groups:[[]]});await tick();
+  assert.equal(n,2);
+  assert.ok(p.find('TERZA'));
+  assert.equal(p.timers.size,0);
+});
+test('Profilo · il POST incerto attende un’ora anche riaprendo, poi richiede la spunta',async()=>{
+  const p=await surface('profile-recovery');
+  p.answer((path,o)=>o.method?hour():pages['profile-recovery'][1]);
+  p.valid();p.write().onclick();await tick();
+  assert.deepEqual(p.calls.map(c=>c.method),['GET','POST']);
+  const again=await surface('profile-recovery',undefined,undefined,{},p.storage);
+  assert.equal(again.calls.length,0);
+  await resumeHour(again);
+  assert.deepEqual(again.calls.map(c=>c.method),['GET']);
+  assert.ok(again.write().disabled);
+});
+test('Internet · bozza pronta invariata e rimozione non registrata, nuova conferma e scelte conservate',async()=>{
+  const p=await surface('open-data');
+  p.find('Lascia fuori').onclick();
+  p.answer((path,o)=>o.method==='POST'?hour():internet);
+  await p.find('Togli da internet').onclick();await tick();
+  await resumeHour(p);
+  assert.ok(p.find('Conferma di nuovo la rimozione'));
+  p.find('Annulla').onclick();await tick();
+  assert.ok(p.find('Aggiorna la bozza'));
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/stop')).length,1);
+});
+test('Internet · anteprima vuota, 503 e ripresa con stessa parte e cursore',async()=>{
+  const seen=[];
+  const p=await surface('open-data',undefined,undefined,{reply:(path,o)=>{
+    if(!path.endsWith('/preview'))return;
+    seen.push(JSON.parse(o.body));
+    return seen.length===2?hour():{draftHash:'draft',header:['id','a'],items:seen.length===1?[]:[{id:'last',values:['ULTIMA']}],nextCursor:seen.length===1?'following':null};
+  }});
+  await tick();
+  assert.equal(seen.length,2);
+  await resumeHour(p);
+  assert.deepEqual(seen[2],seen[1]);
+  assert.equal(seen[2].cursor,'following');
+  assert.ok(p.find('ULTIMA'));
+});
+
+test('UDP · 503 di catalogo, poi verifica senza interventi',async()=>{
+  const p=await surface('recoveries','',path=>path==='api/materialization'?hour():403);
+  assert.ok(!p.find('Nessuna scelta richiesta.'));
+  p.answer(()=>udp);
+  await resumeHour(p);
+  assert.ok(p.find('SENTINEL'));
+  assert.ok(p.calls.every(c=>c.method==='GET'));
+});
+test('UDP · invio in volo al ritorno, una sola riconciliazione',async()=>{
+  let finish;
+  const p=await surface('recoveries','',path=>path.startsWith('api/materialization')?udp:403);
+  p.answer((path,o)=>o.method==='POST'?new Promise(resolve=>finish=resolve):path.startsWith('api/materialization')?udp:403);
+  const panel=p.get('materialization'),field=panel.querySelector('input');
+  field.value='Motivo privato';field.oninput();
+  panel.querySelector('button').onclick();await tick();
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  assert.ok(!p.find('SENTINEL'));
+  finish(hour());await tick();
+  assert.ok(!p.find('SENTINEL'));
+  p.answer(()=>404);
+  await resumeHour(p);
+  assert.equal(panel.hidden,true);
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.filter(c=>c.path==='api/materialization').length,2);
+});
+test('Profilo · il ritorno durante Retry-After lascia una sola ripresa',async()=>{
+  const p=await surface('profile-recovery');
+  p.answer((path,o)=>o.method?hour():pages['profile-recovery'][1]);
+  p.valid();p.write().onclick();await tick();
+  p.doc.dispatchEvent({type:'visibilitychange'});await tick();
+  assert.ok(p.get('main').hidden);
+  assert.equal(p.calls.length,2);
+  await resumeHour(p);
+  assert.equal(p.calls.length,3);
+  assert.ok(!p.get('main').hidden && p.write().disabled);
+});
+test('Internet · aggiornare lo stato durante una pausa non perde il cursore né anticipa la scadenza',async()=>{
+  let n=0;
+  const p=await surface('open-data',undefined,undefined,{reply:(path,o)=>{
+    if(!path.endsWith('/preview'))return;
+    if(!JSON.parse(o.body).cursor)return {draftHash:'draft',items:[],nextCursor:'forward'};
+    return ++n===1?hour():{draftHash:'draft',items:[{id:'one',values:['SEGUITO']}],header:['id','a']};
+  }});
+  await tick();
+  await p.get('internet-actions').querySelectorAll('button').find(n=>n.textContent==='Aggiorna lo stato').onclick();
+  await tick();
+  assert.equal(n,1);
+  await resumeHour(p);
+  assert.equal(n,2);
+  assert.ok(p.find('SEGUITO'));
+});
+test('Internet · ritorno durante il salvataggio, poi verifica senza secondo invio',async()=>{
+  const p=await surface('open-data');
+  let finish;
+  p.answer((path,o)=>o.method==='POST'?new Promise(resolve=>finish=resolve):internet);
+  p.find('Rifiuta la bozza').onclick();await tick();
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  assert.ok(p.get('open-data').hidden);
+  finish(hour());await tick();
+  await resumeHour(p);
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/decide')).length,1);
+  assert.ok(!p.get('open-data').hidden && !p.get('open-data').inert);
+});
+test('Caricamento concluso · controlla di nuovo la ricevuta e cancella le anomalie al ritorno',async()=>{
+  const p=await surface('managed-file-picker',undefined,()=>({...csrf,uploadStatus:'STAGED',assetId:id}));
+  p.get('isolationList').append(p.doc.createElement('SENTINEL'));
+  p.answer(()=>404);
+  p.doc.dispatchEvent({type:'visibilitychange'});
+  assert.deepEqual(p.get('isolationList').children,[]);
+  await tick();
+  assert.equal(p.calls.length,2);
+  assert.ok(p.get('main').hidden);
+});
+
+test('Gruppo · al ritorno riprende solo dopo la verifica della griglia e la scadenza',async()=>{
+  let n=0;
+  const p=await surface('published-data',undefined,undefined,{visibility:false,reply:path=>
+    path.includes('groupCursor')?++n===1?hour():{identity:'grid',group:{...group,nextCursor:null,objects:[[['Nome','SEGUITO']]]}}:grid});
+  p.find('Mostra altri').onclick();await tick();
+  p.doc.dispatchEvent({type:'visibilitychange'});await tick();
+  assert.ok(p.find('SENTINEL'));
+  assert.equal(n,1);
+  await resumeHour(p);
+  assert.equal(n,2);
+  assert.ok(p.find('SEGUITO'));
+});
+test('Internet · la pagina già ricevuta resta durante la pausa ma sparisce al ritorno',async()=>{
+  let n=0;
+  const p=await surface('open-data',undefined,undefined,{reply:(path,o)=>{
+    if(!path.endsWith('/preview'))return;
+    if(!JSON.parse(o.body).cursor)return {draftHash:'draft',items:[{id:'one',values:['PRIMA']}],header:['id','a'],nextCursor:'two'};
+    return ++n===1?hour():{draftHash:'draft',items:[{id:'two',values:['DOPO']}],header:['id','a']};
+  }});
+  await tick();
+  p.find('Pagina successiva').onclick();await tick();
+  assert.ok(p.find('PRIMA'));
+  p.doc.dispatchEvent({type:'visibilitychange'});await tick();
+  assert.ok(!p.find('PRIMA'));
+  await resumeHour(p);
+  assert.ok(p.find('DOPO'));
 });

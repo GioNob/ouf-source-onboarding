@@ -447,7 +447,7 @@
       ThsSession.turn('unknown');
       status(error.message, true);
     }
-    finally { busy = false; $('view').disabled = reloadRequired; }
+    finally { busy = false; ThsSession.idle(); $('view').disabled = reloadRequired; }
   }
 
   function read(index, refreshSemantic) {
@@ -505,7 +505,7 @@
     },true);
   }
 
-  ThsSession.monitor(()=>read(page, true));
+  ThsSession.monitor(()=>read(page, true),{busy:()=>busy});
   $('refresh').onclick = () => read(0);
   $('previous').onclick = () => read(page - 1);
   $('next').onclick = () => read(page + 1);

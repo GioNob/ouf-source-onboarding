@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const script = require('./ths-asset.cjs')('source-api-credential.js').toString();
 
 function surface(response) {
-  let submit;
+  let submit, onReturn;
   let reloaded = false;
   let body;
   const button = { disabled: false };
@@ -19,7 +19,7 @@ function surface(response) {
   };
   const value = field.value;
   vm.runInNewContext(script, {
-    document: { getElementById: key => ({
+    document: { visibilityState:'visible',addEventListener:(name,fn)=>{if(name==='visibilitychange')onReturn=fn;},getElementById: key => ({
       'source-credential': form, credential: field, 'source-credential-feedback': feedback
     })[key] },
     TextEncoder,
@@ -38,7 +38,7 @@ function surface(response) {
     }
   });
   return {
-    value, field, feedback,
+    value, field, feedback,form,onReturn, reloaded:()=>reloaded,
     submit: async () => {
       let prevented = false;
       await submit({ preventDefault: () => { prevented = true; } });
@@ -72,4 +72,12 @@ test('a lost custody response clears the field and does not display the exceptio
   assert.equal(page.field.value, '');
   assert.match(page.feedback.textContent, /Esito non disponibile/);
   assert.ok(!page.feedback.textContent.includes(page.value));
+});
+
+test('al ritorno cancella la credenziale prima della rilettura HTML',()=>{
+  const page=surface(()=>assert.fail('Nessuna trasmissione'));
+  page.onReturn();
+  assert.equal(page.field.value,'');
+  assert.ok(page.form.hidden && page.form.inert);
+  assert.ok(page.reloaded());
 });

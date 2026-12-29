@@ -209,7 +209,7 @@
       const data = await response.json(); current = data.package; csrf = {[data.csrfHeader]: data.csrfToken}; render(current);
     } catch (error) { current = null; message(error.message, true); }
   }
-  ThsSession.monitor(load);
+  ThsSession.monitor(load,{busy:()=>submitting});
   refresh.addEventListener('click', ThsSession.refresh);
   confirm.addEventListener('click', async () => {
     if (submitting || !valid()) return;
@@ -243,7 +243,7 @@
     } catch (error) {
       if (['TypeError','TimeoutError','SyntaxError'].includes(error.name)) { submitting=false; return await load(); }
       current = null; message(`${error.message} Nessun invio viene ripetuto automaticamente.`, true);
-    } finally { submitting = false; fields.forEach(([element, disabled]) => { element.disabled = disabled; }); selectionSummary(); ThsSession.limit(confirm,!valid()); }
+    } finally { submitting = false; ThsSession.idle(); fields.forEach(([element, disabled]) => { element.disabled = disabled; }); selectionSummary(); ThsSession.limit(confirm,!valid()); }
   });
   load();
 })();

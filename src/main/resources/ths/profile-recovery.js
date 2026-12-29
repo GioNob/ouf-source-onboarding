@@ -8,7 +8,7 @@
   try{pending=JSON.parse(sessionStorage.getItem(storage)||'null');if(pending&&(!['budget','resume','cancel','ownership'].includes(pending.action)||!pending.body||typeof pending.body!=='object'))throw new Error();sessionStorage.setItem(storage+':probe','1');sessionStorage.removeItem(storage+':probe');}catch(_){storageAvailable=false;}
   const message=text=>{$('message').textContent=text;};
   let timer,binding,actor,retry;
-  const accessScope={
+  const accessScope={id:job,
     roots:['review','ownership-review'].map($),
     contents:['message','identity','facts','history','truncated','ownership-facts'].map($),
     fields:['reason','confirmed','ownership-reason','ownership-confirmed'].map($)
@@ -73,7 +73,8 @@
     try{const response=await (options.method?ThsSession.fetch:ThsSession.read)(path,{accessScope,credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal,...options});
       if(!options.method)actor=response.headers?.get('X-OUF-Review-Actor');
       if(!response.ok){const error=new Error();error.status=response.status;
-        if([401,403].includes(error.status)){card=ownershipCard=csrfToken=retry=actor=null;}
+        if (ThsSession.temporary(error.status)) error.retryAfter=response.headers?.get('Retry-After') || undefined;
+        if([401,403,404].includes(error.status)){card=ownershipCard=csrfToken=retry=actor=null;}
         // Never render arbitrary error detail, HTML, credentials or storage references.
         try{const raw=await response.text();if(raw.length<=4096){const problem=JSON.parse(raw);const code=problem.code||problem.Code;
           if(denialCodes.has(code))error.code=code;
@@ -99,7 +100,7 @@
     message(same?'La richiesta non risulta registrata. Controlla e conferma di nuovo per ripresentarla con la stessa chiave.':
       'Stato riletto. Controlla la scheda aggiornata e conferma nuovamente prima di procedere.');
   }
-  async function refresh(silent=false){if(busy)return;busy=true;controls();try{const result=await request(endpoint);card=result.card;ownershipCard=null;csrfHeader=result.csrfHeader;csrfToken=result.csrfToken;render();
+  async function refresh(silent=false,reconcileAfter){if(busy)return;busy=true;controls();try{const result=await request(endpoint,{afterWrite:!!pending,reconcileAfter});card=result.card;ownershipCard=null;csrfHeader=result.csrfHeader;csrfToken=result.csrfToken;render();
       if(pending)return reconcile();
       if(!silent)message(card.recoveryPermissionAvailable===false?'Hai accesso allo stato; manca il permesso HUMAN per il recupero. Nessuna azione è disponibile.':card.status==='SUCCEEDED'?'Analisi completata. Il lavoro conservato è pronto per il passo successivo.':'Stato verificato. Esamina il lavoro e scegli l’azione.');
     }catch(error){
@@ -111,7 +112,7 @@
         }catch(ownershipError){error=ownershipError;}
       }
       message(accessFailure(error)||'Stato non verificato. Aggiorna prima di decidere; nessuna azione è stata inviata.');}
-    finally{busy=false;controls();if(monitor)schedule();}}
+    finally{busy=false;controls();ThsSession.idle();if(monitor)schedule();}}
   function storePending(value){try{if(value)sessionStorage.setItem(storage,JSON.stringify(value));else sessionStorage.removeItem(storage);pending=value;return true;}catch(_){storageAvailable=false;return false;}finally{controls();}}
   async function send(action,body){if(busy||!csrfToken||!storageAvailable)return;monitor=null;busy=true;
     const reviewHash=(card || ownershipCard).reviewHash;
@@ -119,20 +120,20 @@
        JSON.stringify({...body,commandKey:retry.body.commandKey})===JSON.stringify(retry.body))body=retry.body;
     retry=null;
     if(!storePending({action,body,actor,reviewHash})){busy=false;controls();message('Il browser non può conservare la richiesta. Nessuna azione è stata inviata.');return;}
-    let ownershipDone=false,verify=false;
+    let ownershipDone=false,verify=false,retryAfter;
     try{const response=await request(endpoint+'/'+action,{method:'POST',headers:{'Content-Type':'application/json',[csrfHeader]:csrfToken},body:JSON.stringify(body)});storePending(null);
       if(action==='ownership'){ownershipDone=true;ownershipCard=null;card=null;$('ownership-review').hidden=true;return;}
       card=response;render();
       message(action==='budget'?'Ripresa autorizzata. L’analisi resta ferma: verifica la revisione, poi scegli Avvia il recupero.':action==='resume'?'Recupero avviato sullo stesso job. Continuo a verificare l’esito.':'Recupero annullato; storia e risultati conservati.');
       if(action==='resume'&&!['SUCCEEDED','FAILED','CANCELLED'].includes(card.status))monitor={start:Date.now(),reads:0};
-    }catch(error){verify=!error.status||([409,412].includes(error.status) || ThsSession.temporary(error.status));message(accessFailure(error,true)||'Esito non confermato. Nessun invio viene ripetuto automaticamente: aggiorna lo stato o riconcilia la stessa richiesta.');}
-    finally{busy=false;controls();if(verify)return refresh(true);if(ownershipDone){await refresh(true);if(card)message('Associazione registrata. Il job resta fermo; esamina separatamente il budget e poi l’avvio.');}if(monitor)schedule();}}
+    }catch(error){retryAfter=error.retryAfter;verify=error.name!=='ViewChangedError' && !error.status || ([409,412].includes(error.status) || ThsSession.temporary(error.status));message(accessFailure(error,true)||'Esito non confermato. Nessun invio viene ripetuto automaticamente: aggiorna lo stato o riconcilia la stessa richiesta.');}
+    finally{busy=false;controls();ThsSession.idle();if(verify)return refresh(true,retryAfter);if(ownershipDone){await refresh(true);if(card)message('Associazione registrata. Il job resta fermo; esamina separatamente il budget e poi l’avvio.');}if(monitor)schedule();}}
   function schedule(){
     clearTimeout(timer);
     const delay=ThsSession.backoff(monitor.reads);
     timer=setTimeout(poll,ThsSession.pollDelay?.(job,delay) ?? delay);
   }
-  ThsSession.monitor(()=>monitor ? poll() : refresh());
+  ThsSession.monitor(()=>monitor ? poll() : refresh(),{busy:()=>busy});
   async function poll(){
     if(!monitor||busy)return;
     clearTimeout(timer);

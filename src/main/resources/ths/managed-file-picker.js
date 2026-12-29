@@ -27,7 +27,7 @@ function transition(next) {
     follow?.(false);
     follow=undefined;
     if (field('abandon')) field('abandon').hidden=true;
-    direct=null;
+    if (!completed) direct=null;
   }
   try {
     if (uncertain) sessionStorage.setItem(receiptKey,handoff?'pending':direct);
@@ -116,7 +116,7 @@ function uploaded(assetId) {
   status.textContent = 'File caricato.';
 }
 async function checkUpload() {
-  if (!handoffValid || completed || retrying) return;
+  if (!handoffValid) return;
   const reading=++observation;
   ThsSession.turn('reading','Verifico lo stato del caricamento.');
   try {
@@ -126,7 +126,8 @@ async function checkUpload() {
     if (!response.ok) return ThsSession.turn('unknown');
     const data=await response.json();
     const {uploadStatus,assetId,uploadVersion}=data;
-    if (completed || reading!==observation) return;
+    if (reading!==observation) return;
+    if (completed && uploadStatus!=='STAGED') return ThsSession.turn('unknown');
     if (uploadStatus==='STAGED') return uploaded(assetId);
     if (uploadStatus==='EXPIRED') {
       transition('EXPIRED');
@@ -220,12 +221,26 @@ if (attached) {
     } catch { /* Reconcile a lost response by reading the same profile. */ }
     await readHeader(true);
   });
-  ThsSession.monitor(()=>readHeader());
+  ThsSession.monitor(()=>readHeader(),{suspend:clearIsolations});
   readHeader();
 } else {
-  ThsSession.monitor?.(checkUpload);
+  ThsSession.monitor?.(checkUpload,{suspend(){
+    clearIsolations();
+    result.textContent=status.textContent='';
+    result.hidden=true;
+    field('abandon').hidden=true;
+  }});
   if ((handoff || direct) && handoffValid && ThsSession.read) checkUpload();
 }
+function clearIsolations() {
+  field('isolationList').replaceChildren();
+  field('isolationStatus').textContent='';
+  field('previousIssues').hidden=true;
+  field('nextIssues').onclick=null;
+  field('isolations').hidden=true;
+  if (attached) showIsolations(new URLSearchParams({assetId:query.get("assetId"),pinned:query.get("profileId")}));
+}
+
 
 let names={};
 const notes={
@@ -351,13 +366,11 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
     // Even a startup refusal returns to the receipt check and the person.
     const wait=!confirming && (!response || ThsSession.temporary(response.status));
     if (!wait) {
-      if(confirming && (response.status===429 || response.status===503)) {
-        const after=response.headers?.get?.('Retry-After');
-        const delay=/^\d+$/.test(after)?1000*Number(after):Date.parse(after)-Date.now();
-        if(delay>0) {
-          status.textContent='Attendo di verificare la ricevuta del caricamento.';
-          await new Promise(resolve=>setTimeout(resolve,delay));
-        }
+      // Standalone readers without the session scheduler wait here before checking the receipt.
+      if (confirming && !ThsSession.resumption && (response.status===429 || response.status===503)) {
+        const hint=response.headers?.get?.('Retry-After');
+        const delay=/^\d+$/.test(hint)?1000*Number(hint):Date.parse(hint)-Date.now();
+        if (delay>0) await new Promise(resolve=>setTimeout(resolve,delay));
       }
       try { sessionStorage.removeItem(slot); } catch { /* Tab only. */ }
       return confirming || !response.ok ? response : {ok:true,status:response.status,data};
