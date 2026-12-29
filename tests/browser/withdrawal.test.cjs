@@ -184,7 +184,10 @@ test('doppio clic, risposta persa e servizio fermo: lo stesso comando e un solo 
     await page.reload();
     // The owner confirms withdrawal on the next read. Never send again after that evidence.
     await page.getByText('Ritiro in corso. Sto riprovando da solo.').waitFor({timeout:60000});
-    assert.equal(owner.posts.length,1);
+    // The browser itself may repeat a request whose connection was cut: what counts is one command, one effect.
+    const sent=owner.posts.length;
+    await page.waitForTimeout(4000);
+    assert.equal(owner.posts.length,sent);
     assert.equal(owner.effects,1);
     assert.equal(new Set(owner.posts.map(post=>post.commandId)).size,1);
   });

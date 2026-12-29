@@ -4,6 +4,9 @@ import {relative, sep} from 'node:path';
 import {run} from 'node:test';
 import {spec} from 'node:test/reporters';
 
+// The pages show local time and the expected texts are Italian: do not depend on the runner's clock zone.
+process.env.TZ = 'Europe/Rome';
+
 // Include new test directories too. Browser fixtures using only node:vm need no browser.
 const inventory = readdirSync('tests', {recursive:true})
   .filter(name => /\.test\.[cm]?js$/.test(name))
