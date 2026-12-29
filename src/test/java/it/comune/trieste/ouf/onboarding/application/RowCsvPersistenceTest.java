@@ -1439,8 +1439,11 @@ class RowCsvPersistenceTest {
     }
     // The caller that lost the answer finds its command, once.
     assertThat(csv.propose(()->user,scope,1,proposal)).containsEntry("state","VERIFYING").containsEntry("version",2);
-    assertThat(receipt(proposal)).isEqualTo(JSON.createObjectNode().put("requestHash",RowIntent.original("PROPOSE",proposal).digest())
-        .put("status","SUCCEEDED").put("practiceRef",practice.toString()).put("version",2).put("state","VERIFYING"));
+    var found=receipt(proposal);
+    for (var expected:JSON.createObjectNode().put("requestHash",RowIntent.original("PROPOSE",proposal).digest())
+        .put("status","SUCCEEDED").put("practiceRef",practice.toString()).put("version",2).put("state","VERIFYING")
+        .put("terminal",false).properties())
+      assertThat(found.get(expected.getKey())).as(expected.getKey()).isEqualTo(expected.getValue());
     assertThat(count("csv_reconcile")).isZero();
     refuse(0,request->null);
     due();
@@ -6380,8 +6383,10 @@ class RowCsvPersistenceTest {
     assertThat(renewals()).isZero();
     var prior=db.sql("select event_id from ouf_onboarding.row_control_event where source_id=:s and stream=ouf_onboarding.row_read_stream(bundle_ref,'UDP')")
         .param("s",id).query(UUID.class).single();
-    assertThatThrownBy(()->transactions.executeWithoutResult(status->permissions.registry.renewCsvRead(prior,id,ref,
-        RowCsvRenewal.CLOSING,java.time.Duration.ZERO))).hasMessageContaining("ROW_PROOF_REQUIRED");
+    // The proof of the load has expired: UDP shows nothing, so there is no decision to write.
+    assertThat(transactions.<Boolean>execute(status->permissions.registry.renewCsvRead(prior,id,ref,
+        RowCsvRenewal.CLOSING,java.time.Duration.ZERO))).isFalse();
+    assertThat(renewals()).isZero();
   }
 
   @Test void renewalIsSentAfterTheDayOfTheLoad() throws Exception {
