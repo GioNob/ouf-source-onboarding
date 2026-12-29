@@ -17,6 +17,7 @@ function internetNotice(parent,kind,count) {
   const area = get('open-data'), body = get('internet-body'), actions = get('internet-actions');
   if (!practice || !area) return;
   const endpoint = 'api/open-data';
+  const internetScope={id:'internet',optional:true,roots:[area],contents:[body,actions,get('internet-status')],fields:[]};
   const notice = 'Dopo la conferma chiunque potrà scaricare questi dati. Potrai toglierli da internet, ma non dalle copie già scaricate.';
   const validity = 'Il sì vale per i valori mostrati. Il no vale per la riga, finché non lo togli tu.';
   const warning = 'Questa riga potrà uscire su internet.';
@@ -182,7 +183,7 @@ function internetNotice(parent,kind,count) {
       ? (url,options)=>ThsSession.observation(url,JSON.stringify([data.cardHash,data.draftHash,data.part,data.cursor]),options)
       : action ? ThsSession.fetch : ThsSession.read || ThsSession.fetch;
     const response=await fetchPage(endpoint+(action?'/'+action:'?'+query),{
-      owner:'internet',observation:preview,...previewOptions,method:action?'POST':'GET',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000),
+      accessScope:internetScope,observation:preview,...previewOptions,method:action?'POST':'GET',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000),
       ...(action?{headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
         body:JSON.stringify({practice,...data})}:{afterWrite,onPause(){
           if (generation!==readGeneration) return;
@@ -1103,7 +1104,8 @@ function internetNotice(parent,kind,count) {
       if (turn!==generation) return;
       checking=false;
       if ([401,403,404].includes(e)) {
-        guide('unknown');
+        guide(e===404?null:'unknown');
+        if (e===404) editor=reviewChoices=reviewActor=updating=null;
         if (editor) return changed('Non hai più accesso alla pratica.',true);
         area.hidden=true;
         body.replaceChildren();

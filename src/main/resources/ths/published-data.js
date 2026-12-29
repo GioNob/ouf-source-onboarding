@@ -3,6 +3,8 @@
   const byId = id => document.getElementById(id);
   const practice = new URLSearchParams(location.search).get('practice');
   const more = byId('more'), rows = byId('rows'), head = byId('head');
+  // Rows may already be gone while visibility still carries the withdrawal receipt.
+  const rowScope={id:'rows',optional:true,roots:[],contents:[rows,head],fields:[]};
   const messages = {
     400: 'La richiesta non è valida. Riapri il collegamento della pratica.',
     401: 'Sessione scaduta. Accedi di nuovo.',
@@ -103,7 +105,7 @@
       status.textContent='Caricamento degli elementi collegati…';
       try {
         const query=new URLSearchParams({practice,groupCursor:next});
-        const response=await ThsSession.fetch('api/rows?'+query,{cache:'no-store',redirect:'error'});
+        const response=await ThsSession.fetch('api/rows?'+query,{accessScope:rowScope,cache:'no-store',redirect:'error'});
         if (view!==revision) return;
         if (response.status===422) {
           pausedGroups.delete(key());
@@ -235,7 +237,7 @@
       const query = new URLSearchParams({practice});
       if (cursor) query.set('cursor', cursor);
       if (cursor && linkedPage) query.set('version','2');
-      const response = await ThsSession.fetch('api/rows?' + query, {cache:'no-store', redirect:'error'});
+      const response = await ThsSession.fetch('api/rows?' + query, {accessScope:rowScope,cache:'no-store', redirect:'error'});
       if (view!==revision) return;
       if (response.status === 422) {
         more.hidden = true;

@@ -65,6 +65,8 @@ test('authentication and authorization are distinct, bounded, safe and never aut
   assert.equal(await page.locator('#review').isHidden(),true);assert.equal(reads,1);assert.equal(posts,0);
   let message=await page.locator('#message').innerText();assert.match(message,/ONB_CAPABILITY_DENIED/);assert.match(message,/00000000-0000-4000-8000-000000000009/);assert.doesNotMatch(message,/do-not-render|object:\/\/|<img/);
   status=401;problem={detail:'token=never'};await page.locator('#refresh').click();await page.locator('main').waitFor({state:'hidden'});
+  // Suspension hides main before the HTTP response arrives.
+  await page.locator('#message').filter({hasText:'HTTP 401'}).waitFor({state:'attached'});
   assert.equal(posts,0);assert.equal(reads,2);assert.match(await page.locator('#message').innerText(),/questo stesso collegamento/);
   status=403;problem={code:'ONB_FILE_OWNER_SCOPE_UNPROVEN'};await page.reload();await page.getByRole('status').filter({hasText:'ownership'}).waitFor();assert.equal(posts,0);
   problem={code:'THS_SESSION_REQUIRED'};await page.locator('#refresh').click();await page.getByRole('status').filter({hasText:'Sessione OUF non valida o scaduta (HTTP 403)'}).waitFor();assert.equal(posts,0);

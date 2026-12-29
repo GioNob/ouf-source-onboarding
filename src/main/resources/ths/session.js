@@ -204,11 +204,16 @@ const ThsSession = (() => {
       await new Promise(resolve=>{ deferred={resolve}; });
       if (version!==epoch) return;
     }
+    // A single scoped reader can report a denial after deny() has erased its protected panels.
+    const scope=readers.length===1 && readers[0].accessScope;
+    const before=scope && scopeVersions.get(scope);
     const results=await Promise.allSettled(readers.map(async r=>r.reader()));
     if (version!==epoch || expired || denied) return;
     checking=false;
     if (results.some(result=>result.status==='rejected') || suspended && !verified) turn('unknown');
-    if (suspended && verified && !['unknown','retry'].includes(current[0])) {
+    const cleared=scope && before!==scopeVersions.get(scope) && results[0].status==='fulfilled'
+      && scope.roots.every(root=>root.hidden && root.inert) && current[0]==='unknown';
+    if (suspended && (cleared || verified && !['unknown','retry'].includes(current[0]))) {
       suspended.hidden=suspended.inert=false;
       suspended.style?.removeProperty?.('display');
       suspended=null;
@@ -643,7 +648,9 @@ const ThsSession = (() => {
       if (!valid()) throw stale();
       if (accessDenied(response.status)) {
         const fields=response.status===401 ? draft() : null;
-        deny(response.status,accessScope);
+        // An optional resource can disappear independently. Permission failures still revoke the page.
+        const missing=response.status===404 && !write && !observation;
+        deny(response.status,accessScope?.optional && !missing ? null : accessScope);
         if (response.status===401 && response.clone) {
           const problem=await response.clone().json().catch(()=>null);
           if (problem?.code==='THS_SESSION_EXPIRED') expiredNotice(fields);

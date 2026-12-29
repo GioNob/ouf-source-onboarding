@@ -560,6 +560,14 @@ test(name+' · il ritorno alla pagina nasconde i dati su '+code,async()=>{
   if(name==='profile-recovery' && code!==401) {
     for(const id of ['review','ownership-review']) assert.equal(p.get(id).hidden,true);
     for(const id of ['facts','history','ownership-facts'])assert.deepEqual(p.get(id).children,[]);
+    assert.ok(!main.hidden && !main.inert);
+  } else if(name==='open-data' && code===404) {
+    assert.ok(!main.hidden && !main.inert);
+    assert.ok(p.get('open-data').hidden && p.get('open-data').inert);
+    assert.ok(!p.get('visibility').hidden);
+    assert.equal(p.session.state,'person');
+    for(const id of ['internet-body','internet-actions']) assert.deepEqual(p.get(id).children,[]);
+    return; // The separately verified visibility panel is still actionable.
   } else {
     assert.equal(main.hidden,true);
     assert.deepEqual(main.children,[]);
