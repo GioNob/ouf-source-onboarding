@@ -1065,6 +1065,10 @@
   const termProblem=reason=>({
     CSV_TERM_VALUES_INCOMPLETE:incompleteList,
     CSV_TERM_DUPLICATE:'Ci sono nomi o codici uguali. Correggili oppure cerca un significato esistente.',
+    CSV_TERM_DECISION_CONFLICT:'La scheda ha già una decisione diversa. Controlla i significati disponibili nella pratica.',
+    TERM_REJECTED:'Puoi correggere le definizioni e preparare un nuovo gruppo.',
+    RETRY_EXHAUSTED:'Ho esaurito i tentativi automatici. La proposta è salvata. Serve l’intervento di un operatore.',
+    CSV_TERM_INTEGRITY:'Il catalogo ha restituito dati incoerenti. Ho sospeso la proposta per una verifica.',
     SEMANTIC_ID_CONFLICT:'Un significato simile è già in preparazione o disponibile. Interrompi la proposta e cerca nel catalogo prima di continuare.',
     CSV_TERM_PLAN_CHANGED:'La proposta è cambiata in un’altra finestra. Rileggo le scelte salvate.',
     CSV_TERM_CONTEXT_CHANGED:'La pratica è cambiata. Riapri la scheda aggiornata e ricontrolla le colonne.',
@@ -1129,7 +1133,7 @@
       if (!response || ThsSession.temporary(response.status) || response.ok && !data) {
         const delay=[5,15,60,300,900][Math.min(4,failures++)];
         help.textContent='Il servizio non risponde. Ricontrollo la proposta salvata appena possibile.';
-        return later(1000*Math.max(Number(response?.headers?.get('Retry-After'))||0,Math.min(900,delay*(1+Math.random()*.2))),()=>request());
+        return later(1000*Math.max(Number(response?.headers?.get('Retry-After'))||0,Math.min(900,delay*(1+Math.random()*.2))),()=>results?request(path,payload,results):request());
       }
       if (!response.ok || data?.contract!=='ouf.csv.term-plan.v1') {
         notice.textContent=termProblem(response.status===401?'LOGIN_REQUIRED':response.status===403?'REVOKED':data?.code);
@@ -1165,8 +1169,11 @@
         help.textContent='Il motore sta ricontrollando le colonne. Riaprirò qui le scelte aggiornate. Il file resta riservato.';
         return later(5000,()=>request());
       }
+      if (plan.correction) element('p',termProblem(plan.correction)+(plan.fittingItemCount!=null?' In una scheda entrano '+plan.fittingItemCount+' voci.':''),group);
+      if (plan.pendingDuplicate) element('p','Un significato simile è in preparazione. I suoi dettagli sono riservati.',group);
+      for (const d of plan.publishedDuplicates || []) element('p','Confronta «'+d.label+'» con il significato già pubblicato '+d.semanticId+' prima di decidere.',group);
       if (reason==='WAITING') {
-        help.textContent='Il servizio non risponde. Riprovo da solo alle '+new Date(plan.retryAt).toLocaleTimeString('it-IT')+'. Puoi chiudere e riaprire la pagina.';
+        help.textContent='La proposta è salvata. Ricontrollo lo stato del catalogo alle '+new Date(plan.retryAt).toLocaleTimeString('it-IT')+'. Puoi chiudere e riaprire la pagina.';
         if (plan.alertOpen) element('p','L’attesa dura da più di un giorno. Ho registrato un avviso.',group);
       } else if (reason) help.textContent=plan.published && reason==='CSV_TERM_CONTEXT_CHANGED'
         ? 'I significati sono stati pubblicati. Il file nel frattempo è cambiato. Controlla quali significati utilizzare.' : termProblem(reason);
@@ -1174,8 +1181,11 @@
         help.textContent='Tocca a te. Scegli un significato per ogni colonna. Puoi preparare più proposte e controllarle insieme prima di pubblicarle.';
         if (state==='CANCELLED') element('p',plan.choice==='REJECTED'?'Hai rifiutato il gruppo.':plan.choice==='CHANGES_REQUESTED'?
           'Hai chiesto modifiche. Puoi preparare una proposta corretta.':'Proposta interrotta.',group);
-      } else if (state==='READY') help.textContent='Tocca a te. Controlla tutti i significati prima di decidere.';
-      else help.textContent=state==='PREPARING'?'Preparo il gruppo. Ho raccolto '+completedCount+' significati su '+itemCount+'.':
+      } else if (state==='READY') {
+        help.textContent=!plan.canDecide?'La scheda è pronta. Serve una persona autorizzata a decidere.':plan.reconfirm?'La scheda è cambiata o è scaduta. Controlla la nuova scheda e conferma di nuovo.':'Tocca a te. Controlla tutti i significati prima di decidere.';
+        if (plan.canReview && plan.canPropose && plan.expiresAt) later(Math.max(100,Date.parse(plan.expiresAt)-Date.now()),()=>request('/advance',{}));
+      }
+      else help.textContent=state==='PREPARING' && plan.reconfirm?'Sto rinnovando la scheda. Ti chiederò una nuova conferma.':state==='PREPARING'?'Preparo il gruppo. Ho raccolto '+completedCount+' significati su '+itemCount+'.':
         state==='PUBLISHING'?'Verifico la decisione per tutto il gruppo.':'Controllo i significati pubblicati e aggiorno le scelte.';
       if (reason==='LOGIN_REQUIRED' || reason==='REVIEW_REQUIRED' && plan.canReview)
         button(group,'Ricontrolla i permessi e riprendi',()=>request('/advance',{}));
@@ -1225,11 +1235,12 @@
             button(group,'Rifiuta tutto il gruppo',()=>refuse('REJECTED'));
           }
         }
-        if (state==='EDITING' || state==='READY' && reason || state==='PREPARING' && reason && !plan.busyUntil) {
+        if (state==='EDITING' || state==='READY' || state==='PREPARING' && !plan.busyUntil) {
           element('p','Se interrompi, le bozze già inviate rimangono nel catalogo senza essere pubblicate.',group);
           button(group,'Interrompi la proposta',()=>request('/advance',{cancel:true}));
         }
       }
+      if (plan.canDetach) button(group,'Torna alla pratica senza aggiornare le colonne',()=>request('/advance',{cancel:true}));
       if (!reason && plan.busyUntil || reason==='WAITING' || !reason && ['PREPARING','PUBLISHING','REFRESHING'].includes(state)) {
         const due=Date.parse(plan.busyUntil || plan.retryAt) || 0;
         later(Math.max(100,Math.min(900000,due-Date.now())),()=>request('/advance',{}));
@@ -1250,10 +1261,10 @@
             results.replaceChildren();
             if (!items?.length) element('p','Non ho trovato un significato adatto. Prova con altre parole.',results);
             else element('p','Se scegli un significato, controllo che sia adatto alla colonna. Non creo bozze e non pubblico dati.',results);
-            if (plan.columns?.length) element('p','Concludi o interrompi la proposta in corso prima di usare un altro significato.',results);
+            if (plan.columns?.length && plan.state!=='CANCELLED') element('p','Concludi o interrompi la proposta in corso prima di usare un altro significato.',results);
             for (const term of items || []) {
               element('p',[term.label,term.description,termType(term)].filter(Boolean).join(' · '),results);
-              if (!plan.columns?.length) button(results,'Usa '+term.label,()=>
+              if (!plan.columns?.length || plan.state==='CANCELLED') button(results,'Usa '+term.label,()=>
                 request('',{ordinal,revisionId:term.revisionId,refresh:true}));
             }
             focus(results);
@@ -3891,7 +3902,7 @@
     if (p?.originalChallenge!==id || !['PUBLISHING','REFRESHING','DONE'].includes(p.state)) return false;
     async function resume(plan) {
       if (!plan || plan.originalChallenge!==id) return status('Riapri la pratica per ricontrollare le scelte.',true);
-      if (plan.state==='CANCELLED' || plan.state==='READY') return location.reload();
+      if (['CANCELLED','READY','PREPARING'].includes(plan.state)) return location.reload();
       if (plan.state==='DONE' && uuid.test(plan.replacementChallengeId)) {
         location.replace('?challenge='+plan.replacementChallengeId);
         return;

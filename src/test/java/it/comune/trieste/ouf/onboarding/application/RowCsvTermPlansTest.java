@@ -1,0 +1,179 @@
+package it.comune.trieste.ouf.onboarding.application;
+
+import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
+import static it.comune.trieste.ouf.onboarding.application.RowCsvTermPlan.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.authorization.PrincipalContext;
+import java.time.*;
+import java.util.*;
+import java.util.function.Consumer;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.TransactionStatus;
+
+/** Persist the journal between separate calls. Real SQL locking is covered by RowCsvPersistenceTest. */
+class RowCsvTermPlansTest {
+  final PrincipalContext actor=mock(PrincipalContext.class);
+  final RowCsvPractice csv=mock(RowCsvPractice.class);
+  final UUID challenge=UUID.randomUUID();
+  final JdbcClient db=mock(JdbcClient.class);
+  final TransactionTemplate tx=mock(TransactionTemplate.class);
+  final RowCsvPractice.TermContext context;
+  ObjectNode journal;
+  String pending;
+
+  @SuppressWarnings("unchecked")
+  RowCsvTermPlansTest() {
+    var columns=JSON.createArrayNode();
+    for(int i=0;i<4;i++) columns.addObject().put("use","VALUE");
+    context=new RowCsvPractice.TermContext(UUID.randomUUID(),challenge,1,4,"urn:class","a".repeat(64),"binding",columns,true);
+    when(csv.termContext(eq(actor),eq(challenge),anyBoolean())).thenReturn(context);
+    when(csv.termPermission(eq(actor),anyString(),anyString())).thenReturn(true);
+    doAnswer(call->{
+      call.<Consumer<TransactionStatus>>getArgument(0).accept(mock(TransactionStatus.class));
+      return null;
+    }).when(tx).executeWithoutResult(any());
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    when(db.sql(anyString())).thenReturn(statement);
+    JdbcClient.MappedQuerySpec<ObjectNode> rows=mock(JdbcClient.MappedQuerySpec.class);
+    when(statement.query(org.mockito.ArgumentMatchers.<RowMapper<ObjectNode>>any())).thenReturn(rows);
+    when(rows.optional()).thenAnswer(call->Optional.ofNullable(journal).map(ObjectNode::deepCopy));
+    when(statement.param(eq("doc"),anyString())).thenAnswer(call->{pending=call.getArgument(1);return statement;});
+    when(statement.update()).thenAnswer(call->{
+      long v=journal==null?0:journal.required("version").asLong();
+      journal=parse(pending.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      assertEquals(v,journal.required("version").asLong());
+      journal.put("version",v+1);
+      return 1;
+    });
+  }
+
+  RowCsvTermPlans service() {
+    return new RowCsvTermPlans(csv,db,tx,"https://example.org/ouf/","owner-ente","authority-ente");
+  }
+
+  void seed(ObjectNode plan) {
+    journal=plan.deepCopy().put("challenge",challenge.toString()).put("binding","binding")
+        .put("practiceVersion",1).put("version",1);
+  }
+
+  ObjectNode request() {
+    return JSON.createObjectNode().put("requestId",UUID.randomUUID().toString()).put("contract",CONTRACT)
+        .put("expectedVersion",journal==null?0:journal.path("version").asLong());
+  }
+
+  ObjectNode advance(RowCsvTermCommands.Gateway remote) {
+    return service().handle(actor,challenge,"advance",RowCsvTermCommands.payload(request()),remote);
+  }
+
+  @Test void publishedGroupReturnsToTheCsvExactlyOnce() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    path.step(RowCsvTermVectorTest.OPEN,"decision-APPROVED","card-DECIDED-APPROVED");
+    seed(path.p);
+    var enqueue=mock(Runnable.class);
+    when(csv.requestTargets(eq(actor),eq(context),any())).thenReturn(enqueue);
+    path.server.queue.add("published-3");
+    var original=RowCsvTermCommands.payload(request());
+    var result=service().handle(actor,challenge,"advance",original,path.server.gateway);
+    assertTrue(result.path("published").asBoolean());
+    assertTrue(result.path("awaitingCsv").asBoolean());
+    assertFalse(result.has("decisionProof") || result.has("meaningTargets"));
+    assertEquals(3,journal.at("/meaningTargets/columns").size());
+    assertEquals(result,service().handle(actor,challenge,"advance",original,path.server.gateway));
+    verify(enqueue,times(1)).run();
+    verify(csv).requestTargets(actor,context,(ObjectNode)journal.get("meaningTargets"));
+    assertTrue(path.server.queue.isEmpty());
+  }
+
+  @Test void outageAndRestartThenRecoveryOrCancellation() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    seed(path.p);
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(remote.command(anyString(),anyString(),any())).thenThrow(new RowCsvTermCommands.Refusal("WAITING",Duration.ofHours(3)));
+    var wait=advance(remote);
+    assertEquals("WAITING",wait.path("reason").asText());
+    assertEquals(1,wait.get("attempt").asInt());
+    assertEquals(wait,advance(remote));
+    verify(remote,times(1)).command(anyString(),anyString(),any());
+    journal.put("since",Instant.now().minus(Duration.ofHours(4)).toString()).put("retryAt",Instant.EPOCH.toString());
+    path.server.queue.add("read-context");
+    assertFalse(advance(path.server.gateway).has("reason"));
+    assertTrue(journal.has("maxItems"));
+    advance(remote);
+    var cancel=RowCsvTermCommands.payload(request().put("cancel",true));
+    assertEquals("CANCELLED",service().handle(actor,challenge,"advance",cancel,remote).path("state").asText());
+    assertThrows(IllegalArgumentException.class,()->advance(remote));
+    verify(remote,times(2)).command(anyString(),anyString(),any());
+  }
+
+  @Test void searchAndReuseRequireReviewBeforeReadingPublishedTerms() {
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(csv.termPermission(actor,"review","READ")).thenReturn(false);
+    var query=request().put("query","posti");
+    var reuse=request().put("ordinal",1).put("revisionId",UUID.randomUUID().toString()).put("refresh",true);
+    for(var body:List.of(query,reuse))
+      assertThrows(SecurityException.class,()->service().handle(actor,challenge,"save",RowCsvTermCommands.payload(body),remote));
+    verifyNoInteractions(remote);
+  }
+
+  @Test void reuseIsDurableBeforeTheFirstPublishedRead() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    var revision=path.server.cases.get("published-3").at("/response/terms/0/revisionId");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    var body=request().put("ordinal",1).put("refresh",true);
+    body.set("revisionId",revision);
+    service().handle(actor,challenge,"save",RowCsvTermCommands.payload(body),remote);
+    verifyNoInteractions(remote);
+    when(remote.published(List.of(revision.asText()))).thenThrow(new RowCsvTermCommands.Refusal("WAITING",Duration.ZERO));
+    assertEquals("WAITING",advance(remote).get("reason").asText());
+    assertEquals(revision,journal.at("/items/0/revisionId"));
+    assertTrue(service().handle(actor,challenge,"get",null,remote).path("canDetach").asBoolean());
+  }
+
+  @Test void noDispatchAfterExpiryOrRevocation() throws Exception {
+    seed(new RowCsvTermVectorTest().p);
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    journal.put("since",Instant.EPOCH.toString()).put("attempt",7).put("reason","WAITING");
+    assertEquals("RETRY_EXHAUSTED",advance(remote).get("reason").asText());
+    assertEquals("RETRY_EXHAUSTED",journal.get("reason").asText());
+    seed(new RowCsvTermVectorTest().p);
+    when(csv.termPermission(actor,"approval.request","COMMAND")).thenReturn(false);
+    assertEquals("REVOKED",advance(remote).get("reason").asText());
+    verifyNoInteractions(remote);
+  }
+
+  @Test void snakeCaseSearchUsesVerifiedProperties() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    var hits=JSON.createArrayNode();
+    for(var term:path.server.cases.get("published-3").at("/response/terms"))
+      hits.addObject().set("revision_id",term.get("revisionId"));
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(remote.search("posti",context.domain())).thenReturn(hits);
+    path.server.queue.add("published-3");
+    when(remote.published(anyList())).thenAnswer(call->path.server.gateway.published(call.getArgument(0)));
+    var result=service().handle(actor,challenge,"save",RowCsvTermCommands.payload(request().put("query","posti")),remote);
+    assertEquals("Posti per spettatori",result.at("/results/0/label").asText());
+    assertEquals(3,result.get("results").size());
+  }
+
+  @Test void rejectedDraftCanBeCorrectedAndKeepsEvidence() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.step("read-context");
+    seed(path.p);
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    when(remote.command(anyString(),anyString(),any())).thenThrow(new IllegalArgumentException("SEMANTIC_ID_CONFLICT"));
+    var result=advance(remote);
+    assertEquals("CSV_TERM_DUPLICATE",result.get("correction").asText());
+    assertTrue(result.path("canEdit").asBoolean() && result.has("columns"));
+    assertTrue(journal.has("pending"));
+    var changed=request();
+    changed.putArray("columns").add(path.p.withObject("/columns/0").put("label","Nuovo nome"));
+    assertEquals("EDITING",service().handle(actor,challenge,"save",RowCsvTermCommands.payload(changed),remote).get("state").asText());
+  }
+}

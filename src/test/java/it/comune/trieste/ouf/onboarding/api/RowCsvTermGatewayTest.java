@@ -4,6 +4,24 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 class RowCsvTermGatewayTest {
+  @Test void ownerCodesAndSafeDetails() {
+    for(var code:java.util.List.of("SEM_REVIEW_BATCH_CHANGED","SEM_REVIEW_BATCH_ITEMS_NOT_READY",
+        "SEM_REVIEW_BATCH_ALREADY_RESUBMITTED","SEM_REVIEW_BATCH_NOT_COLLECTING","DRAFT_VERSION_CONFLICT",
+        "CURRENT_GREEN_VALIDATION_REQUIRED","APPROVAL_CHALLENGE_NOT_OPEN")) {
+      var failure=RowCsvTermGateway.failure(409,code,"18");
+      assertEquals(code,failure.reason);
+      assertEquals(18,failure.delay.toSeconds());
+    }
+    assertEquals("CSV_TERM_VALUES_INCOMPLETE",RowCsvTermGateway.failure(422,"SEM_REVIEW_BATCH_ENUM_INCOMPLETE","").reason);
+    assertEquals("CSV_TERM_DUPLICATE",RowCsvTermGateway.failure(409,"SEMANTIC_ID_CONFLICT","").reason);
+    var problem=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("detail","secret")
+        .put("successorBatchId",java.util.UUID.randomUUID().toString()).put("versionChanged","secret");
+    problem.putArray("extraItems").addObject().put("revisionId","secret");
+    var safe=RowCsvTermGateway.details(problem);
+    assertEquals(problem.get("successorBatchId"),safe.get("successorBatchId"));
+    assertFalse(safe.toString().contains("secret"));
+  }
+
   @Test void onlyExplicitOutagesRetry() {
     for(int status:new int[]{408,425,429,500,502,503,504})
       assertEquals(120,RowCsvTermGateway.failure(status,"","120").delay.toSeconds());

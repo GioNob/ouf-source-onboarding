@@ -131,3 +131,36 @@ test('the whole group has one decision and a distinct refresh instruction',async
   assert.equal(calls[0].body.refresh,true);
   assert.ok(!calls[0].body.items);
 });
+
+test('a renewed card starts with no decision, including for the same hash',async()=>{
+  const {root,calls}=await page({override:{state:'READY',canEdit:false,canDecide:true,canPublish:true,
+    reconfirm:true,hash:'a'.repeat(64),itemCount:1,columns:[{ordinal:1,label:'Posti',unit:{label:'posti'}}]}});
+  assert.ok(root.all().some(e=>e.textContent.includes('conferma di nuovo')));
+  assert.equal(root.find('Approva e pubblica tutti i significati').disabled,true);
+  assert.equal(calls.length,0);
+});
+
+test('waiting and recovery are visible without revealing any pending draft',async()=>{
+  for (const [override,words] of [
+    [{reason:'WAITING',retryAt:new Date().toISOString()},'Ricontrollo lo stato del catalogo'],
+    [{reason:'RETRY_EXHAUSTED'},'intervento di un operatore'],
+    [{reconfirm:true},'rinnovando la scheda'],
+    [{pendingDuplicate:true},'dettagli sono riservati'],
+    [{publishedDuplicates:[{label:'Posti',semanticId:'urn:test:posti'}]},'urn:test:posti'],
+    [{state:'REFRESHING',awaitingCsv:true},'ricontrollando le colonne']
+  ]) {
+    const {root,calls}=await page({override:{state:'PREPARING',canEdit:false,...override}});
+    assert.ok(root.all().some(e=>e.textContent.includes(words)),words);
+    assert.equal(calls.length,0);
+  }
+});
+
+test('a correction keeps the inputs available and a failed refresh has an exit',async()=>{
+  const fixed=await page({override:{state:'CANCELLED',correction:'CSV_TERM_GROUP_LIMIT',fittingItemCount:5}});
+  assert.ok(fixed.root.all().some(e=>e.textContent.includes('entrano 5 voci')));
+  assert.ok(fixed.col.find('Proponi un numero con unità'));
+  const stopped=await page({override:{state:'REFRESHING',canEdit:false,canDetach:true,reason:'CSV_TERM_CONTEXT_CHANGED'}});
+  stopped.root.find('Torna alla pratica senza aggiornare le colonne').onclick();
+  await tick();
+  assert.equal(stopped.calls[0].body.cancel,true);
+});

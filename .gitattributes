@@ -20,3 +20,4 @@ src/main/resources/contracts/*codelist*.json text eol=lf
 src/test/resources/csv-row-cases/** text eol=lf
 contracts/ouf.csv-key.v1/vectors.json text eol=lf
 contracts/ouf.csv-linked-rows.v1/** text eol=lf
+src/test/resources/review-batch/human-commands.json -text

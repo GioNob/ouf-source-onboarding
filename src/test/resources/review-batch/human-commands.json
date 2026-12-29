@@ -1,0 +1,4242 @@
+{
+  "actorType" : "HUMAN",
+  "alternatives" : [ "APPROVED", "REJECTED", "CHANGES_REQUESTED", "EXPIRED" ],
+  "cases" : [ {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C"
+    },
+    "case" : "read-not-found",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C:read"
+    },
+    "httpStatus" : 404,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read" ],
+    "response" : {
+      "code" : "PROPOSAL_RECEIPT_NOT_FOUND",
+      "detail" : "PROPOSAL_RECEIPT_NOT_FOUND",
+      "instance" : "/api/semantic/v1/proposal-commands/read",
+      "status" : 404,
+      "title" : "Not Found",
+      "type" : "urn:ouf:error:PROPOSAL_RECEIPT_NOT_FOUND"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "read-context",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:context"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "NONE" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 0,
+      "items" : [ ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "NONE",
+      "version" : "6e0c7c5cb237f6d04c46476e6de106c01efa0cff0e65b43f17c6f975ed8323af"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "PROPERTY",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "it" : "Numero di posti disponibili per gli spettatori"
+        },
+        "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+        "maxCardinality" : 1,
+        "unit" : {
+          "label" : "posti"
+        }
+      },
+      "labels" : {
+        "it" : "Posti per spettatori"
+      },
+      "localName" : "csv00000000000040008000000000000000",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-0",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000010",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "possibleDuplicates" : [ ],
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000020",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "b86fa56ec6eb032ead9283a5fe7e1655a130414da990a660496bb24db613b85b"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "artifactType" : "PROPERTY",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "it" : "Numero di posti disponibili per gli spettatori"
+        },
+        "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+        "maxCardinality" : 1,
+        "unit" : {
+          "label" : "posti"
+        }
+      },
+      "labels" : {
+        "it" : "Posti per spettatori"
+      },
+      "localName" : "csv00000000000040008000000000000000",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-replay",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000010",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "possibleDuplicates" : [ ],
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000020",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "b86fa56ec6eb032ead9283a5fe7e1655a130414da990a660496bb24db613b85b"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C"
+    },
+    "case" : "read-create-0",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000010",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "possibleDuplicates" : [ ],
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000020",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "b86fa56ec6eb032ead9283a5fe7e1655a130414da990a660496bb24db613b85b"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C",
+      "expectedVersion" : "b86fa56ec6eb032ead9283a5fe7e1655a130414da990a660496bb24db613b85b"
+    },
+    "case" : "read-unchanged",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : false,
+      "state" : "DRAFT",
+      "version" : "b86fa56ec6eb032ead9283a5fe7e1655a130414da990a660496bb24db613b85b"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C"
+    },
+    "case" : "read-historical-only",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "NONE" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000010",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "possibleDuplicates" : [ ],
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "status" : "DRAFT"
+      },
+      "state" : "UNKNOWN",
+      "version" : "7ef580733604968036558fd67203d6e895f1f32c3afb238f462f54df362b20c2"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "PROPERTY",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "it" : "Numero di spogliatoi disponibili"
+        },
+        "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+        "maxCardinality" : 1,
+        "unit" : {
+          "label" : "spogliatoi"
+        }
+      },
+      "labels" : {
+        "it" : "Numero di spogliatoi"
+      },
+      "localName" : "csv00000000000040008000000000000001",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-1",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000011",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "possibleDuplicates" : [ ],
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000021",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "3ba5f637eecfc3d7ecc49c0ed752b5ac6d6c49eb07d798ed2f2137e00f940d6e"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:C"
+    },
+    "case" : "read-create-1",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000011",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "possibleDuplicates" : [ ],
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000021",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "3ba5f637eecfc3d7ecc49c0ed752b5ac6d6c49eb07d798ed2f2137e00f940d6e"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "VOCABULARY",
+      "authorityRef" : "authority-ente",
+      "definition" : { },
+      "labels" : {
+        "it" : "Discipline sportive"
+      },
+      "localName" : "csv00000000000040008000000000000002",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-2",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000012",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000022",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "eb7bf4c045a909b0e6930ba31b72e8db2d673946e9f935fa222fbc484a38ea20"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:C"
+    },
+    "case" : "read-create-2",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000012",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000022",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "eb7bf4c045a909b0e6930ba31b72e8db2d673946e9f935fa222fbc484a38ea20"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "CONCEPT",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "notation" : "D01",
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      },
+      "labels" : {
+        "it" : "Pallavolo"
+      },
+      "localName" : "csv00000000000040008000000000000003",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-3",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000013",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000023",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "76bbea136715ca93ab89815e5074da1fe5647971461af2ca3487ac22c3aaee4f"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:C"
+    },
+    "case" : "read-create-3",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000013",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000023",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "76bbea136715ca93ab89815e5074da1fe5647971461af2ca3487ac22c3aaee4f"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "CONCEPT",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "notation" : "D02",
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      },
+      "labels" : {
+        "it" : "Pallacanestro"
+      },
+      "localName" : "csv00000000000040008000000000000004",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-4",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000014",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000024",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "365edc333693d64a48cecdac658d8506b61aed3c363d38d1341559159d7f11f3"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:C"
+    },
+    "case" : "read-create-4",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000014",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000024",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "365edc333693d64a48cecdac658d8506b61aed3c363d38d1341559159d7f11f3"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "PROPERTY",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      },
+      "labels" : {
+        "it" : "Disciplina"
+      },
+      "localName" : "csv00000000000040008000000000000005",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "create-5",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000015",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "possibleDuplicates" : [ ],
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000025",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "2f5317094805efec5acf989f8c2860b29a637341a539460f76cad906ec16b7b7"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:C"
+    },
+    "case" : "read-create-5",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000015",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "possibleDuplicates" : [ ],
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000025",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "2f5317094805efec5acf989f8c2860b29a637341a539460f76cad906ec16b7b7"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000020"
+    },
+    "case" : "validate-0",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000020",
+      "revision_id" : "00000000-0000-4000-8000-000000000020",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "e8f5cd05dbf1a24662a1c180f83f7d9cec698184db09c7398b77e6ccc46230c6",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000030",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "40fc36ed994105deec42b40301098657bf46dee5293b8b4b3c354cd2f85e674e",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000020"
+    },
+    "case" : "validate-replay",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000020",
+      "revision_id" : "00000000-0000-4000-8000-000000000020",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "e8f5cd05dbf1a24662a1c180f83f7d9cec698184db09c7398b77e6ccc46230c6",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000030",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "40fc36ed994105deec42b40301098657bf46dee5293b8b4b3c354cd2f85e674e",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:V0"
+    },
+    "case" : "read-validate-0",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:V0:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "changed" : true,
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+      "historicalSnapshot" : true,
+      "operation" : "VALIDATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "created_at" : "2026-12-29T08:00:00.000+00:00",
+        "created_by_subject" : "fixture-human",
+        "error_count" : 0,
+        "issues" : [ {
+          "details_json" : { },
+          "level" : "L2",
+          "message" : "Descrizione mancante",
+          "path" : "description",
+          "rule_id" : "VAL-008",
+          "severity" : "WARN"
+        } ],
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "runtimeAuthorityIssued" : false,
+        "status" : "PASS",
+        "validated_content_hash" : "e8f5cd05dbf1a24662a1c180f83f7d9cec698184db09c7398b77e6ccc46230c6",
+        "validated_row_version" : 0,
+        "validation_run_id" : "00000000-0000-4000-8000-000000000030",
+        "validator_version" : "ouf-sem-validator/1.0",
+        "warning_count" : 1
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000020",
+      "rowVersion" : 0,
+      "state" : "VALIDATED",
+      "version" : "40fc36ed994105deec42b40301098657bf46dee5293b8b4b3c354cd2f85e674e"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000021"
+    },
+    "case" : "validate-1",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000021",
+      "revision_id" : "00000000-0000-4000-8000-000000000021",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "2167b77846d351c095e85f86b9564728e6fa97ff3c4367cf2ca507d1ab076b31",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000031",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "c94a24b22048c826eb5f495dadcb137a80237e1a93adebf130aec90001c9f142",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:V0"
+    },
+    "case" : "read-validate-1",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:V0:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "changed" : true,
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+      "historicalSnapshot" : true,
+      "operation" : "VALIDATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "created_at" : "2026-12-29T08:00:00.000+00:00",
+        "created_by_subject" : "fixture-human",
+        "error_count" : 0,
+        "issues" : [ {
+          "details_json" : { },
+          "level" : "L2",
+          "message" : "Descrizione mancante",
+          "path" : "description",
+          "rule_id" : "VAL-008",
+          "severity" : "WARN"
+        } ],
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "runtimeAuthorityIssued" : false,
+        "status" : "PASS",
+        "validated_content_hash" : "2167b77846d351c095e85f86b9564728e6fa97ff3c4367cf2ca507d1ab076b31",
+        "validated_row_version" : 0,
+        "validation_run_id" : "00000000-0000-4000-8000-000000000031",
+        "validator_version" : "ouf-sem-validator/1.0",
+        "warning_count" : 1
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000021",
+      "rowVersion" : 0,
+      "state" : "VALIDATED",
+      "version" : "c94a24b22048c826eb5f495dadcb137a80237e1a93adebf130aec90001c9f142"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000022"
+    },
+    "case" : "validate-2",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000022",
+      "revision_id" : "00000000-0000-4000-8000-000000000022",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "2053060210b89c081b1c332904cbcf3d3aa5fa379a73c37dfafeb07ada2d1e2a",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000032",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "24200fa3b11462a440bbc60f8081c63a877af2753a180d9d2ab16e1cbea55a57",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:V0"
+    },
+    "case" : "read-validate-2",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:V0:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "changed" : true,
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+      "historicalSnapshot" : true,
+      "operation" : "VALIDATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "created_at" : "2026-12-29T08:00:00.000+00:00",
+        "created_by_subject" : "fixture-human",
+        "error_count" : 0,
+        "issues" : [ {
+          "details_json" : { },
+          "level" : "L2",
+          "message" : "Descrizione mancante",
+          "path" : "description",
+          "rule_id" : "VAL-008",
+          "severity" : "WARN"
+        } ],
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "runtimeAuthorityIssued" : false,
+        "status" : "PASS",
+        "validated_content_hash" : "2053060210b89c081b1c332904cbcf3d3aa5fa379a73c37dfafeb07ada2d1e2a",
+        "validated_row_version" : 0,
+        "validation_run_id" : "00000000-0000-4000-8000-000000000032",
+        "validator_version" : "ouf-sem-validator/1.0",
+        "warning_count" : 1
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000022",
+      "rowVersion" : 0,
+      "state" : "VALIDATED",
+      "version" : "24200fa3b11462a440bbc60f8081c63a877af2753a180d9d2ab16e1cbea55a57"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000023"
+    },
+    "case" : "validate-3",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000023",
+      "revision_id" : "00000000-0000-4000-8000-000000000023",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "fa67c22109d2646dc1fbb55d144c4cac6b24a8d38b8709f635806202103d3ae6",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000033",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "925c173fb8e519e89e4d12fe9ddfd655d12078afc049511ef482a236caa86138",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:V0"
+    },
+    "case" : "read-validate-3",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:V0:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "changed" : true,
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+      "historicalSnapshot" : true,
+      "operation" : "VALIDATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "created_at" : "2026-12-29T08:00:00.000+00:00",
+        "created_by_subject" : "fixture-human",
+        "error_count" : 0,
+        "issues" : [ {
+          "details_json" : { },
+          "level" : "L2",
+          "message" : "Descrizione mancante",
+          "path" : "description",
+          "rule_id" : "VAL-008",
+          "severity" : "WARN"
+        } ],
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "runtimeAuthorityIssued" : false,
+        "status" : "PASS",
+        "validated_content_hash" : "fa67c22109d2646dc1fbb55d144c4cac6b24a8d38b8709f635806202103d3ae6",
+        "validated_row_version" : 0,
+        "validation_run_id" : "00000000-0000-4000-8000-000000000033",
+        "validator_version" : "ouf-sem-validator/1.0",
+        "warning_count" : 1
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000023",
+      "rowVersion" : 0,
+      "state" : "VALIDATED",
+      "version" : "925c173fb8e519e89e4d12fe9ddfd655d12078afc049511ef482a236caa86138"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000024"
+    },
+    "case" : "validate-4",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000024",
+      "revision_id" : "00000000-0000-4000-8000-000000000024",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "1daeb04b9ae5526a6a58e315f81951658451c3616763ca4d8f77da7a29657e02",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000034",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "6d5c41171fdd98fe89eefbff6c8b1a0b468c4e34ad4b60508de55442bf7f214b",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:V0"
+    },
+    "case" : "read-validate-4",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:V0:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "changed" : true,
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+      "historicalSnapshot" : true,
+      "operation" : "VALIDATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "created_at" : "2026-12-29T08:00:00.000+00:00",
+        "created_by_subject" : "fixture-human",
+        "error_count" : 0,
+        "issues" : [ {
+          "details_json" : { },
+          "level" : "L2",
+          "message" : "Descrizione mancante",
+          "path" : "description",
+          "rule_id" : "VAL-008",
+          "severity" : "WARN"
+        } ],
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "runtimeAuthorityIssued" : false,
+        "status" : "PASS",
+        "validated_content_hash" : "1daeb04b9ae5526a6a58e315f81951658451c3616763ca4d8f77da7a29657e02",
+        "validated_row_version" : 0,
+        "validation_run_id" : "00000000-0000-4000-8000-000000000034",
+        "validator_version" : "ouf-sem-validator/1.0",
+        "warning_count" : 1
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000024",
+      "rowVersion" : 0,
+      "state" : "VALIDATED",
+      "version" : "6d5c41171fdd98fe89eefbff6c8b1a0b468c4e34ad4b60508de55442bf7f214b"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "expectedRowVersion" : 0,
+      "revisionId" : "00000000-0000-4000-8000-000000000025"
+    },
+    "case" : "validate-5",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:V0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "created_at" : "2026-12-29T08:00:00.000+00:00",
+      "created_by_subject" : "fixture-human",
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+      "error_count" : 0,
+      "issues" : [ {
+        "details_json" : { },
+        "level" : "L2",
+        "message" : "Descrizione mancante",
+        "path" : "description",
+        "rule_id" : "VAL-008",
+        "severity" : "WARN"
+      } ],
+      "notReleaseAcceptance" : true,
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000025",
+      "revision_id" : "00000000-0000-4000-8000-000000000025",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "state" : "VALIDATED",
+      "status" : "PASS",
+      "validated_content_hash" : "5b3f92de209ceeb9ed5cd032566b397115a62b09d2dc75b8f894020dbbd79a4a",
+      "validated_row_version" : 0,
+      "validation_run_id" : "00000000-0000-4000-8000-000000000035",
+      "validator_version" : "ouf-sem-validator/1.0",
+      "version" : "d0029d08731bfb9ae20fb53d097bfefd4176e693b91bbf598c2dc3e496c7a6f9",
+      "warning_count" : 1
+    },
+    "route" : "/api/semantic/v1/proposal-commands/validate"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:V0"
+    },
+    "case" : "read-validate-5",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:V0:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.review.prepare" ],
+    "response" : {
+      "allowedActions" : [ "REQUEST_APPROVAL" ],
+      "changed" : true,
+      "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+      "historicalSnapshot" : true,
+      "operation" : "VALIDATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "created_at" : "2026-12-29T08:00:00.000+00:00",
+        "created_by_subject" : "fixture-human",
+        "error_count" : 0,
+        "issues" : [ {
+          "details_json" : { },
+          "level" : "L2",
+          "message" : "Descrizione mancante",
+          "path" : "description",
+          "rule_id" : "VAL-008",
+          "severity" : "WARN"
+        } ],
+        "notReleaseAcceptance" : true,
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "runtimeAuthorityIssued" : false,
+        "status" : "PASS",
+        "validated_content_hash" : "5b3f92de209ceeb9ed5cd032566b397115a62b09d2dc75b8f894020dbbd79a4a",
+        "validated_row_version" : 0,
+        "validation_run_id" : "00000000-0000-4000-8000-000000000035",
+        "validator_version" : "ouf-sem-validator/1.0",
+        "warning_count" : 1
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000025",
+      "rowVersion" : 0,
+      "state" : "VALIDATED",
+      "version" : "d0029d08731bfb9ae20fb53d097bfefd4176e693b91bbf598c2dc3e496c7a6f9"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "batchAction" : "ADD",
+      "item" : {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      },
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "open",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:A1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 1,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 1,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "97e7eae3478e8a26503685d12e95c455353447a437b41889fe39f8534561e501"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:A1"
+    },
+    "case" : "read-add",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000000:A1:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 1,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 1,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "97e7eae3478e8a26503685d12e95c455353447a437b41889fe39f8534561e501"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "batchAction" : "ADD",
+      "item" : {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "validationRunId" : "00000000-0000-4000-8000-000000000031"
+      },
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "add-1",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000001:A1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 2,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 2,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "9e3d37fe3753ed5e2afd01a883b42a41f0f1d028eed43442dd93684fa926ae71"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "ADD",
+      "item" : {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "validationRunId" : "00000000-0000-4000-8000-000000000032"
+      },
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "add-2",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000002:A1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 3,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 3,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "d70401bc1f27b492a9dde60ff6f55c6c62e5c55ac3e6def705b586d377a5053e"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "ADD",
+      "item" : {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "validationRunId" : "00000000-0000-4000-8000-000000000033"
+      },
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "add-3",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000003:A1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 4,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 4,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "ad541671909cf34bd0cc5e2e8ec4792797dc1c316f654d6cb95c23e922d53971"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "ADD",
+      "item" : {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "validationRunId" : "00000000-0000-4000-8000-000000000034"
+      },
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "add-4",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000004:A1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 5,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 5,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "153dcbb815dae02a1223cbe136f7a1478696f43846ba58766c1202be70f0f398"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "ADD",
+      "item" : {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "validationRunId" : "00000000-0000-4000-8000-000000000035"
+      },
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "add-5",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000005:A1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 6,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "1f30dd6698cebff2d65a770f8397d8920d0f1ee8af3a979adce92f29b3d7c7a9"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "itemsOffset" : 0,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100"
+    },
+    "case" : "read-collecting",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:COLLECTING0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "SUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 6,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "COLLECTED",
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "COLLECTING",
+      "version" : "1f30dd6698cebff2d65a770f8397d8920d0f1ee8af3a979adce92f29b3d7c7a9"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "batchAction" : "SUBMIT",
+      "expectedBatchVersion" : "1f30dd6698cebff2d65a770f8397d8920d0f1ee8af3a979adce92f29b3d7c7a9",
+      "expectedItemCount" : 6,
+      "expectedItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000075",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "validationRunId" : "00000000-0000-4000-8000-000000000031"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "validationRunId" : "00000000-0000-4000-8000-000000000032"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "validationRunId" : "00000000-0000-4000-8000-000000000033"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "validationRunId" : "00000000-0000-4000-8000-000000000034"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "validationRunId" : "00000000-0000-4000-8000-000000000035"
+      } ],
+      "requireComplete" : true,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "submit-changed",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:changed"
+    },
+    "httpStatus" : 409,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "code" : "SEM_REVIEW_BATCH_CHANGED",
+      "detail" : "Il gruppo è cambiato. Mancano 1 voci attese e ci sono 1 voci inattese. Rileggi il gruppo prima di inviarlo.",
+      "extraItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      } ],
+      "instance" : "/api/semantic/v1/proposal-commands/review",
+      "missingItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000075",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      } ],
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "status" : 409,
+      "title" : "Conflict",
+      "type" : "urn:ouf:error:SEM_REVIEW_BATCH_CHANGED",
+      "versionChanged" : false
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "SUBMIT",
+      "expectedBatchVersion" : "1f30dd6698cebff2d65a770f8397d8920d0f1ee8af3a979adce92f29b3d7c7a9",
+      "expectedItemCount" : 6,
+      "expectedItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "validationRunId" : "00000000-0000-4000-8000-000000000031"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "validationRunId" : "00000000-0000-4000-8000-000000000032"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "validationRunId" : "00000000-0000-4000-8000-000000000033"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "validationRunId" : "00000000-0000-4000-8000-000000000034"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "validationRunId" : "00000000-0000-4000-8000-000000000035"
+      } ],
+      "requireComplete" : true,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "submit-too-large",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:oversized"
+    },
+    "httpStatus" : 422,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "code" : "SEM_REVIEW_BATCH_TOO_LARGE",
+      "detail" : "Le 6 voci non entrano in una sola scheda. Con queste definizioni ne entrano 5.",
+      "fittingItemCount" : 5,
+      "instance" : "/api/semantic/v1/proposal-commands/review",
+      "itemCount" : 6,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "status" : 422,
+      "title" : "Unprocessable Content",
+      "type" : "urn:ouf:error:SEM_REVIEW_BATCH_TOO_LARGE"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "SUBMIT",
+      "expectedBatchVersion" : "1f30dd6698cebff2d65a770f8397d8920d0f1ee8af3a979adce92f29b3d7c7a9",
+      "expectedItemCount" : 6,
+      "expectedItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "validationRunId" : "00000000-0000-4000-8000-000000000031"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "validationRunId" : "00000000-0000-4000-8000-000000000032"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "validationRunId" : "00000000-0000-4000-8000-000000000033"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "validationRunId" : "00000000-0000-4000-8000-000000000034"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "validationRunId" : "00000000-0000-4000-8000-000000000035"
+      } ],
+      "requireComplete" : true,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "submit",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:S1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "WAIT_HUMAN_DECISION" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 6
+      },
+      "currentChallenge" : {
+        "challengeId" : "00000000-0000-4000-8000-000000000100",
+        "challengeStatus" : "OPEN",
+        "expiresAt" : "2026-12-29T10:00:00Z"
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "pollAfterSeconds" : 5,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "UNDER_REVIEW",
+      "version" : "28998549d5cd8853f258dd9512bacf66c5298c85544e4483bd9386ad3423c249"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "batchAction" : "SUBMIT",
+      "expectedBatchVersion" : "1f30dd6698cebff2d65a770f8397d8920d0f1ee8af3a979adce92f29b3d7c7a9",
+      "expectedItemCount" : 6,
+      "expectedItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "validationRunId" : "00000000-0000-4000-8000-000000000031"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "validationRunId" : "00000000-0000-4000-8000-000000000032"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "validationRunId" : "00000000-0000-4000-8000-000000000033"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "validationRunId" : "00000000-0000-4000-8000-000000000034"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "validationRunId" : "00000000-0000-4000-8000-000000000035"
+      } ],
+      "requireComplete" : true,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "submit-replay",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:S1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "WAIT_HUMAN_DECISION" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 6
+      },
+      "currentChallenge" : {
+        "challengeId" : "00000000-0000-4000-8000-000000000100",
+        "challengeStatus" : "OPEN",
+        "expiresAt" : "2026-12-29T10:00:00Z"
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "pollAfterSeconds" : 5,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "UNDER_REVIEW",
+      "version" : "28998549d5cd8853f258dd9512bacf66c5298c85544e4483bd9386ad3423c249"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:S1"
+    },
+    "case" : "read-submit",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:S1:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "WAIT_HUMAN_DECISION" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 6
+      },
+      "currentChallenge" : {
+        "challengeId" : "00000000-0000-4000-8000-000000000100",
+        "challengeStatus" : "OPEN",
+        "expiresAt" : "2026-12-29T10:00:00Z"
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "pollAfterSeconds" : 5,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "UNDER_REVIEW",
+      "version" : "28998549d5cd8853f258dd9512bacf66c5298c85544e4483bd9386ad3423c249"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "itemsOffset" : 0,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100"
+    },
+    "case" : "read-under-review",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:UNDER_REVIEW0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "WAIT_HUMAN_DECISION" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 6
+      },
+      "currentChallenge" : {
+        "challengeId" : "00000000-0000-4000-8000-000000000100",
+        "challengeStatus" : "OPEN",
+        "expiresAt" : "2026-12-29T10:00:00Z"
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "pollAfterSeconds" : 5,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "UNDER_REVIEW",
+      "version" : "28998549d5cd8853f258dd9512bacf66c5298c85544e4483bd9386ad3423c249"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : null,
+    "case" : "card-OPEN-00000000-0000-4000-8000-000000000100",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "challenge_id" : "00000000-0000-4000-8000-000000000100",
+      "created_at" : "2026-12-29T09:00:00Z",
+      "expires_at" : "2026-12-29T10:00:00Z",
+      "humanAuthorityRequired" : true,
+      "itemCount" : 6,
+      "items" : [ {
+        "artifact_id" : "00000000-0000-4000-8000-000000000010",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000040",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di posti disponibili per gli spettatori"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "posti"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Posti per spettatori"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000000",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 1,
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000011",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000041",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di spogliatoi disponibili"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "spogliatoi"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Numero di spogliatoi"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000001",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 2,
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000012",
+        "artifact_type" : "VOCABULARY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000042",
+        "definition_json" : { },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Discipline sportive"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000002",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 3,
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000013",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000043",
+        "definition_json" : {
+          "notation" : "D01",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallavolo"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000003",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 4,
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000014",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000044",
+        "definition_json" : {
+          "notation" : "D02",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallacanestro"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000004",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 5,
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000015",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000045",
+        "definition_json" : {
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Disciplina"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000005",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 6,
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semantic_version" : "1.0.0"
+      } ],
+      "kind" : "REVIEW_BATCH",
+      "status" : "OPEN",
+      "target_content_hash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "trustedApprovalRef" : "ths://semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+  }, {
+    "body" : {
+      "expectedContentHash" : "0000000000000000000000000000000000000000000000000000000000000000",
+      "items" : [ {
+        "decision" : "APPROVED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ]
+    },
+    "case" : "stale-card",
+    "httpStatus" : 412,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approve", "ouf.semantic.publish" ],
+    "response" : {
+      "code" : "SEM_REVIEW_BATCH_STALE_CARD",
+      "detail" : "The requested review batch operation could not be completed.",
+      "instance" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision",
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "status" : 412,
+      "title" : "Precondition Failed",
+      "type" : "urn:ouf:error:SEM_REVIEW_BATCH_STALE_CARD"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision"
+  }, {
+    "body" : {
+      "expectedContentHash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "items" : [ {
+        "decision" : "APPROVED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ]
+    },
+    "case" : "decision-APPROVED",
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approve", "ouf.semantic.publish" ],
+    "response" : {
+      "counts" : {
+        "approved" : 6,
+        "changesRequested" : 0,
+        "published" : 6,
+        "rejected" : 0
+      },
+      "items" : [ {
+        "decision" : "APPROVED",
+        "position" : 1,
+        "publication" : {
+          "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+          "revisionId" : "00000000-0000-4000-8000-000000000020",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+          "semanticVersion" : "1.0.0"
+        },
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 2,
+        "publication" : {
+          "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+          "revisionId" : "00000000-0000-4000-8000-000000000021",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001",
+          "semanticVersion" : "1.0.0"
+        },
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 3,
+        "publication" : {
+          "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+          "revisionId" : "00000000-0000-4000-8000-000000000022",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002",
+          "semanticVersion" : "1.0.0"
+        },
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 4,
+        "publication" : {
+          "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+          "revisionId" : "00000000-0000-4000-8000-000000000023",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003",
+          "semanticVersion" : "1.0.0"
+        },
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 5,
+        "publication" : {
+          "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+          "revisionId" : "00000000-0000-4000-8000-000000000024",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004",
+          "semanticVersion" : "1.0.0"
+        },
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 6,
+        "publication" : {
+          "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+          "revisionId" : "00000000-0000-4000-8000-000000000025",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005",
+          "semanticVersion" : "1.0.0"
+        },
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ],
+      "manifestHash" : "50f552a9f6211eefd29b9ba9ced6f8600bd4d01f8d91569582fe3c114d11e956",
+      "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "state" : "DECIDED"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision"
+  }, {
+    "body" : {
+      "expectedContentHash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "items" : [ {
+        "decision" : "APPROVED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "decision" : "APPROVED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ]
+    },
+    "case" : "decision-expired",
+    "httpStatus" : 409,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approve", "ouf.semantic.publish" ],
+    "response" : {
+      "code" : "APPROVAL_CHALLENGE_NOT_OPEN",
+      "detail" : "APPROVAL_CHALLENGE_NOT_OPEN",
+      "instance" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision",
+      "status" : 409,
+      "title" : "Conflict",
+      "type" : "urn:ouf:error:APPROVAL_CHALLENGE_NOT_OPEN"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision"
+  }, {
+    "body" : null,
+    "case" : "card-DECIDED-APPROVED",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "challenge_id" : "00000000-0000-4000-8000-000000000100",
+      "created_at" : "2026-12-29T09:00:00Z",
+      "expires_at" : "2026-12-29T10:00:00Z",
+      "humanAuthorityRequired" : true,
+      "itemCount" : 6,
+      "items" : [ {
+        "artifact_id" : "00000000-0000-4000-8000-000000000010",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000040",
+        "decision" : "APPROVED",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di posti disponibili per gli spettatori"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "posti"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Posti per spettatori"
+        },
+        "lifecycleStatus" : "ACTIVE",
+        "local_name" : "csv00000000000040008000000000000000",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 1,
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000011",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000041",
+        "decision" : "APPROVED",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di spogliatoi disponibili"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "spogliatoi"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Numero di spogliatoi"
+        },
+        "lifecycleStatus" : "ACTIVE",
+        "local_name" : "csv00000000000040008000000000000001",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 2,
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000012",
+        "artifact_type" : "VOCABULARY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000042",
+        "decision" : "APPROVED",
+        "definition_json" : { },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Discipline sportive"
+        },
+        "lifecycleStatus" : "ACTIVE",
+        "local_name" : "csv00000000000040008000000000000002",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 3,
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000013",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000043",
+        "decision" : "APPROVED",
+        "definition_json" : {
+          "notation" : "D01",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallavolo"
+        },
+        "lifecycleStatus" : "ACTIVE",
+        "local_name" : "csv00000000000040008000000000000003",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 4,
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000014",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000044",
+        "decision" : "APPROVED",
+        "definition_json" : {
+          "notation" : "D02",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallacanestro"
+        },
+        "lifecycleStatus" : "ACTIVE",
+        "local_name" : "csv00000000000040008000000000000004",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 5,
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000015",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000045",
+        "decision" : "APPROVED",
+        "definition_json" : {
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Disciplina"
+        },
+        "lifecycleStatus" : "ACTIVE",
+        "local_name" : "csv00000000000040008000000000000005",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 6,
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semantic_version" : "1.0.0"
+      } ],
+      "kind" : "REVIEW_BATCH",
+      "status" : "DECIDED",
+      "target_content_hash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "trustedApprovalRef" : "ths://semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+  }, {
+    "body" : null,
+    "case" : "published-6",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "missing" : [ ],
+      "terms" : [ {
+        "artifactType" : "PROPERTY",
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "en" : null,
+          "it" : "Numero di posti disponibili per gli spettatori"
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Posti per spettatori"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "unit" : {
+          "label" : "posti"
+        }
+      }, {
+        "artifactType" : "PROPERTY",
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "en" : null,
+          "it" : "Numero di spogliatoi disponibili"
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Numero di spogliatoi"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "unit" : {
+          "label" : "spogliatoi"
+        }
+      }, {
+        "artifactType" : "VOCABULARY",
+        "description" : {
+          "en" : null,
+          "it" : null
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Discipline sportive"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE"
+      }, {
+        "artifactType" : "CONCEPT",
+        "description" : {
+          "en" : null,
+          "it" : null
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Pallavolo"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "description" : {
+          "en" : null,
+          "it" : null
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Pallacanestro"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "PROPERTY",
+        "description" : {
+          "en" : null,
+          "it" : null
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Disciplina"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      } ]
+    },
+    "route" : "/api/trusted-human/v1/semantic-published-terms?revisionIds=00000000-0000-4000-8000-000000000020,00000000-0000-4000-8000-000000000021,00000000-0000-4000-8000-000000000022,00000000-0000-4000-8000-000000000023,00000000-0000-4000-8000-000000000024,00000000-0000-4000-8000-000000000025"
+  }, {
+    "body" : null,
+    "case" : "published-3",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "missing" : [ ],
+      "terms" : [ {
+        "artifactType" : "PROPERTY",
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "en" : null,
+          "it" : "Numero di posti disponibili per gli spettatori"
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Posti per spettatori"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "unit" : {
+          "label" : "posti"
+        }
+      }, {
+        "artifactType" : "PROPERTY",
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "en" : null,
+          "it" : "Numero di spogliatoi disponibili"
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Numero di spogliatoi"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "unit" : {
+          "label" : "spogliatoi"
+        }
+      }, {
+        "artifactType" : "PROPERTY",
+        "description" : {
+          "en" : null,
+          "it" : null
+        },
+        "label" : {
+          "en" : null,
+          "it" : "Disciplina"
+        },
+        "license" : null,
+        "licenseWarning" : "licenza mancante",
+        "publicationSetId" : "00000000-0000-4000-8000-000000000102",
+        "publisher" : "authority-ente",
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semanticVersion" : "1.0.0",
+        "status" : "ACTIVE",
+        "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      } ]
+    },
+    "route" : "/api/trusted-human/v1/semantic-published-terms?revisionIds=00000000-0000-4000-8000-000000000020,00000000-0000-4000-8000-000000000021,00000000-0000-4000-8000-000000000025"
+  }, {
+    "body" : {
+      "expectedContentHash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "items" : [ {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ]
+    },
+    "case" : "decision-REJECTED",
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.reject" ],
+    "response" : {
+      "counts" : {
+        "approved" : 0,
+        "changesRequested" : 0,
+        "published" : 0,
+        "rejected" : 6
+      },
+      "items" : [ {
+        "decision" : "REJECTED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "decision" : "REJECTED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "decision" : "REJECTED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "decision" : "REJECTED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "decision" : "REJECTED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "decision" : "REJECTED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ],
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "state" : "DECIDED"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision"
+  }, {
+    "body" : null,
+    "case" : "card-DECIDED-REJECTED",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "challenge_id" : "00000000-0000-4000-8000-000000000100",
+      "created_at" : "2026-12-29T09:00:00Z",
+      "expires_at" : "2026-12-29T10:00:00Z",
+      "humanAuthorityRequired" : true,
+      "itemCount" : 6,
+      "items" : [ {
+        "artifact_id" : "00000000-0000-4000-8000-000000000010",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000040",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di posti disponibili per gli spettatori"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "posti"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Posti per spettatori"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000000",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 1,
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000011",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000041",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di spogliatoi disponibili"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "spogliatoi"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Numero di spogliatoi"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000001",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 2,
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000012",
+        "artifact_type" : "VOCABULARY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000042",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "definition_json" : { },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Discipline sportive"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000002",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 3,
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000013",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000043",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "definition_json" : {
+          "notation" : "D01",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallavolo"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000003",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 4,
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000014",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000044",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "definition_json" : {
+          "notation" : "D02",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallacanestro"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000004",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 5,
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000015",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000045",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "REJECTED",
+        "definition_json" : {
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Disciplina"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000005",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 6,
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semantic_version" : "1.0.0"
+      } ],
+      "kind" : "REVIEW_BATCH",
+      "status" : "DECIDED",
+      "target_content_hash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "trustedApprovalRef" : "ths://semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+  }, {
+    "body" : {
+      "expectedContentHash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "items" : [ {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ]
+    },
+    "case" : "decision-CHANGES_REQUESTED",
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.reject" ],
+    "response" : {
+      "counts" : {
+        "approved" : 0,
+        "changesRequested" : 6,
+        "published" : 0,
+        "rejected" : 0
+      },
+      "items" : [ {
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020"
+      }, {
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021"
+      }, {
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022"
+      }, {
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023"
+      }, {
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024"
+      }, {
+        "decision" : "CHANGES_REQUESTED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025"
+      } ],
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "state" : "DECIDED"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100/decision"
+  }, {
+    "body" : null,
+    "case" : "card-DECIDED-CHANGES_REQUESTED",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "challenge_id" : "00000000-0000-4000-8000-000000000100",
+      "created_at" : "2026-12-29T09:00:00Z",
+      "expires_at" : "2026-12-29T10:00:00Z",
+      "humanAuthorityRequired" : true,
+      "itemCount" : 6,
+      "items" : [ {
+        "artifact_id" : "00000000-0000-4000-8000-000000000010",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000040",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di posti disponibili per gli spettatori"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "posti"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Posti per spettatori"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000000",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 1,
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000011",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000041",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di spogliatoi disponibili"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "spogliatoi"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Numero di spogliatoi"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000001",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 2,
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000012",
+        "artifact_type" : "VOCABULARY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000042",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "definition_json" : { },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Discipline sportive"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000002",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 3,
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000013",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000043",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "definition_json" : {
+          "notation" : "D01",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallavolo"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000003",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 4,
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000014",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000044",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "definition_json" : {
+          "notation" : "D02",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallacanestro"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000004",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 5,
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000015",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000045",
+        "comment" : "Controllare le definizioni proposte",
+        "decision" : "CHANGES_REQUESTED",
+        "definition_json" : {
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Disciplina"
+        },
+        "lifecycleStatus" : "DRAFT",
+        "local_name" : "csv00000000000040008000000000000005",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 6,
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semantic_version" : "1.0.0"
+      } ],
+      "kind" : "REVIEW_BATCH",
+      "status" : "DECIDED",
+      "target_content_hash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "trustedApprovalRef" : "ths://semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+  }, {
+    "body" : null,
+    "case" : "card-EXPIRED-00000000-0000-4000-8000-000000000100",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "challenge_id" : "00000000-0000-4000-8000-000000000100",
+      "created_at" : "2026-12-29T09:00:00Z",
+      "expires_at" : "2026-12-29T10:00:00Z",
+      "humanAuthorityRequired" : true,
+      "itemCount" : 6,
+      "items" : [ {
+        "artifact_id" : "00000000-0000-4000-8000-000000000010",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000040",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di posti disponibili per gli spettatori"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "posti"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Posti per spettatori"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000000",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 1,
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000011",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000041",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di spogliatoi disponibili"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "spogliatoi"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Numero di spogliatoi"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000001",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 2,
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000012",
+        "artifact_type" : "VOCABULARY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000042",
+        "definition_json" : { },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Discipline sportive"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000002",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 3,
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000013",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000043",
+        "definition_json" : {
+          "notation" : "D01",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallavolo"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000003",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 4,
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000014",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000044",
+        "definition_json" : {
+          "notation" : "D02",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallacanestro"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000004",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 5,
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000015",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000045",
+        "definition_json" : {
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Disciplina"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000005",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 6,
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semantic_version" : "1.0.0"
+      } ],
+      "kind" : "REVIEW_BATCH",
+      "status" : "EXPIRED",
+      "target_content_hash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "trustedApprovalRef" : "ths://semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000100"
+  }, {
+    "body" : {
+      "itemsOffset" : 0,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100"
+    },
+    "case" : "read-expired",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:EXPIRED0"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "RESUBMIT_REVIEW" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 6,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 0
+      },
+      "currentChallenge" : {
+        "challengeId" : "00000000-0000-4000-8000-000000000100",
+        "challengeStatus" : "EXPIRED",
+        "expiresAt" : "2026-12-29T10:00:00Z"
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "EXPIRED",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "EXPIRED",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "EXPIRED",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "EXPIRED",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "EXPIRED",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "EXPIRED",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "EXPIRED",
+      "version" : "a4898197e42389ca74cf42e2476b8694380ec6647dff029fa83c8fb651c82041"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "batchAction" : "RESUBMIT",
+      "expectedBatchVersion" : "a4898197e42389ca74cf42e2476b8694380ec6647dff029fa83c8fb651c82041",
+      "expectedItemCount" : 6,
+      "expectedItems" : [ {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "validationRunId" : "00000000-0000-4000-8000-000000000030"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "validationRunId" : "00000000-0000-4000-8000-000000000031"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "validationRunId" : "00000000-0000-4000-8000-000000000032"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "validationRunId" : "00000000-0000-4000-8000-000000000033"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "validationRunId" : "00000000-0000-4000-8000-000000000034"
+      }, {
+        "expectedRowVersion" : 0,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "validationRunId" : "00000000-0000-4000-8000-000000000035"
+      } ],
+      "requireComplete" : true,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000100",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "case" : "resubmit",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000099:R1"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.approval.request" ],
+    "response" : {
+      "allowedActions" : [ "WAIT_HUMAN_DECISION" ],
+      "counts" : {
+        "changesRequested" : 0,
+        "collected" : 0,
+        "expired" : 0,
+        "notReady" : 0,
+        "published" : 0,
+        "rejected" : 0,
+        "underReview" : 6
+      },
+      "currentChallenge" : {
+        "challengeId" : "00000000-0000-4000-8000-000000000101",
+        "challengeStatus" : "OPEN",
+        "expiresAt" : "2026-12-29T11:00:00Z"
+      },
+      "itemCount" : 6,
+      "items" : [ {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000030",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 1,
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000031",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 2,
+        "revisionId" : "00000000-0000-4000-8000-000000000021",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000001"
+      }, {
+        "artifactType" : "VOCABULARY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000032",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 3,
+        "revisionId" : "00000000-0000-4000-8000-000000000022",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000002"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000033",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 4,
+        "revisionId" : "00000000-0000-4000-8000-000000000023",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000003"
+      }, {
+        "artifactType" : "CONCEPT",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000034",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 5,
+        "revisionId" : "00000000-0000-4000-8000-000000000024",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000004"
+      }, {
+        "artifactType" : "PROPERTY",
+        "currentValidationRunId" : "00000000-0000-4000-8000-000000000035",
+        "itemState" : "UNDER_REVIEW",
+        "position" : 6,
+        "revisionId" : "00000000-0000-4000-8000-000000000025",
+        "rowVersion" : 0,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000005"
+      } ],
+      "itemsOffset" : 0,
+      "kind" : "REVIEW_BATCH",
+      "maxItems" : 100,
+      "pollAfterSeconds" : 5,
+      "reviewBatchId" : "00000000-0000-4000-8000-000000000101",
+      "reviewContextRef" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state" : "UNDER_REVIEW",
+      "version" : "2f5a2da2637521e6ba8fe28f38ca594c5f3ef75a7a21ea81c2eb0a9fb772adae"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/review"
+  }, {
+    "body" : null,
+    "case" : "card-OPEN-00000000-0000-4000-8000-000000000101",
+    "httpStatus" : 200,
+    "method" : "GET",
+    "requiredPermissions" : [ "ouf.semantic.review" ],
+    "response" : {
+      "challenge_id" : "00000000-0000-4000-8000-000000000101",
+      "created_at" : "2026-12-29T10:00:00Z",
+      "expires_at" : "2026-12-29T11:00:00Z",
+      "humanAuthorityRequired" : true,
+      "itemCount" : 6,
+      "items" : [ {
+        "artifact_id" : "00000000-0000-4000-8000-000000000010",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000050",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di posti disponibili per gli spettatori"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "posti"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Posti per spettatori"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000000",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 1,
+        "revision_id" : "00000000-0000-4000-8000-000000000020",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000011",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000051",
+        "definition_json" : {
+          "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+          "description" : {
+            "it" : "Numero di spogliatoi disponibili"
+          },
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "maxCardinality" : 1,
+          "unit" : {
+            "label" : "spogliatoi"
+          }
+        },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Numero di spogliatoi"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000001",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 2,
+        "revision_id" : "00000000-0000-4000-8000-000000000021",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000001",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000012",
+        "artifact_type" : "VOCABULARY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000052",
+        "definition_json" : { },
+        "dependsOnPositions" : [ ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Discipline sportive"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000002",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 3,
+        "revision_id" : "00000000-0000-4000-8000-000000000022",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000002",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000013",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000053",
+        "definition_json" : {
+          "notation" : "D01",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallavolo"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000003",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 4,
+        "revision_id" : "00000000-0000-4000-8000-000000000023",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000003",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000014",
+        "artifact_type" : "CONCEPT",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000054",
+        "definition_json" : {
+          "notation" : "D02",
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Pallacanestro"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000004",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 5,
+        "revision_id" : "00000000-0000-4000-8000-000000000024",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000004",
+        "semantic_version" : "1.0.0"
+      }, {
+        "artifact_id" : "00000000-0000-4000-8000-000000000015",
+        "artifact_type" : "PROPERTY",
+        "authority_ref" : "authority-ente",
+        "challengeId" : "00000000-0000-4000-8000-000000000055",
+        "definition_json" : {
+          "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+          "vocabularyRef" : "https://example.org/ouf/csv00000000000040008000000000000002"
+        },
+        "dependsOnPositions" : [ 3 ],
+        "description_json" : { },
+        "externalDependencies" : [ ],
+        "label_json" : {
+          "it" : "Disciplina"
+        },
+        "lifecycleStatus" : "UNDER_REVIEW",
+        "local_name" : "csv00000000000040008000000000000005",
+        "namespace" : "https://example.org/ouf/",
+        "owner_ref" : "owner-ente",
+        "position" : 6,
+        "revision_id" : "00000000-0000-4000-8000-000000000025",
+        "revision_no" : 1,
+        "row_version" : 0,
+        "semantic_id" : "https://example.org/ouf/csv00000000000040008000000000000005",
+        "semantic_version" : "1.0.0"
+      } ],
+      "kind" : "REVIEW_BATCH",
+      "status" : "OPEN",
+      "target_content_hash" : "f8143500e20de9c459e03173357228c1867c1853126118d00cb61dfa96596539",
+      "trustedApprovalRef" : "ths://semantic-approval-challenges/00000000-0000-4000-8000-000000000101"
+    },
+    "route" : "/api/trusted-human/v1/semantic-approval-challenges/00000000-0000-4000-8000-000000000101"
+  }, {
+    "body" : {
+      "artifactType" : "PROPERTY",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "it" : "Numero di posti disponibili per gli spettatori"
+        },
+        "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+        "maxCardinality" : 1,
+        "unit" : {
+          "label" : "posti"
+        }
+      },
+      "labels" : {
+        "it" : "Posti per spettatori"
+      },
+      "localName" : "csv00000000000040008000000000000006",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000006",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "duplicate-published",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000006:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000016",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "possibleDuplicates" : [ {
+        "revisionId" : "00000000-0000-4000-8000-000000000020",
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+        "status" : "ACTIVE"
+      } ],
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000026",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000006",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "1c5bd6b171db04f6591b09665a4e102c3be1888d4e50aacbdcae130e0e04bfd0"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000006:C"
+    },
+    "case" : "read-duplicate-published",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000006:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000016",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "possibleDuplicates" : [ {
+          "revisionId" : "00000000-0000-4000-8000-000000000020",
+          "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000000",
+          "status" : "ACTIVE"
+        } ],
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000026",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000006",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000026",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "1c5bd6b171db04f6591b09665a4e102c3be1888d4e50aacbdcae130e0e04bfd0"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  }, {
+    "body" : {
+      "artifactType" : "PROPERTY",
+      "authorityRef" : "authority-ente",
+      "definition" : {
+        "datatype" : "http://www.w3.org/2001/XMLSchema#integer",
+        "description" : {
+          "it" : "Numero di posti disponibili per gli spettatori"
+        },
+        "domainRefs" : [ "https://example.org/ouf/ImpiantoSportivo" ],
+        "maxCardinality" : 1,
+        "unit" : {
+          "label" : "posti"
+        }
+      },
+      "labels" : {
+        "it" : "Posti per spettatori"
+      },
+      "localName" : "csv00000000000040008000000000000007",
+      "namespace" : "https://example.org/ouf/",
+      "ownerRef" : "owner-ente",
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000007",
+      "semanticVersion" : "1.0.0"
+    },
+    "case" : "duplicate-pending",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000007:C"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "artifactId" : "00000000-0000-4000-8000-000000000017",
+      "etag" : "\"0\"",
+      "notReleaseAcceptance" : true,
+      "possibleDuplicates" : [ {
+        "status" : "PENDING"
+      } ],
+      "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+      "revisionId" : "00000000-0000-4000-8000-000000000027",
+      "rowVersion" : 0,
+      "runtimeAuthorityIssued" : false,
+      "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000007",
+      "state" : "DRAFT",
+      "status" : "DRAFT",
+      "version" : "c04c802f62efbd2abcddff8b74278dddd2c73c3c25d1b76ffa9e604a80bcf4ca"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/create"
+  }, {
+    "body" : {
+      "commandKey" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000007:C"
+    },
+    "case" : "read-duplicate-pending",
+    "headers" : {
+      "Idempotency-Key" : "csv1:00000000-0000-4000-8000-000000000099:00000000-0000-4000-8000-000000000007:C:read"
+    },
+    "httpStatus" : 200,
+    "method" : "POST",
+    "requiredPermissions" : [ "ouf.semantic.proposal.read", "ouf.semantic.propose" ],
+    "response" : {
+      "allowedActions" : [ "PREPARE_REVIEW" ],
+      "changed" : true,
+      "historicalSnapshot" : true,
+      "operation" : "CREATE",
+      "ownerStateMustBeRechecked" : true,
+      "result" : {
+        "artifactId" : "00000000-0000-4000-8000-000000000017",
+        "etag" : "\"0\"",
+        "notReleaseAcceptance" : true,
+        "possibleDuplicates" : [ {
+          "status" : "PENDING"
+        } ],
+        "receiptSemantics" : "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE",
+        "revisionId" : "00000000-0000-4000-8000-000000000027",
+        "runtimeAuthorityIssued" : false,
+        "semanticId" : "https://example.org/ouf/csv00000000000040008000000000000007",
+        "status" : "DRAFT"
+      },
+      "revisionId" : "00000000-0000-4000-8000-000000000027",
+      "rowVersion" : 0,
+      "state" : "DRAFT",
+      "version" : "c04c802f62efbd2abcddff8b74278dddd2c73c3c25d1b76ffa9e604a80bcf4ca"
+    },
+    "route" : "/api/semantic/v1/proposal-commands/read"
+  } ],
+  "contract" : "ouf.semantic.human-commands.v1"
+}
