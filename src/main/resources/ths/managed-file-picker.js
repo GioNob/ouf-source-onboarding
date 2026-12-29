@@ -275,12 +275,27 @@ async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (sendFile.disabled || uncertain || completed || retrying) return;
-  const file = document.getElementById('file').files?.[0];
+  const selection=document.getElementById('file').files;
+  let file=selection?.[0];
   if (!handoffValid || !file) {
     status.textContent = 'Seleziona un file valido.';
     return;
   }
   const formats = JSON.parse(document.getElementById('file').dataset.formats);
+  if (file && (selection.length>1 || /\.(shp|shx|dbf|prj|cpg)$/i.test(file.name))) {
+    if (!formats.zip) {
+      status.textContent='Seleziona un solo file. Il caricamento Shapefile non è abilitato.';
+      return;
+    }
+    sendFile.disabled=true;
+    try {
+      file=await shapeZip(Array.from(selection),formats.zip.maxBytes);
+      if (selection!==field('file').files) return;
+    } catch (error) {
+      status.textContent=error.message;
+      return;
+    } finally { sendFile.disabled=false; }
+  }
   const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
   const format = Object.hasOwn(formats, extension) && formats[extension];
   if (!format) {
@@ -332,6 +347,11 @@ form.addEventListener('submit', async event => {
     if (!response) return;
     if (response.status === 422) {
       const problem = await response.json().catch(() => null);
+      if (/^ONB_SHP_[A-Z_]+$/.test(problem?.code) && typeof problem.detail==='string') {
+        receipt(false);
+        status.textContent=problem.detail;
+        return ThsSession.turn('file',status.textContent);
+      }
       if (problem?.limit === 'csv.counts' && typeof problem.detail === 'string') {
         status.textContent = problem.detail + (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
         await reportRejection('SIZE_INVALID');
@@ -366,3 +386,57 @@ form.addEventListener('submit', async event => {
     }
   }
 });
+
+// ZIP32, stored entries, UTF-8 names, fixed DOS date. Check sizes before allocating.
+async function shapeZip(files,limit) {
+  const groups=new Map(), entries=[];
+  let size=22, offset=0;
+  if (files.length>320) throw Error('Superato il limite di componenti.');
+  for (const file of files) {
+    const match=/^([^/\\:]+)\.(shp|shx|dbf|prj|cpg)$/i.exec(file.name);
+    if (!match) throw Error('Seleziona solo componenti Shapefile oppure un unico ZIP.');
+    const stem=match[1].toLowerCase(), ext=match[2].toLowerCase();
+    if (!groups.has(stem)) groups.set(stem,new Set());
+    if (groups.get(stem).has(ext)) throw Error('Componente duplicato: .'+ext);
+    groups.get(stem).add(ext);
+    const name=new TextEncoder().encode(file.name);
+    size+=76+2*name.length+file.size;
+    if (name.length>255 || size>limit) throw Error('Lo ZIP supera il limite consentito.');
+    entries.push({name,file});
+  }
+  for (const [stem,parts] of groups) {
+    const missing=['shp','shx','dbf','prj'].filter(ext=>!parts.has(ext));
+    if (missing.length) throw Error('Aggiungi '+missing.map(ext=>stem+'.'+ext).join(', ')+'.');
+  }
+  entries.sort((a,b)=>a.file.name<b.file.name?-1:1);
+  const bytes=new Uint8Array(size), view=new DataView(bytes.buffer);
+  function short(n) { view.setUint16(offset,n,true); offset+=2; }
+  function word(n) { view.setUint32(offset,n,true); offset+=4; }
+  function append(array) { bytes.set(array,offset); offset+=array.length; }
+  function fields(entry) {
+    short(20); short(2048); short(0); short(0); short(33);
+    word(entry.crc); word(entry.file.size); word(entry.file.size);
+    short(entry.name.length); short(0);
+  }
+  for (const entry of entries) {
+    const data=new Uint8Array(await entry.file.arrayBuffer());
+    let crc=-1;
+    for (const value of data) {
+      crc^=value;
+      for(let bit=0;bit<8;bit++) crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+    }
+    entry.crc=~crc;
+    entry.start=offset;
+    word(0x04034b50); fields(entry); append(entry.name); append(data);
+  }
+  const directory=offset;
+  for (const entry of entries) {
+    word(0x02014b50); short(20); fields(entry);
+    short(0); short(0); short(0); word(0); word(entry.start); append(entry.name);
+  }
+  const length=offset-directory;
+  word(0x06054b50); short(0); short(0); short(entries.length); short(entries.length);
+  word(length); word(directory); short(0);
+  return new File([bytes],entries[0].file.name.slice(0,-4)+'.zip',{type:'application/zip'});
+}
+// End Shapefile

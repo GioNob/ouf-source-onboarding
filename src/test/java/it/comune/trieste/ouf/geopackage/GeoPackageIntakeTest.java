@@ -152,6 +152,29 @@ class GeoPackageIntakeTest {
         .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(415));
   }
 
+  @Test void nativePointZmUsesTheSameTwoDimensionalPathAndQuarantine() throws Exception {
+    byte[] blob=ByteBuffer.allocate(45).order(ByteOrder.LITTLE_ENDIAN)
+        .put((byte)'G').put((byte)'P').put((byte)0).put((byte)1).putInt(4326)
+        .put((byte)1).putInt(3001).putDouble(8).putDouble(9).putDouble(6).putDouble(1).array();
+    String point="X'"+HexFormat.of().formatHex(blob)+"'";
+    byte[] source=database("CREATE TABLE t(fid INTEGER PRIMARY KEY,geom POINT,z TEXT)",
+        "INSERT INTO gpkg_contents(table_name,data_type,srs_id) VALUES('t','features',4326)",
+        "INSERT INTO gpkg_geometry_columns VALUES('t','geom','POINT',4326,2,2)",
+        "INSERT INTO t VALUES(1,"+point+",'keep'),(2,NULL,'missing'),(3,X'47500011e6100000','empty'),"
+            +"(4,X'1234','invalid'),(5,"+point+",'also')");
+    var table=it.comune.trieste.ouf.onboarding.application.SpatialTables.derive(source,"gpkg");
+    var origin=table.origin().layers().getFirst();
+    assertThat(origin.issues()).hasSize(3);
+    assertThat(origin.warnings()).isNotEmpty();
+    try(var reader=new GeoPackageReader(table.bytes())){
+      var layer=reader.layers().getFirst();
+      var rows=reader.features(layer,10,1024);
+      assertThat(rows).hasSize(2);
+      assertThat(rows.getFirst()).containsEntry("z","keep").containsEntry(origin.heightColumn(),6d);
+      assertThat(rows.getLast()).containsEntry("fid",5);
+    }
+  }
+
   @Test void preservesPointAndSimplifiesALineWithinWireBudgetWithoutAttributes() throws Exception {
     var line=ByteBuffer.allocate(17+300*16).order(ByteOrder.LITTLE_ENDIAN)
         .put((byte)'G').put((byte)'P').put((byte)0).put((byte)1).putInt(4326)

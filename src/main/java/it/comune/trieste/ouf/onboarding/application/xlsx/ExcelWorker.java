@@ -22,7 +22,7 @@ public final class ExcelWorker {
   private ExcelWorker() {}
 
   @SuppressWarnings("removal")
-  static final class Restrictions extends SecurityManager {
+  public static final class Restrictions extends SecurityManager {
     @Override public void checkPermission(Permission permission) {
       if (permission instanceof SocketPermission ||
           permission instanceof FilePermission && !permission.getActions().equals("read") ||

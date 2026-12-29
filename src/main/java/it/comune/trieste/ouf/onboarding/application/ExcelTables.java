@@ -5,7 +5,6 @@ import it.comune.trieste.ouf.onboarding.application.xlsx.ExcelWorker;
 import it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.*;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import org.springframework.http.HttpStatus;
@@ -17,7 +16,7 @@ public final class ExcelTables {
   public static final String XLS = "application/vnd.ms-excel";
   public static final int MAX_METADATA = 3 << 20;
   public static final int MAX_CSV = 16 << 20;
-  private static final Semaphore SLOT = new Semaphore(1);
+  private static final Semaphore SLOT = ReaderProcess.SLOT;
   private static final ObjectMapper JSON = new ObjectMapper();
   private final ManagedFileContentInspector inspector;
   private final CsvLimits csv;
@@ -152,36 +151,7 @@ public final class ExcelTables {
 
   // The timer covers both pipes. In particular a child stuck before reading stdin cannot block the caller.
   static Read run(Request request, byte[] bytes, long timeoutMillis) {
-    var worker = ExcelWorker.class;
-    var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"),"bin","java").toString(),
-        "-Xmx320m","-XX:MaxDirectMemorySize=32m","-XX:MaxMetaspaceSize=96m","-XX:ActiveProcessorCount=2",
-        "-XX:+ExitOnOutOfMemoryError","-XX:-UsePerfData","-XX:+DisableAttachMechanism","-Djava.awt.headless=true",
-        "-Djava.security.manager=allow","-Djavax.xml.accessExternalDTD=","-Djavax.xml.accessExternalSchema=",
-        "-cp",System.getProperty("java.class.path")));
-    if (worker.getResource("ExcelWorker.class").toString().contains("BOOT-INF/")) {
-      args.add("-Dloader.main="+worker.getName());
-      args.add("org.springframework.boot.loader.launch.PropertiesLauncher");
-    } else args.add(worker.getName());
-    var builder = new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD);
-    builder.environment().clear();
-    Process child = null;
-    try {
-      child = builder.start();
-      Process process = child;
-      var response = new FutureTask<>(() -> exchange(process,request,bytes));
-      Thread.startVirtualThread(response);
-      return response.get(timeoutMillis,TimeUnit.MILLISECONDS);
-    } catch (InterruptedException stopped) {
-      Thread.currentThread().interrupt();
-      throw Failure.STOPPED.error();
-    } catch (ExecutionException failed) {
-      if (failed.getCause() instanceof DomainFailure known) throw known;
-      throw Failure.STOPPED.error();
-    } catch (IOException | TimeoutException stopped) {
-      throw Failure.STOPPED.error();
-    } finally {
-      if (child != null && child.isAlive()) child.destroyForcibly();
-    }
+    return ReaderProcess.run(ExcelWorker.class,timeoutMillis,child->exchange(child,request,bytes),Failure.STOPPED::error);
   }
 
   private static Read exchange(Process child, Request request, byte[] original) throws Exception {
