@@ -53,6 +53,26 @@ class RowCsvBoundaryTest {
   }
   @AfterEach void clear() { SecurityContextHolder.clearContext(); }
 
+  @Test void authenticatedProbeKeepsRefusalAndUnavailableSeparate() throws Exception {
+    var source=mock(CodelistSource.class);
+    ReflectionTestUtils.setField(api,"preliminary",source);
+    var terminal=json.createObjectNode().put("contract","ouf.codelist.probe-mandate-terminal.v1").put("status","REVOKED");
+    when(source.answer(any(),any(),eq(true))).thenReturn(terminal).thenThrow(new SecurityException())
+        .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("unavailable"));
+    for (int status:List.of(200,403,503)) {
+      var req=request("codelist/probe","reader",CodelistSource.PROBE,"src1",peer);
+      req.setMethod("POST");
+      req.removeAllParameters();
+      req.setQueryString(null);
+      req.setContent(json.writeValueAsBytes(Map.of("request",Map.of("sourceId","src1"))));
+      var response=api.probe(req);
+      assertThat(response.getStatusCode().value()).isEqualTo(status);
+      assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+      if (status==200) assertThat(json.readTree((byte[])response.getBody())).isEqualTo(terminal);
+      else assertThat(response.getBody()).isNull();
+    }
+  }
+
   @Test void typedPinBindsEverySelectorToTheDelegation() throws Exception {
     var practice=UUID.randomUUID();
     var analysis=UUID.randomUUID();

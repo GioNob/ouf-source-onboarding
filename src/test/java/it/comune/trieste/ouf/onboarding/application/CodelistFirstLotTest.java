@@ -21,7 +21,7 @@ class CodelistFirstLotTest {
     var profile=JSON.createObjectNode().put("eligibleFrom","2026-01-01T00:00:00Z");
     CodelistPractice.negotiate(profile);
     var api=new CodelistFirstLot.Authority("a".repeat(64),profile,JSON.createObjectNode(),context.get("generation"),
-        "unit","f".repeat(64),java.time.Instant.now().plusSeconds(600));
+        "unit","f".repeat(64),java.time.Instant.now().plusSeconds(600),UUID.randomUUID(),1);
     var checkpoint=mock(CodelistCheckpoint.class);
     source.putArray("enum").add("ignored");
     var reply=JSON.createObjectNode();

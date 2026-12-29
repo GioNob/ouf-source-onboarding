@@ -884,28 +884,39 @@ public class RowCsvPractice {
   public ObjectNode pin(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version,JsonNode context) {
     return frozen(actor,owner,profile,version,context,true,h->{
       boolean compact=Objects.equals(mcp,actor.servicePrincipalId());
-      if (h.proofs()!=null || !compact && codes(h) && h.pin().has("extensions")) {
-        // Reader proofs already belong to a batch. Only a first codelist proposal is still provisional.
-        if (h.batch()==null && h.proofs()!=null) throw new SecurityException();
-        return projectPin(h,compact,verifications(h));
-      }
-      return projectPin(h,compact,settled(h));
+      // Reader proofs already belong to a batch. Only a first codelist proposal is still provisional.
+      if (h.batch()==null && h.proofs()!=null) throw new SecurityException();
+      var analyses=h.proofs()!=null || !compact && codes(h) && h.pin().has("extensions") ? verifications(h) : settled(h);
+      return projectPin(h,compact,context==null,analyses);
     });
   }
 
   // Only after checking the current mandate under the practice lock.
   private static Set<UUID> settled(Head h) { return h.analysis()==null ? Set.of() : Set.of(h.analysis()); }
 
-  private ObjectNode projectPin(Head h,boolean compact,Set<UUID> analyses) {
+  private ObjectNode projectPin(Head h,boolean compact,boolean discovery,Set<UUID> analyses) {
     var pin=technicalPin(h.pin(),h.eligible());
-    if (compact) {
-      var profile=files.fileProfile(h.asset(),h.unit().profileId());
-      return CodelistChatProjection.csvPin(pin,h.source(),h.proofs(),ManagedReviewSnapshot.object(profile.get("metadata")));
-    }
-    if (codes(h) && pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analyses);
-    if (h.proofs()==null) return pin;
-    pin.set("readerProofs",h.proofs().transport());
+    if (!compact && codes(h) && pin.has("extensions")) CodelistCheckpoint.attestations(db,pin,analyses);
+    // Historical practices and verification requests with batch selectors retain the technical wire format.
+    if (!compact && (!discovery || !h.eligible())) return withReaders(pin,h.proofs());
+    var profile=files.fileProfile(h.asset(),h.unit().profileId());
+    var metadata=ManagedReviewSnapshot.object(profile.get("metadata"));
+    if (compact) return CodelistChatProjection.csvPin(pin,h.source(),h.proofs(),metadata);
+    return semanticPin(pin,h.source(),h.proofs(),metadata);
+  }
+
+  private static ObjectNode withReaders(ObjectNode pin,RowCsvReaderProofs proofs) {
+    if (proofs==null) return pin;
+    pin.set("readerProofs",proofs.transport());
     return RowCsvReaderProofs.bounded(pin,MAX_BYTES);
+  }
+
+  static ObjectNode semanticPin(ObjectNode pin,ObjectNode source,RowCsvReaderProofs proofs,Map<?,?> metadata) {
+    var answer=JSON.createObjectNode();
+    answer.set("csvPin",CodelistChatProjection.csvPin(pin,source,proofs,metadata));
+    answer.set("csvSource",CodelistChatProjection.csvSource(source,proofs));
+    answer.set("pin",withReaders(pin,proofs));
+    return RowCsvReaderProofs.bounded(answer,MAX_BYTES);
   }
 
   public ObjectNode source(PrincipalContext actor,Supplier<PrincipalContext> owner,UUID profile,int version) {
@@ -2507,7 +2518,7 @@ public class RowCsvPractice {
       var current=lock(h);
       if (!actor.equals(caller.get())) throw new SecurityException();
       checkService(current,actor,new Scope(h.id(),h.analysis()),capability);
-      var pin=projectPin(current,false,settled(current));
+      var pin=projectPin(current,false,false,settled(current));
       var progress=db.sql("""
           select count(*) from ouf_onboarding.csv_page where practice_id=:p and revision=:r
           """).param("p",h.id()).param("r",h.revision()).query(Long.class).single();

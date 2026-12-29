@@ -172,6 +172,32 @@ class CodelistMixedTest {
     assertThrows(IllegalArgumentException.class,()->practice.pin(mcp,()->human,profile,version,context));
   }
 
+  @Test void onlySemanticDiscoveryReceivesTheTechnicalAndBothPublicDocuments() throws Exception {
+    var args=vectors.withObject("/PROPOSE_MIXED/request/body/Arguments");
+    draft(args);
+    when(row.getBoolean("column_access_enabled")).thenReturn(true);
+    var service=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,"semantic","acr","issuer","audience",
+        Set.of(RowCsvPractice.PIN));
+    var mcp=new PrincipalContext("worker",tenant,PrincipalContext.ActorType.SERVICE,"mcp","acr","issuer","audience",
+        Set.of(RowCsvPractice.PIN));
+    var profile=UUID.fromString(pin.at("/unitProfileRef/profileId").asText());
+    int version=pin.at("/unitProfileRef/profileVersion").intValue();
+    var selectors=JSON.createObjectNode();
+    for (String key:List.of("practiceRef","batchId","analysisId","expectedRevision")) selectors.set(key,args.required(key));
+    var compact=practice.pin(mcp,()->human,profile,version,selectors);
+    var projected=practice.source(mcp,()->human,profile,version);
+    var discovery=practice.pin(service,()->null,profile,version);
+    assertEquals(3,discovery.size());
+    assertEquals(practice.pin(service,()->null,profile,version,selectors),discovery.get("pin"));
+    assertEquals(compact,discovery.get("csvPin"));
+    assertEquals(projected,discovery.get("csvSource"));
+    assertTrue(discovery.at("/pin/readerProofs").has("fileHash"));
+    for (var doc:List.of(compact,projected))
+      for (String key:List.of("pin","csvPin","csvSource","fileHash","columnHash","validCount","observed","evidenceHashes"))
+        assertTrue(doc.findValues(key).isEmpty(),key);
+    assertThrows(SecurityException.class,()->practice.pin(mcp,()->null,profile,version));
+  }
+
   @Test void proposeReadsTypedPinBeforeRecordingCodelistReceipt() throws Exception {
     var args=vectors.withObject("/PROPOSE_MIXED/request/body/Arguments");
     draft(args);
@@ -189,7 +215,7 @@ class CodelistMixedTest {
           UUID.fromString(request.get("profileId").asText()),request.get("profileVersion").intValue(),echo);
       assertEquals(pin,read.apply(context.isEmpty()?null:context));
       assertEquals(vectors.at("/VERIFY_MIXED/request/body"),request);
-      assertEquals(pin,read.apply(null));
+      assertEquals(pin,read.apply(null).required("pin"));
       for (String key:keys) {
         var bad=context.deepCopy();
         bad.remove(key);

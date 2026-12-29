@@ -16,7 +16,7 @@ class CodelistContractTest {
   private static final Map<String, RowSchema> schemas = new HashMap<>();
 
   // Private instance only. Reuse the repository's offline validator without registering runtime resources.
-  private static RowSchema load(ObjectNode document) throws Exception {
+  static RowSchema load(ObjectNode document) throws Exception {
     adaptDictionaries(document);
     var constructor = RowSchema.class.getDeclaredConstructor(String.class);
     constructor.setAccessible(true);

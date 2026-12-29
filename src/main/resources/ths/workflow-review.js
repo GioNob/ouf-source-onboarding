@@ -20,6 +20,19 @@
       link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
     } else element('span', label, parent);
   }
+  function termDetails(term) {
+    const unit = [term?.unit?.label, term?.unit?.iri].filter(Boolean).join(' · ');
+    return [term?.datatype && 'Tipo di dato · ' + term.datatype, unit && 'Unità · ' + unit,
+      term?.vocabularyRef && 'Vocabolario · ' + term.vocabularyRef].filter(Boolean).join(' · ');
+  }
+  function duplicateWarnings(card) {
+    const warnings = new Set();
+    if (Array.isArray(card.possibleDuplicates)) for (const match of card.possibleDuplicates) {
+      if (match?.status === 'PENDING') warnings.add('Un possibile doppione è in attesa di revisione.');
+      else if (match?.status === 'ACTIVE' && match.semanticId) warnings.add('Possibile doppione già pubblicato · ' + match.semanticId);
+    }
+    return [...warnings];
+  }
   function semanticSummary(card, article, singleDecision = true) {
     const types = {CLASS:'della classe', PROPERTY:'della proprietà', RELATIONSHIP:'della relazione',
       DATATYPE:'del tipo strutturato', VALUE_MAP:'della mappa di valori', VOCABULARY:'del vocabolario',
@@ -51,6 +64,8 @@
     if (card.authority_ref && card.authority_ref !== publisher) fact('Autorità di riferimento', card.authority_ref);
     fact('Descrizione', card.description_json?.it || card.description_json?.en ||
       card.definition_json?.description?.it || 'Descrizione non disponibile nella fonte.');
+    const details = termDetails(card.definition_json);
+    if (details) fact('Dettagli del termine', details);
     if (source.license) fact('Licenza', source.license);
     fact('Versione semantica', card.semantic_version); fact('Revisione', card.revision_no);
     const date = new Date(card.expires_at);
@@ -58,7 +73,7 @@
     article.append(facts);
     if (card.artifact_type === 'DATATYPE' && card.datatypeReview?.componenti) datatypeSummary(card.datatypeReview, article);
     if (card.artifact_type === 'VALUE_MAP' && hasValueMapReview(card)) valueMapSummary(card.valueMapReview, article);
-    const warnings = [];
+    const warnings = duplicateWarnings(card);
     if (card.artifact_type === 'VALUE_MAP' && !hasValueMapReview(card)) warnings.push('Dettagli della mappa di valori non disponibili. Ricarica la richiesta per poterla approvare.');
     if (source.licenseWarning || ((singleDecision || card.adoptionProvenance) && !nativeType && !source.license)) warnings.push(source.licenseWarning || 'Licenza non indicata nella fonte.');
     for (const finding of card.validationFindings || []) {
@@ -316,6 +331,8 @@
       term.descriptionIt || 'descrizione italiana assente', 'Editore: ' + (term.publisher || unavailable),
       'Licenza: ' + (term.license || unavailable), 'versione ' + term.semanticVersion, 'revisione ' + term.revisionId,
       'set ' + term.publicationSetId].join(' · '),parent);
+    const details = termDetails(term);
+    if (details) element('p',details,parent);
     if (!term.license || term.licenseWarning) warnings.push(term.labelIt + ' · ' + (term.licenseWarning || 'licenza non indicata nel registro.'));
     if (!term.descriptionIt) warnings.push(term.labelIt + ' · descrizione italiana assente nel registro.');
   }
@@ -2056,6 +2073,8 @@
         return;
       }
       const property=termFor(card,leaf.target?.propertyIri);
+      const details=termDetails(property);
+      if (details) element('p',details,row);
       const description=property?.descriptionIt;
       if (description) element('p',description,row);
       if (card.localKeyEnabled && leaf.target?.role==='IDENTITY') {
@@ -3134,7 +3153,7 @@
       element('td', item.discoveryIntent, row);
       element('td', item.semantic_version, row);
       const warnings = element('td', '', row);
-      for (const warning of [...(item.validationFindings || []), ...(item.datatypeReview?.avvisi || [])])
+      for (const warning of [...duplicateWarnings(item), ...(item.validationFindings || []), ...(item.datatypeReview?.avvisi || [])])
         element('p', warning.message || warning.code || (typeof warning === 'string' ? warning : JSON.stringify(warning)), warnings);
       for (const dep of item.externalDependencies || [])
         element('p', `Dipendenza esterna non pubblicata · ${dep.semanticId} (${dep.state})`, warnings).className = 'warnings';

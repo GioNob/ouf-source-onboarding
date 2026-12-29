@@ -59,10 +59,18 @@ class RowCsvTermsTest {
     var active=registry.putArray("terms");
     terms.forEach(ref->active.add(((ObjectNode)ref).deepCopy().put("status","ACTIVE")));
     active.forEach(ref->((ObjectNode)ref).putObject("label").put("it","Termine"));
+    var property=(ObjectNode)active.findParents("semanticId").stream()
+        .filter(term->"PROPERTY".equals(term.path("artifactType").asText())).findFirst().orElseThrow();
+    property.put("datatype","http://www.w3.org/2001/XMLSchema#integer")
+        .putObject("unit").put("label","metri").put("iri","urn:unita:m");
     var verifier=new PublishedReviewTerms(card);
     verifier.read(registry,verifier.batches().getFirst());
     assertThat(verifier.attachTo(card)).isTrue();
     assertThat(card.at("/verifiedTerms/urn:link/artifactType").asText()).isEqualTo(kind);
+    var details=card.path("verifiedTerms").path(property.get("semanticId").asText());
+    assertThat(details.path("datatype").textValue()).isEqualTo("http://www.w3.org/2001/XMLSchema#integer");
+    assertThat(details.path("unit")).isEqualTo(json.createObjectNode().put("label","metri").put("iri","urn:unita:m"));
+    assertThat(card.path("verifiedTerms").path(plan.at("/roots/record").asText()).has("unit")).isFalse();
     for (var term:active) if ("urn:link".equals(term.get("semanticId").asText()))
       ((ObjectNode)term).put("artifactType",kind.equals("PROPERTY")?"RELATIONSHIP":"PROPERTY");
     var changed=new PublishedReviewTerms(card);

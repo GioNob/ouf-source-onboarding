@@ -129,9 +129,41 @@ public class RowModelArchive {
         .query(Boolean.class).optional().orElse(false);
   }
 
+  private boolean apiRegistryAvailable() {
+    return mandates!=null && mandates.getIfAvailable()!=null && !installation.isBlank() && !workload.isBlank() && !issuer.isBlank();
+  }
+
+  enum MandateState { ACTIVE, REVOKED, EXPIRED }
+
+  // This is a lookup of the original authority, never a grant. Older reservations have only
+  // the batch, unit and exact deadline. Do not select the newest row or guess on ambiguity.
+  MandateState originalMandate(String tenant,String subject,String batch,SourceUnitProfiles.Reference unit,
+                               UUID ref,long generation,Instant expires) {
+    if (!apiRegistryAvailable()) throw failure(HttpStatus.SERVICE_UNAVAILABLE,"CODELIST_MANDATE_UNAVAILABLE",false);
+    if (!batch.matches("[a-f0-9]{64}")) throw new SecurityException();
+    var matches=db.sql("""
+        select m.state,extract(epoch from clock_timestamp())*1000 >= m.expires_at_ms
+        from ouf_authorization.analysis_mandate_api m
+        where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.subject_id=:u
+          and m.issuer=:issuer and m.mcp_workload=:w and m.discovery_kind='API_SCHEMA' and m.discovery_version=1
+          and m.unit_ref='collection:0' and m.profile_id=:id and m.profile_version=:v and m.schema_hash=:h
+          and m.expires_at_ms=:expires
+          and (:legacy or (m.mandate_ref=:ref and m.generation=:generation))
+        limit 2 for share of m
+        """).param("i",installation).param("batch",batch).param("t",tenant).param("u",subject)
+        .param("issuer",issuer).param("w",workload).param("id",unit.profileId()).param("v",unit.profileVersion())
+        .param("h",unit.schemaHash().substring(7)).param("expires",expires.toEpochMilli())
+        .param("legacy",ref==null && generation==0).param("ref",ref,java.sql.Types.OTHER).param("generation",generation)
+        .query((r,i)->{
+          var state=MandateState.valueOf(r.getString(1));
+          return state==MandateState.ACTIVE && r.getBoolean(2) ? MandateState.EXPIRED : state;
+        }).list();
+    if (matches.size()!=1) throw failure(HttpStatus.SERVICE_UNAVAILABLE,"CODELIST_MANDATE_UNAVAILABLE",false);
+    return matches.getFirst();
+  }
+
   SourceUnitProfiles.Reference mandate(String tenant,String subject,String batch) {
-    if (mandates==null || mandates.getIfAvailable()==null || installation.isBlank() || workload.isBlank() || issuer.isBlank()
-        || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
+    if (!apiRegistryAvailable() || !batch.matches("[a-f0-9]{64}")) throw new SecurityException();
     return db.sql("""
         select m.profile_id,m.profile_version,m.unit_ref,u.schema_hash from ouf_authorization.analysis_mandate_api m
         join ouf_onboarding.api_unit_snapshot u on u.profile_id=m.profile_id and u.profile_version=m.profile_version
@@ -156,7 +188,8 @@ public class RowModelArchive {
   CodelistFirstLot.Authority preliminary(String tenant,String batch,UUID practice,JsonNode profile,RowSemantic.Release release) {
     CodelistPractice.requireProfile(profile);
     return db.sql("""
-        select u.collection,u.fields_sha256,m.expires_at_ms from ouf_authorization.analysis_mandate_api m
+        select u.collection,u.fields_sha256,m.expires_at_ms,m.mandate_ref,m.generation
+        from ouf_authorization.analysis_mandate_api m
         join ouf_onboarding.api_unit_snapshot u on u.profile_id=m.profile_id and u.tenant_id=m.tenant
         join ouf_onboarding.api_conversation c on c.practice_id=:p and c.subject_id=m.subject_id and c.tenant_id=m.tenant
         where m.installation=:i and m.analysis_id=:batch and m.tenant=:t and m.state='ACTIVE'
@@ -164,7 +197,7 @@ public class RowModelArchive {
         """).param("p",practice).param("i",installation).param("batch",batch).param("t",tenant)
         .param("id",UUID.fromString(profile.at("/unitProfileRef/profileId").asText()))
         .query((r,i)->new CodelistFirstLot.Authority(batch,profile,release.catalog(),release.generation(),
-            r.getString(1),r.getString(2),Instant.ofEpochMilli(r.getLong(3)))).optional().orElseThrow(SecurityException::new);
+            r.getString(1),r.getString(2),Instant.ofEpochMilli(r.getLong(3)),r.getObject(4,UUID.class),r.getLong(5))).optional().orElseThrow(SecurityException::new);
   }
 
   void beforeRead(PrincipalContext actor,Scope scope) {
