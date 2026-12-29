@@ -283,7 +283,7 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     assert.equal(await page.getByRole('link',{name:'Consulta la fonte'}).getAttribute('href'),'https://example.org/venues.ttl');
     await page.locator('article input').check();sessionExpired=true;await page.locator('#approve').click();
     await page.getByRole('heading',{name:'Sessione scaduta: accedi di nuovo'}).waitFor();
-    await page.getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
+    await page.getByRole('region',{name:'Accesso richiesto'}).getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
     assert.equal(new URL(page.url()).search,'?challenge='+id);
     assert.match(await page.locator('article output:visible').innerText(),/Approva le proposte selezionate/);
     assert.equal(await page.locator('article input').isChecked(),true);assert.equal(posts.length,0);
@@ -303,7 +303,7 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     await page.locator('article input').check();sessionExpired=true;await page.locator('#approve').click();
     await page.getByRole('button',{name:'Accedi di nuovo'}).waitFor();
     semantic={...semantic,target_content_hash:'d'.repeat(64)};
-    await page.getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
+    await page.getByRole('region',{name:'Accesso richiesto'}).getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
     assert.equal(await page.locator('article input').isChecked(),false);assert.equal(posts.length,2);
     await t.test('d084_16 mostra la scheda DATATYPE restituita dal Semantic', async () => {
       const component = {nome:'strade', etichetta:'Strade <img>', tipo:'Testo', cardinalità:'Più valori',
@@ -628,7 +628,7 @@ async function semanticBatchReview(browser, base) {
     await choices.nth(0).selectOption('APPROVED');
     await page.getByText('Approvi e pubblichi 2 termini in un solo insieme di pubblicazione. Chiedi modifiche per 1. Rifiuti 0.').waitFor();
     await confirm.click();
-    await page.getByRole('button',{name:'Accedi di nuovo'}).click();
+    await page.getByRole('region',{name:'Accesso richiesto'}).getByRole('button',{name:'Accedi di nuovo'}).click();
     await confirm.waitFor();
     assert.deepEqual(await choices.evaluateAll(fields=>fields.map(field=>field.value)),request.items.map(item=>item.decision));
     assert.equal(await comments.nth(2).inputValue(),request.items[2].comment);
