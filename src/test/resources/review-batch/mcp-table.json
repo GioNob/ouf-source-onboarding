@@ -1,0 +1,114 @@
+{
+  "confirm": {
+    "body": {
+      "commandKey": "fixture-confirm",
+      "expectedRevision": 4,
+      "mappingHash": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "response": {
+      "analysisId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tableReviewId": "045a780d-420b-4e16-a3d0-77d4e5e07d01",
+      "revision": 5,
+      "phase": "CONFIRMED"
+    }
+  },
+  "patch": {
+    "body": {
+      "commandKey": "fixture-patch",
+      "expectedRevision": 2,
+      "changes": [
+        {
+          "ordinal": 0,
+          "action": "REOPEN"
+        }
+      ]
+    },
+    "response": {
+      "analysisId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tableReviewId": "045a780d-420b-4e16-a3d0-77d4e5e07d01",
+      "revision": 3,
+      "phase": "DRAFT",
+      "outcomes": [
+        {
+          "ordinal": 0,
+          "status": "RECORDED"
+        }
+      ]
+    }
+  },
+  "read": {
+    "allowedActions": [
+      "confirm"
+    ],
+    "analysisId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "catalogHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "counts": {
+      "pending": 0,
+      "total": 1
+    },
+    "items": [
+      {
+        "dataType": "integer",
+        "disposition": {
+          "kind": "PROPOSE"
+        },
+        "evidenceRefs": [],
+        "examples": [],
+        "name": "Posti",
+        "ordinal": 0,
+        "remainingAttempts": 0
+      }
+    ],
+    "mappingHash": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "next": {
+      "action": "WAIT_FOR_HUMAN",
+      "actor": "HUMAN_THS",
+      "arguments": {
+        "waitRef": "fixture"
+      },
+      "deadline": "2026-12-29T10:00:00Z",
+      "human": {
+        "decisionKind": "APPROVE_EACH_ROW",
+        "expiresAt": "2026-12-29T10:00:00Z",
+        "reviewUrl": "https://ths.example.test/trusted-human/table-review/?tableReviewId=045a780d-420b-4e16-a3d0-77d4e5e07d01"
+      },
+      "reasonCode": "TABLE_REVIEW_REQUIRED",
+      "tool": "ouf.wait",
+      "userMessage": "La scheda è pronta per la revisione."
+    },
+    "phase": "SUBMITTED",
+    "profileRef": {
+      "profileId": "00000000-0000-4000-8000-000000000033",
+      "profileVersion": 1,
+      "schemaHash": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "unitRef": "sheet:0"
+    },
+    "revision": 4,
+    "rowClass": {
+      "alternatives": [
+        {
+          "classRef": "urn:site"
+        }
+      ],
+      "classRef": "urn:school",
+      "preferred": {
+        "classRef": "urn:school"
+      },
+      "status": "SELECT"
+    },
+    "semanticReviewRequired": true,
+    "tableReviewId": "045a780d-420b-4e16-a3d0-77d4e5e07d01"
+  },
+  "submit": {
+    "body": {
+      "commandKey": "fixture-submit",
+      "expectedRevision": 3
+    },
+    "response": {
+      "analysisId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tableReviewId": "045a780d-420b-4e16-a3d0-77d4e5e07d01",
+      "revision": 4,
+      "phase": "SUBMITTED"
+    }
+  }
+}

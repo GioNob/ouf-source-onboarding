@@ -14,17 +14,23 @@ import it.comune.trieste.ouf.onboarding.application.RowCsvTermCommands.Refusal;
 
 /** One authenticated request, no ambient credentials or redirects. */
 final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
-  private final HttpClient http;
+  @FunctionalInterface
+  interface Exchange {
+    WorkflowThsApi.OwnerResponse send(HttpRequest.Builder request) throws IOException,InterruptedException;
+  }
+  private final Exchange exchange;
   private final ObjectMapper json;
   private final URI gateway;
-  private final String bearer;
   private static final String THS="/api/trusted-human/v1/semantic-approval-challenges/";
 
   RowCsvTermGateway(HttpClient http,ObjectMapper json,URI gateway,String bearer) {
-    this.http=http;
+    this(json,gateway,request->WorkflowThsApi.send(http,json,request,bearer,Duration.ofSeconds(5)));
+  }
+
+  RowCsvTermGateway(ObjectMapper json,URI gateway,Exchange exchange) {
+    this.exchange=exchange;
     this.json=json;
     this.gateway=gateway;
-    this.bearer=bearer;
   }
 
   static Refusal failure(int status,String code,String after) {
@@ -35,6 +41,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
     if(status==401) return new Refusal("LOGIN_REQUIRED",null);
     if(status==403) return new Refusal("REVOKED",null);
     if(status==404 && "PROPOSAL_RECEIPT_NOT_FOUND".equals(code)) return new Refusal(code,null);
+    if(status==409 && "SEM_REVIEW_BATCH_DISABLED".equals(code)) return new Refusal(code,null);
     if(status==409 && "SEMANTIC_ID_CONFLICT".equals(code)) return new Refusal("CSV_TERM_DUPLICATE",null);
     if(status==409 && "IDEMPOTENCY_KEY_REUSE".equals(code)) return new Refusal(code,null);
     if(status==409 && Set.of("PROPOSAL_RECONCILE_REQUIRED","SEM_REVIEW_BATCH_ALREADY_DECIDED",
@@ -81,7 +88,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
       if(key!=null) builder.header("Idempotency-Key",key);
       if(body==null) builder.GET();
       else builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(RowCsvTermCommands.payload(body)));
-      var reply=WorkflowThsApi.send(http,json,builder,bearer,Duration.ofSeconds(5));
+      var reply=exchange.send(builder);
       int status=reply.statusCode();
       if(status<200 || status>=300) {
         JsonNode problem=json.createObjectNode();

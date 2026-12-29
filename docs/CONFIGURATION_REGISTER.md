@@ -338,19 +338,17 @@ Con `rights-uri` (IAM esterno) il servizio riceve la `policyEpoch` di apertura e
 
 ## Revisione THS della mappatura per tabella (D-065, D-129)
 
-La presenza di `ouf.workflow.table-review.mcp-url` registra le nuove route. L’installazione richiede la sessione OIDC THS già configurata e le route Gateway verso la pagina e verso gli owner. Gli URL seguenti sono assoluti HTTPS, privi di credenziali, query e frammento. HTTP è ammesso su loopback per le fixture locali.
+La presenza di `ouf.workflow.table-review.mcp-url` registra le nuove route. L’installazione richiede la sessione OIDC THS già configurata e le route Gateway verso la pagina e verso gli owner. L’URL del Gateway interno è assoluto HTTPS, privo di credenziali, query e frammento. HTTP è ammesso su loopback per le fixture locali.
 
 | Proprietà sotto `ouf.workflow.table-review` | Valore predefinito e utilizzo |
 |---|---|
-| `mcp-url` | Obbligatorio per abilitare la scheda. URL della collezione owner. La lettura aggiunge `/{tableReviewId}` e i parametri `limit`, `maxBytes` e, quando presente, `cursor`. I comandi aggiungono `/{tableReviewId}/patch`, `/submit` o `/confirm`. |
-| `semantic-context-url` | Obbligatorio. URL owner di lettura del lotto per `?reviewContextRef={analysisId}`. |
-| `semantic-challenge-url` | Obbligatorio. URL Gateway della collezione owner già usata dalla THS Semantic, con percorso `/api/trusted-human/v1/semantic-approval-challenges`. La decisione del lotto aggiunge `/{challengeId}/decision`. |
+| `mcp-url` | Abilita la scheda. Usare l’origine del Gateway THS seguita da `/api/internal/v1/mcp/table-review`. La lettura aggiunge `/{tableReviewId}` (UUID), `limit`, `maxBytes` ed eventualmente `cursor`. I comandi aggiungono `/{tableReviewId}/patch`, `/submit` o `/confirm`. La stessa origine serve le rotte Semantic. |
 | `connect-timeout`, `request-timeout` | `PT3S` e `PT15S`. Il secondo limite vale per ogni chiamata owner, include il corpo della risposta e può arrivare a `PT60S`. |
 | `page-columns`, `page-bytes` | 8 colonne e 8192 byte UTF-8 per pagina MCP. Valgono anche come massimi configurabili. Il limite in byte si applica al corpo owner prima dell’incapsulamento THS. |
-| `command-bytes` | 8192 byte massimi per un comando MCP dal browser. |
+| `command-bytes` | 8192 byte massimi per un comando MCP dal browser. La ricevuta del comando ha un limite separato di 131072 byte. |
 | `semantic-read-bytes`, `semantic-decision-bytes` | 8388608 byte per la risposta Semantic e 61440 byte per l’invio delle decisioni. Questi valori sono anche i massimi configurabili. |
 
-Il link THS usa `/trusted-human/table-review/?tableReviewId=…`. Il JSON MCP aggiunge alla proiezione della bozza `tableReviewId`, `phase` (`DRAFT`, `SUBMITTED`, `CONFIRMED`), `allowedActions` (`patch`, `submit`, `confirm` offerte dallo stato corrente), `semanticReviewRequired` e, per la conferma, `mappingHash`. Il flag Semantic indica che la mappatura sottomessa ha revisioni Semantic proprie e permette di mostrarne le ricevute anche dopo la decisione. La lettura per contesto restituisce `reviewContextRef`, `allowedActions` (incluso `DECIDE` quando autorizzato), eventuali `limits` e `card` nel formato esistente `REVIEW_BATCH`.
+Il link THS usa `/trusted-human/table-review/?tableReviewId=…`. Il JSON MCP aggiunge alla proiezione della bozza `tableReviewId`, `phase` (`DRAFT`, `SUBMITTED`, `CONFIRMED`), `allowedActions` (`patch`, `submit`, `confirm` offerte dallo stato corrente), `semanticReviewRequired` e, per la conferma, `mappingHash`. Il flag Semantic indica che la mappatura sottomessa ha revisioni Semantic proprie e permette di mostrarne le ricevute anche dopo la decisione. Le proprietà `semantic-context-url` e `semantic-challenge-url` sono rimosse. Onboarding invia `POST /api/semantic/v1/proposal-commands/read` con `reviewContextRef` uguale all’`analysisId` della bozza. Per le pagine successive invia `reviewBatchId` e `itemsOffset`. Per i gruppi inviati legge `GET /api/trusted-human/v1/semantic-approval-challenges/{reviewBatchId}`. La decisione richiede `UNDER_REVIEW`, `WAIT_HUMAN_DECISION` e una scheda `OPEN` corrente. Il comando usa `POST` sulla stessa scheda con il suffisso `/decision`.
 
 Le modifiche puntuali usano `{action:"SELECT_ROW_CLASS",classRef}`, `{action:"SELECT_ALTERNATIVE",ordinal,assessRef}`, `{action:"EXCLUDE",ordinal,reason}` o `{action:"REOPEN",ordinal,reason?}`. Le richieste di modifica alla mappatura riaprono la voce con il motivo per l’agente. Semantic riceve una richiesta di modifiche mediante la decisione per voce `CHANGES_REQUESTED`.
 

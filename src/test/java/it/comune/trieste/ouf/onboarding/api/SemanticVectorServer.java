@@ -19,14 +19,32 @@ public final class SemanticVectorServer {
   public final RowCsvTermCommands.Gateway gateway;
   public String lose;
 
-  public SemanticVectorServer() throws Exception {
-    try(var stream=getClass().getResourceAsStream("/review-batch/human-commands.json")) {
+  static byte[] body(HttpRequest request) {
+    var subscriber=HttpResponse.BodySubscribers.ofByteArray();
+    request.bodyPublisher().get().subscribe(new Flow.Subscriber<ByteBuffer>() {
+      public void onSubscribe(Flow.Subscription s){subscriber.onSubscribe(s);}
+      public void onNext(ByteBuffer b){subscriber.onNext(List.of(b));}
+      public void onError(Throwable t){subscriber.onError(t);}
+      public void onComplete(){subscriber.onComplete();}
+    });
+    return subscriber.getBody().toCompletableFuture().join();
+  }
+
+  static Map<String,JsonNode> vectors() throws Exception {
+    var json=new ObjectMapper();
+    var cases=new LinkedHashMap<String,JsonNode>();
+    try(var stream=SemanticVectorServer.class.getResourceAsStream("/review-batch/human-commands.json")) {
       var bytes=stream.readAllBytes();
       assertEquals("3a8fb5346e3fad8b5d05d07390457a6fd79af0eefe73764d2c77cb71204b173d",
           HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
       for(var c:json.readTree(bytes).required("cases")) cases.put(c.required("case").asText(),c);
       assertEquals(63,cases.size());
     }
+    return cases;
+  }
+
+  public SemanticVectorServer() throws Exception {
+    cases.putAll(vectors());
     var http=mock(HttpClient.class);
     gateway=new RowCsvTermGateway(http,json,URI.create("https://semantic.invalid"),"Bearer fixture");
     when(http.send(any(),any())).thenAnswer(call->{
@@ -38,14 +56,7 @@ public final class SemanticVectorServer {
       assertEquals("https://semantic.invalid"+c.get("route").asText(),request.uri().toString(),name);
       assertEquals(c.at("/headers/Idempotency-Key").textValue(),request.headers().firstValue("Idempotency-Key").orElse(null),name);
       if(request.bodyPublisher().isPresent()) {
-        var subscriber=HttpResponse.BodySubscribers.ofByteArray();
-        request.bodyPublisher().get().subscribe(new Flow.Subscriber<ByteBuffer>() {
-          public void onSubscribe(Flow.Subscription s){subscriber.onSubscribe(s);}
-          public void onNext(ByteBuffer b){subscriber.onNext(List.of(b));}
-          public void onError(Throwable t){subscriber.onError(t);}
-          public void onComplete(){subscriber.onComplete();}
-        });
-        assertEquals(c.get("body"),json.readTree(subscriber.getBody().toCompletableFuture().join()),name);
+        assertEquals(c.get("body"),json.readTree(body(request)),name);
       } else assertTrue(c.get("body").isNull());
       if(name.equals(lose)) {
         lose=null;
