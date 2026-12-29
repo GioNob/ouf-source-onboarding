@@ -277,6 +277,7 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     await page.getByRole('heading',{name:'Stai approvando l’adozione della classe «Luogo di spettacolo» (Performance venue)'}).waitFor();
     assert.match(await page.locator('article dl').innerText(),/Agenzia per l’Italia Digitale \(AgID\)/);
     assert.match(await page.locator('article dl').innerText(),/Descrizione non disponibile nella fonte/);
+    await page.locator('article dl').getByText('Tipo di dato · http://www.w3.org/2001/XMLSchema#string',{exact:true}).waitFor();
     assert.match(await page.locator('section.warnings').innerText(),/Licenza mancante/);
     assert.match(await page.locator('section.warnings').innerText(),/Controllare la copertura/);
     assert.equal(await page.getByRole('link',{name:'Consulta la fonte'}).getAttribute('href'),'https://example.org/venues.ttl');

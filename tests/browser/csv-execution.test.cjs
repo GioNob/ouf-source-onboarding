@@ -12,41 +12,44 @@ test('draft permission and picker explain their scope',()=>{
   assert.match(view('managed-file-picker'),/turn.*'uploaded'/);
 });
 
-test('execution card distinguishes services, consultation and revocation',()=>{
-  const script=view('permissions'), seen=[];
-  const source=script.slice(script.indexOf('function when'),script.indexOf('function csvRule'));
-  const context={batch:()=>false,capabilityName:id=>id,document:{createElement:()=>({})},parent:{replaceChildren:()=>{seen.length=0;},append:()=>{}},
-    text:(_,value)=>seen.push(value),
-    grants:['onb','auth','ing','udp'].map(servicePrincipalId=>({
-      servicePrincipalId,capabilityId:'scope.'+servicePrincipalId,validFrom:'start',validUntil:'end'
-    }))};
-  const vm=require('node:vm');
-  vm.runInNewContext(source+"executionRule(grants,parent,'Concessione')",context);
+test('execution card distinguishes services, consultation and revocation',async()=>{
+  const grants=['onb','auth','ing','udp'].map(servicePrincipalId=>({
+    servicePrincipalId,capabilityId:'scope.'+servicePrincipalId,validFrom:'start',validUntil:'end',
+    constraints:{resourceType:'CSV'}
+  }));
+  const fields={};
+  function createElement(){
+    return {children:[],append(child){this.children.push(child);},replaceChildren(){this.children=[];},
+      get text(){return [this.textContent,...this.children.map(c=>c.text)].join(' ');}};
+  }
+  const card={proposalId:firstId,state:'PENDING',csvExecution:{before:grants,after:[]}};
+  require('node:vm').runInNewContext(view('permissions'),{
+    document:{createElement,getElementById:id=>fields[id]??=createElement()},
+    location:{search:'?proposal='+firstId},URLSearchParams,
+    ThsSession:{bind(){},turn(){},limit(){},read:async()=>response(200,{card,csrfHeader:'X-Test',csrfToken:'test'})}
+  });
+  await flush();
   for(const word of ['Onboarding','Authorization','Ingestion','UDP','prossimi CSV','dinieghi prevalgono',
-      'Non autorizza la consultazione dei dati','start','end',...context.grants.map(g=>g.capabilityId)])
-    assert.ok(seen.join(' ').includes(word),word);
-  vm.runInNewContext(source+"executionRule([],parent,'Revoca')",context);
-  assert.match(seen.join(' '),/Revoca.*Nessuna autorizzazione/);
-  assert.doesNotMatch(seen.join(' '),/scope\./);
+      'Non autorizza la consultazione dei dati','start','end','Limite · Tipo di risorsa',...grants.map(g=>g.capabilityId)])
+    assert.ok(fields.before.text.includes(word),word);
+  assert.match(fields.after.text,/Revoca.*Nessuna autorizzazione/);
+  assert.doesNotMatch(fields.after.text,/scope\./);
 });
 
-test('approved card uses verified terms and offers no unsupported operations',()=>{
-  const script=view('workflow-review');
-  const vm=require('node:vm'), seen=[];
-  const context={semantic:false,element:(tag,t)=>{seen.push(t);return {setAttribute(){}};},detail:()=>{}};
-  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
-    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
-    script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'))+
-    script.slice(script.indexOf('const canComplete'),script.indexOf('const canResume'))+
-    script.match(/const canResume = .*;/)[0];
-  const v=require('../../contracts/row-qualification/csv-practice.json');
-  context.card={csvPractice:true,rowModel:v.rounds[1].callback.model,previousPlan:v.rounds[0].callback.model.plan,
-    reviewSnapshot:{file:{fileName:'Prova.csv'},owner:'Persona'},verifiedTerms:{},vocabularyUnverified:true,
-    status:'CONFIRMED',onboardingState:'APPROVED',progress:{activationProgress:{humanRecheckAllowed:true,humanBudgetGrantAvailable:true}}};
-  context.card.verifiedTerms[context.card.rowModel.plan.roots.record]={labelIt:'Classe verificata'};
-  const result=vm.runInNewContext(source+';csvReview(card,{},()=>{}); [canComplete,canResume,canBudget].some(f=>f({card}))',context);
-  assert.equal(result,false);
-  for(const word of ['Prova.csv','Classe verificata','valori non sono stati confrontati','Adesso']) assert.ok(seen.join(' ').includes(word),word);
+test('approved card uses verified terms and offers no unsupported operations',async()=>{
+  const {ui,text}=await plainCard((card,plan)=>{
+    delete card.personalWarnings;
+    card.vocabularyUnverified=true;
+    card.status='CONFIRMED';
+    card.onboardingState='APPROVED';
+    card.progress={activationProgress:{humanRecheckAllowed:true,humanBudgetGrantAvailable:true}};
+    card.verifiedTerms[plan.roots.record]={labelIt:'Classe verificata'};
+  });
+  for(const id of ['complete','resume','budget']){
+    assert.equal(ui.fields[id].disabled,true,id);
+    assert.equal(ui.fields[id].hidden,true,id);
+  }
+  for(const word of ['Prova.csv','Classe verificata','valori non sono stati confrontati','Adesso']) assert.ok(text.includes(word),word);
 });
 
 test('CSV explains the ordered operations, inputs and differences without claiming unchanged data',()=>{
@@ -140,10 +143,6 @@ test('CSV personal rejection with an unknown outcome prevents approval until ref
 });
 
 test('a term named after the proposal is shown with its name in every view', async () => {
-  const script=view('workflow-review');
-  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
-    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
-    script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
   const iri='https://example.org/onto/'+'x'.repeat(80), prefix='«Etichetta assente · '+iri.slice(0,60)+'…» ';
   for (const personal of [false,true]) for (const named of [true,false]) {
     const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
@@ -151,32 +150,26 @@ test('a term named after the proposal is shown with its name in every view', asy
     leaf.target.propertyIri=iri;
     const previousPlan=structuredClone(model.plan);
     leaf.reason=prefix+'Confermato dalla persona.';
-    const seen=[], card={rowModel:model,previousPlan,reviewSnapshot:{file:{}},challenge_id:'c',configuration_hash:'h',lockVersion:1,
+    const card={csvPractice:true,rowModel:model,previousPlan,reviewSnapshot:{file:{}},challenge_id:firstId,configuration_hash:'h',lockVersion:1,
       verifiedTerms:named?{[iri]:{labelIt:'nome del parcheggio'}}:{},...(personal?{personalWarnings:{}}:{})};
-    require('node:vm').runInNewContext(source+';csvReview(card,{},()=>{});',{card,canApprove:()=>false,detail(){},
-      element:(tag,t)=>{seen.push(String(t));return {setAttribute(){}};}});
-    const text=seen.join('\n');
+    const ui=await page(()=>response(200,{card}));
+    const text=ui.nodes.filter(n=>n.tag!=='pre').map(n=>n.textContent).join('\n');
     // Without a name in the registry the sentence is still true.
     assert.equal(text.includes('Etichetta assente'),!named);
     if (named) assert.ok(text.split('«nome del parcheggio» Confermato dalla persona.').length>2,'card and comparison');
   }
 });
 test('CSV access uses header order, separate personal review and one final decision', async () => {
-  const script=view('workflow-review');
-  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
-    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
-    script.slice(script.indexOf('function csvReview'),script.indexOf('function reviewCard'));
   const model=structuredClone(require('../../contracts/row-qualification/csv-practice.json').rounds[0].callback.model);
   model.plan.roots.dataset='http://www.w3.org/ns/dcat#Dataset';
   for(const leaf of model.plan.leaves) Object.assign(leaf,{dataAccessLabel:'RESTRICTED',accessReason:'Riservata per difetto.'});
   model.plan.leaves.reverse();
   const card={rowModel:model,reviewSnapshot:{file:{}},verifiedTerms:{},columnAccess:true,
-    challenge_id:'first',configuration_hash:'hash',lockVersion:4,onboardingState:'IN_REVIEW',
+    csvPractice:true,challenge_id:firstId,configuration_hash:'hash',lockVersion:4,status:'CREATED',onboardingState:'IN_REVIEW',
     personalWarnings:{titolo:'Possibile nome e cognome. Valori diversi con questa forma: 12 su 40.'}};
-  const nodes=[], edits=[];
-  const element=(tag,t)=>{const n={tag,textContent:t,setAttribute(k,v){this[k]=v;}};nodes.push(n);return n;};
-  const context={card,element,detail(){},canApprove:()=>true,queueAccess:(card,rows)=>edits.push(rows)};
-  require('node:vm').runInNewContext(source+';csvReview(card,{},()=>{});',context);
+  const ui=await page((path,o)=>o.method?response(422,{code:'CSV_ACCESS_SELECTION_INVALID'}):
+    response(200,{card,csrfHeader:'X-Test',csrfToken:'test'}));
+  const {nodes}=ui;
   const input=label=>nodes.find(n=>n.tag==='input'&&n['aria-label']?.includes(label));
   const open=input('Apri alle persone autorizzate, anche attraverso il chatbot · titolo');
   const checked=input('Ho verificato: non contiene dati personali · titolo');
@@ -187,8 +180,11 @@ test('CSV access uses header order, separate personal review and one final decis
   assert.ok(!open.disabled);
   assert.ok(nodes.find(n=>n.id===open['aria-describedby']).hidden);
   open.checked=true; open.onchange();
-  const rows=edits.at(-1);
-  assert.deepEqual(Array.from(rows.filter(r=>r.box.checked),r=>r.ordinal),[1]);
+  await ui.tick();
+  assert.equal(posts(ui).length,1);
+  assert.equal(posts(ui)[0].path,'api/'+firstId+'/access');
+  assert.deepEqual(JSON.parse(posts(ui)[0].options.body).openOrdinals,[1]);
+  assert.equal(posts(ui)[0].options.headers['X-OUF-CSV-Personal-Checked'],'1');
   assert.ok(nodes.some(n=>String(n.textContent).includes(model.plan.roots.dataset)));
   assert.ok(nodes.some(n=>String(n.textContent).includes('Possibile nome e cognome. Valori diversi con questa forma: 12 su 40.')));
   checked.checked=false; checked.onchange();
@@ -256,7 +252,11 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     const n={tag,value:"",validity:{valid:true},isConnected:true,replaceWith(){this.isConnected=false;},
       append(child){child.parent=this;},contains(child){return child===this || !!child?.parent && this.contains(child.parent);},
       focus(){context.document.activeElement=this;},scrollIntoView(){this.scrolled=true;},getBoundingClientRect(){return {top:40};},
-      setAttribute(k,v){this[k]=v;},classList:{toggle(){}}};
+      replaceChildren(...children){
+        for(const child of nodes) if(child.parent===this) {child.parent=null;child.isConnected=false;}
+        for(const child of children) this.append(child);
+      },
+      setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];},classList:{toggle(){}}};
     nodes.push(n);return n;
   }
   const prompts=[];
@@ -268,7 +268,14 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     Date:class extends Date {static now(){return time;}},crypto:{randomUUID:()=>require('node:crypto').randomUUID()},
     sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);},
-    ThsSession:{temporary,limit:(b,d)=>b.disabled=d,limited:b=>b.disabled,bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},async fetch(path,options){calls.push({path,options});return fetch(path,options);}},...browser};
+    ThsSession:{temporary,limit:(b,d)=>b.disabled=d,limited:b=>b.disabled,bind(){},turn(...args){context.turn=args;},foreground(fn){context.foreground=fn;},
+      async fetch(path,options){
+        calls.push({path,options});
+        // D-219 reads the proposal plan independently of the CSV card and its saved choices.
+        if(!options.method && path.endsWith('/term-plan'))
+          return response(200,{contract:'ouf.csv.term-plan.v1',state:'EDITING',version:0,columns:[],canEdit:true,canSearch:true,canPropose:true});
+        return fetch(path,options);
+      }},...browser};
   require('node:vm').runInNewContext(view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
@@ -719,8 +726,9 @@ for (const [name,counts,expected] of [
   ['previous profile',{rows:{total:40,matched:25,unmatched:15,missing:0},distinct:{total:9,matched:6,unmatched:3,missing:0}},
     ['Righe riconosciute: 25 su 40. Non riconosciute: 15.',
       'Se un valore non è riconosciuto, il testo originale resta riservato e le altre informazioni della riga vengono caricate.']],
-  ['not compared',null,['Se scegli questa proposta, ouf confronta i valori della colonna con l’elenco prima di proseguire.']],
-  ['no comparison foreseen',undefined,[]]
+  // 1054: an official list without disclosed counts still requires comparison.
+  ...[null,undefined].map(counts=>[counts===null?'not compared':'counts omitted',counts,
+    ['Se scegli questa proposta, ouf confronta i valori della colonna con l’elenco prima di proseguire.']])
 ]) test('a proposal with a vocabulary tells the outcome of the comparison: '+name,async()=>{
   const data=meaningData(3);
   const option=data.card.meaningReview.columns[2].options[0];
@@ -728,6 +736,7 @@ for (const [name,counts,expected] of [
   const ui=await page(()=>response(200,data));
   const label=meaningNode(ui,'meaning-2-0').parent;
   const lines=ui.nodes.filter(n=>n.tag==='span' && n.parent===label).map(n=>n.textContent);
+  assert.ok(lines.includes('Confronto con un elenco ufficiale.'));
   assert.deepEqual(lines.slice(lines.indexOf('Confronto con un elenco ufficiale.')+1),expected);
   assert.doesNotMatch(lines.join(' '),/PRIVATO|undefined|NaN/);
   assert.ok(!ui.nodes.some(n=>n.checked));
@@ -1207,7 +1216,8 @@ test('meanings retry '+name+' after rereading',async()=>{
   let attempts=0;
   const ui=await page((path,options)=>!options.method?response(200,meaningData()):++attempts===1?bad:savedDraft(5,1,5));
   choose(ui,'exclude-4');await ui.tick();await ui.tick();
-  assert.equal(ui.calls[2].path,'api/'+firstId);
+  const api='api/'+firstId;
+  assert.deepEqual(ui.calls.map(c=>c.path),[api,api+'/term-plan',api+'/meanings',api,api+'/meanings']);
   assert.equal(posts(ui)[1].options.body,posts(ui)[0].options.body);
   assert.match(ui.fields.status.textContent,/salvate/);
 });
@@ -1453,7 +1463,7 @@ test('meanings recover from a lost replacement read without another command, eve
   await restored.fields.refresh.onclick();
   assert.deepEqual([...restored.timers.values()],[180000]);
   await restored.tick();
-  assert.deepEqual(restored.calls.map(r=>r.path),['api/'+nextId]);
+  assert.deepEqual(restored.calls.map(r=>r.path),['api/'+nextId,'api/'+nextId+'/term-plan']);
   assert.equal(restored.fields.approve.disabled,false);
   assert.equal(restored.fields.refresh.disabled,false);
   assert.equal(restored.storage.size,0);
@@ -1614,7 +1624,10 @@ for (const v of partials) test('the choice of a meaning tells the unreadable cel
     assert.ok(line[0].includes(validCount+' valori su '+c.nonNullCount+' sono leggibili. '+invalidCount+' non l'));
   }
   assert.ok(!box('meaning-2-1').some(text=>text.includes('leggibili')),'the text reading empties nothing');
-  const text=ui.nodes.map(n=>n.textContent).join(' ');
+  // The D-219 help contains "nulla". Verify both copies verbatim before checking for the cell "null".
+  const help='Apri un modulo per descrivere un numero intero o controllare le voci del file. Non invio nulla al catalogo.';
+  assert.equal(ui.nodes.filter(n=>n.textContent===help).length,2);
+  const text=ui.nodes.filter(n=>n.textContent!==help).map(n=>n.textContent).join(' ');
   const refused=!v.reader && Object.keys(lined).some(r=>v.transportColumn[r].validCount);
   assert.equal(text.includes('Per leggere la colonna come data'),refused);
   assert.ok(!text.includes(same),'the rule of the practice replaces the old one');
@@ -2142,38 +2155,33 @@ test('changing a verified property into a local key only requests a revised plan
 });
 
 // D-081: the card alone must be understandable to the person who approves.
-function plainCard(change=()=>{}) {
-  const script=view('workflow-review');
-  const source=script.slice(script.indexOf('function columnAudience('),script.indexOf('const accessNames'))+
-    script.slice(script.indexOf('const unverified'),script.indexOf('function identityText'))+
-    script.slice(script.indexOf('function csvReview'),script.indexOf('const selected ='));
+async function plainCard(change=()=>{}) {
   const {rounds}=structuredClone(require('../../contracts/row-qualification/csv-practice.json'));
   const card={csvPractice:true,rowModel:rounds[1].callback.model,previousPlan:rounds[0].callback.model.plan,verifiedTerms:{},
-    reviewSnapshot:{file:{fileName:'Prova.csv'},owner:firstId},personalWarnings:{},onboardingState:'IN_REVIEW'};
+    reviewSnapshot:{file:{fileName:'Prova.csv'},owner:firstId},personalWarnings:{},onboardingState:'IN_REVIEW',
+    challenge_id:nextId,status:'CREATED',termVerification:'COMPLETE'};
   change(card,card.rowModel.plan);
-  const nodes=[], technical=[];
-  const element=(tag,t,parent)=>{
-    const n={tag,textContent:String(t??'—'),parent,append(){},setAttribute(k,v){this[k]=v;}};
-    nodes.push(n);return n;
-  };
-  require('node:vm').runInNewContext(source+';reviewCard(card,{},[]);',{card,element,canApprove:()=>true,
-    document:{createElement:tag=>element(tag,'')},sectionNames:{FIELD:'Campo',IDENTITY:'Identità',SEMANTIC:'Riferimento semantico'},
-    detail:(_,value)=>technical.push(value)});
+  const ui=await page(()=>response(200,{card}),undefined,undefined,nextId);
+  const article=ui.nodes.find(n=>n.tag==='article');
+  assert.ok(article?.parent,ui.fields.status.textContent);
+  const nodes=ui.nodes.filter(n=>article.contains(n));
   const details=n=>!!n && (n.tag==='details'?n:details(n.parent));
-  return {card,nodes,technical,details,text:nodes.filter(n=>!details(n)).map(n=>n.textContent).join(' | ')};
+  const technical=nodes.filter(n=>n.tag==='pre' && details(n)).map(n=>JSON.parse(n.textContent));
+  return {ui,card,nodes,technical,details,text:nodes.filter(n=>!details(n)).map(n=>n.textContent).join(' | ')};
 }
-test('CSV card addresses its reader and keeps the account identifier in the technical details',()=>{
-  const {text,technical}=plainCard();
+test('CSV card addresses its reader and keeps the account identifier in the technical details',async()=>{
+  const {text,technical}=await plainCard();
   assert.match(text,/caricato da te/);
   assert.ok(!text.includes(firstId));
   assert.ok(JSON.stringify(technical).includes(firstId));
+  assert.ok(technical.some(detail=>detail.caricatoDa===firstId));
 });
-test('CSV card explains which rows each group covers, without internal names',()=>{
-  const one=plainCard();
+test('CSV card explains which rows each group covers, without internal names',async()=>{
+  const one=await plainCard();
   assert.match(one.text,/Tutte le righe del file/);
   assert.doesNotMatch(one.text,/Gruppo|senza altre condizioni/);
   assert.ok(one.nodes.every(n=>!/ (all|grain)$/.test(n['aria-label'] ?? '')));
-  const two=plainCard((card,plan)=>{
+  const two=await plainCard((card,plan)=>{
     card.localKeyEnabled=true;
     plan.groups.push({...plan.groups[0],id:'codice-x',when:[{field:'titolo',in:['uno','due','']},{field:'anno',in:['2020']}]});
   });
@@ -2181,8 +2189,8 @@ test('CSV card explains which rows each group covers, without internal names',()
   assert.match(two.text,/Gruppo 2 di 2 · Righe in cui «titolo» vale «uno» o «due» oppure è vuota, e inoltre «anno» vale «2020»/);
   assert.ok(!two.text.includes('codice-x'));
 });
-test('CSV card never leaves a separator without a value',()=>{
-  const {text}=plainCard((card,plan)=>{
+test('CSV card never leaves a separator without a value',async()=>{
+  const {text}=await plainCard((card,plan)=>{
     card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata',descriptionIt:''}};
     for(const leaf of plan.leaves) leaf.accessReason='';
   });
@@ -2190,8 +2198,8 @@ test('CSV card never leaves a separator without a value',()=>{
   assert.doesNotMatch(text,/· *(\||$)|· *·/);
 });
 for (const [root,child] of [['Teatro','Sede'],['Museo','Collezione']]) {
-  test('CSV distinguishes the same property on '+root+' and '+child,()=>{
-    const {text}=plainCard((card,plan)=>{
+  test('CSV distinguishes the same property on '+root+' and '+child,async()=>{
+    const {text}=await plainCard((card,plan)=>{
       const iri=plan.leaves[0].target.propertyIri;
       plan.nodes=[{id:'linked',parent:'record',path:[{propertyIri:'link',classIri:'child',key:[]}]}];
       Object.assign(plan.leaves[1].target,{node:'linked',propertyIri:iri});
@@ -2203,8 +2211,8 @@ for (const [root,child] of [['Teatro','Sede'],['Museo','Collezione']]) {
   });
 }
 
-test('CSV card shows each verified label and puts the term identifier in the corresponding detail',()=>{
-  const {card,nodes,details,text}=plainCard((card,plan)=>{
+test('CSV card shows each verified label and puts the term identifier in the corresponding detail',async()=>{
+  const {card,nodes,details,text}=await plainCard((card,plan)=>{
     card.verifiedTerms={[plan.roots.record]:{labelIt:'Classe verificata'},
       [plan.roots.dataset]:{labelIt:'Tipo del file'},
       [plan.leaves[0].target.propertyIri]:{labelIt:'Proprietà verificata'}};
@@ -2389,8 +2397,8 @@ test('CSV shows the current blocker when verification changes at confirmation',a
   assert.equal(ui.calls.length,2);
 });
 
-test('CSV warns on the named column independently of leaf order',()=>{
-  const {nodes}=plainCard((card,plan)=>{
+test('CSV warns on the named column independently of leaf order',async()=>{
+  const {nodes}=await plainCard((card,plan)=>{
     const [warned]=plan.leaves;
     plan.leaves.reverse();
     card.personalWarnings={[warned.field]:'Avviso sintetico'};
@@ -2400,17 +2408,17 @@ test('CSV warns on the named column independently of leaf order',()=>{
   assert.equal(nodes.find(n=>n.tag==='h4' && n.parent===warning[0].parent).textContent,
     require('../../contracts/row-qualification/csv-practice.json').rounds[1].callback.model.plan.leaves[0].field);
 });
-test('CSV differences tell unverified terms apart, also in value tables',()=>{
-  const {text,technical}=plainCard((card,plan)=>{
+test('CSV differences tell unverified terms apart, also in value tables',async()=>{
+  const {text,technical}=await plainCard((card,plan)=>{
     plan.roots.record='urn:nuova';
     plan.valueMaps=[{valueMapRef:'m',definition:{entries:[{code:'A',concept:'urn:concetto'}]}}];
   });
   for(const iri of ['urn:nuova','urn:concetto']) assert.ok(!text.includes(iri) && JSON.stringify(technical).includes(iri),iri);
   assert.match(text,/Significato da verificare 1/);
 });
-test('CSV tables scroll in a focusable named region with scoped headings',()=>{
+test('CSV tables scroll in a focusable named region with scoped headings',async()=>{
   for(const personalWarnings of [{},undefined]) {
-    const {nodes}=plainCard(card=>{card.personalWarnings=personalWarnings;});
+    const {nodes}=await plainCard(card=>{card.personalWarnings=personalWarnings;});
     const tables=nodes.filter(n=>n.tag==='table');
     assert.equal(tables.length,personalWarnings?1:2);
     for(const {parent:region} of tables) {
@@ -2708,9 +2716,9 @@ test('without the aid of the browser the person asks for the values',async()=>{
   const data=meaningData(3);
   const ui=await page(path=>path.includes('/values')?response(200,three):response(200,data));
   const more=ui.nodes.findLast(n=>n.id==='value-after-1');
-  assert.equal(ui.calls.length,1);
+  assert.deepEqual(ui.calls.map(c=>c.path),['api/'+firstId,'api/'+firstId+'/term-plan']);
   more.onclick(); await flush(); await flush();
-  assert.equal(ui.calls[1].path,'api/'+firstId+'/values?from=1');
+  assert.equal(ui.calls[2].path,'api/'+firstId+'/values?from=1');
 });
 test('a card drawn again after a choice keeps the values and the place',async()=>{
   const first=linkedMeanings(), second=linkedMeanings();

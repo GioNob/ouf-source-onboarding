@@ -127,6 +127,7 @@ test('proposte, nomi accessibili e rimozione prima della pubblicazione',async t=
     const page=await browser.newPage();
     const columns=['Códice panchina','Codice-panchina','ID','Tipo URI','Tipo fino al','Zona','Note']
       .map((field,i)=>({field,node:'record',iri:'urn:example:'+i,open:true,warning:i>=5}));
+    Object.assign(columns[3],{label:'Lunghezza',termCaption:'Numero intero · Unità metri'});
     const view={name:'Archivio',history:[],state:{status:'OFF'},input:{answer:'THINGS'},
       form:{columns,themes:{},offices:{},frequencies:{},categories:{}}};
     await page.route('**/*',route=>{
@@ -146,6 +147,9 @@ test('proposte, nomi accessibili e rimozione prima della pubblicazione',async t=
         ['codice_panchina','codice_panchina_2','id_2','tipo_uri_2','tipo_fino_al_2']);
     });
     await t.test('etichette per colonna',async()=>{
+      const title='Tipo URI · Lunghezza · Numero intero · Unità metri';
+      await page.getByRole('checkbox',{name:title,exact:true}).waitFor();
+      await page.getByRole('textbox',{name:'Nome nel file · '+title,exact:true}).waitFor();
       for(const field of ['Zona','Note']) {
         const accept=page.getByRole('checkbox',{name:new RegExp('Ho guardato.*'+field)});
         assert.equal(await accept.count(),1);

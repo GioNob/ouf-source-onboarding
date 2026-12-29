@@ -266,7 +266,8 @@ test('si può annullare, e chi non ha approvato non vede la scheda',async()=>{
     const all=owner.page.bind(owner);
     owner.page=()=>({...all(),owner:false,withdrawal:undefined});
     await page.reload();
-    await page.getByText('Quali colonne vuoi lasciare pubbliche?').waitFor();
+    await page.getByRole('group',{name:'Quali colonne vuoi lasciare aperte alle persone autorizzate?',exact:true}).waitFor();
+    await page.getByText('Puoi chiudere le colonne di questa pubblicazione. Solo chi aveva approvato i dati può riaprirle.',{exact:true}).waitFor();
     assert.equal(await page.locator('#withdrawal').isVisible(),false);
     // After a recovery without the list.
     owner.page=()=>({practice,name:'elenco.csv',owner:true,withdrawn:true,done:true,at:'2026-12-26T10:00:00Z',actor:null,reason:null,history:[]});

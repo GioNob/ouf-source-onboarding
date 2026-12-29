@@ -72,6 +72,9 @@ async function visit(answer,run,start='?challenge='+first) {
     await page.route('**/trusted-human/onboarding/api/**',async route=>{
       const request=route.request(), url=new URL(request.url()), name=url.pathname.split('/api/')[1]+url.search;
       if (request.method()==='POST') posts.push({name,body:request.postDataJSON(),csrf:request.headers()['x-csrf-token']});
+      if (request.method()==='GET' && name.endsWith('/term-plan')) return route.fulfill({json:{
+        contract:'ouf.csv.term-plan.v1',state:'EDITING',version:0,columns:[],canEdit:true,canSearch:true,canPropose:true
+      }});
       if (name.includes('/values')) return route.fulfill({status:410,json:{code:'CSV_FILE_GONE'}});
       const [status,json,headers]=await answer(name,request.method(),posts);
       if (typeof json==='string') return route.fulfill({status,contentType:'text/csv',body:json});
@@ -105,6 +108,11 @@ test('the person reads which rows enter, answers with the keyboard and approves 
     return ++checks<2 ? [412,{code:'THS_REVIEW_STALE_CARD',state:'VERIFYING'}] : [412,{code:'THS_REVIEW_STALE_CARD',replacementChallengeId:next}];
   },async(page,posts)=>{
     await total(page,'301 righe: 292 entrano, 9 in quarantena, 0 copie identiche, 0 che hai indicato come non dati, 0 escluse da regola.');
+    const column=page.locator('.meaning-column').filter({has:page.locator('#column-1')});
+    for (const name of ['Cerca con altre parole','Proponi un numero con unità','Proponi un elenco'])
+      await column.getByRole('button',{name,exact:true}).waitFor();
+    await column.getByRole('radio',{name:'Non usare questa colonna',exact:true}).waitFor();
+    assert.equal(posts.length,0);
     const rows=page.getByRole('region',{name:'Quali righe entrano?'});
     await rows.getByText('Le righe 12 e 40 sono uguali. «codice» è assegnato dalla fonte, uno diverso per ogni cosa?').waitFor();
     for (const text of ['In quarantena · Numero di celle diverso dall’intestazione · 2 righe','Stesso codice della riga 32','(vuota) | Totale fontane | (vuota)'])
