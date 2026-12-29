@@ -74,10 +74,12 @@ class RowCsvPersistenceTest {
   private RowModelArchive.Scope scope;
   private String id;
   private RowSemantic.Release release;
+  private static final Map<String,Object> SHARED_METADATA=Map.of(
+      "rows",402,"textKeys",List.of("COMPLETE_UNIQUE","COMPLETE_UNIQUE"));
 
   @Test @Tag("sharedJob") void humanProfileReusedByChatHasTheSamePinAndPagedIsolations() {
     assertThat(source.at("/observed/rowCount").asInt()).isEqualTo(402);
-    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,Map.of()));
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,SHARED_METADATA));
     int seen=0;
     for(int page=0;page<8;page++) {
       var slice=files.isolations(asset,profile,seen,tenant,"author");
@@ -177,7 +179,8 @@ class RowCsvPersistenceTest {
     assertThat(source.get("unitProfileRef")).isNotEqualTo(open.get("unitProfileRef"));
     assertThatThrownBy(()->csv.source(worker(RowCsvPractice.PIN),()->user,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.source(mcp(),()->user,profile,2)).isInstanceOf(DomainFailure.class);
-    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,Map.of()));
+    var expectedMetadata=info.getTags().contains("sharedJob")?SHARED_METADATA:Map.of();
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,expectedMetadata));
     var other=new PrincipalContext("different",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",user.scopes());
     assertThatThrownBy(()->csv.source(mcp(),()->other,profile,1)).isInstanceOf(SecurityException.class);
     assertThatThrownBy(()->csv.pin(mcp(),()->other,profile,1)).isInstanceOf(SecurityException.class);

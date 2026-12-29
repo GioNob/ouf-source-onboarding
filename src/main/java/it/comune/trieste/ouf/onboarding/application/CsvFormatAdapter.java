@@ -49,12 +49,15 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       int[] present=new int[headers.size()];
       List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,out=0,maxCellChars=0;
       var isolated=new ArrayList<Isolation>();
+      int isolatedMaxChars=0;
       for(CSVRecord record:parser) {
         rows=parser.count();
         if(rows>limits.maxRows())continue;
         var reason=RowCsvRows.unreadable(record,headers);
         if(tally!=null)tally.attempt(()->tally.accept(parser.count(),record,reason==null));
         if(reason!=null) {
+          for(int c=0;c<Math.min(headers.size(),record.size());c++)
+            isolatedMaxChars=Math.max(isolatedMaxChars,record.get(c).length());
           isolated.add(new Isolation(record.getRecordNumber()+1,reason.name(),null,null));
           out++;continue;
         }
@@ -92,6 +95,11 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       }
       var metadata=new LinkedHashMap<String,Object>(Map.of("encoding","UTF-8","delimiter",String.valueOf(separator),
           "headerRow",1,"rows",rows,"textKeys",textKeys,"columns",headers.size(),"maxCellChars",maxCellChars));
+      // Preserve the practice ordinals and key evidence. Only the historical reader
+      // measures blank records and the mapped cells of short records.
+      if(parser.records()!=rows)metadata.put("acquisitionRows",parser.records());
+      int extraMax=Math.max(isolatedMaxChars,parser.skippedMaxChars());
+      if(extraMax>maxCellChars)metadata.put("acquisitionMaxCellChars",extraMax);
       if(!isolated.isEmpty()) {
         metadata.put("usableRows",rows-out);
         metadata.put("isolatedCount",out);

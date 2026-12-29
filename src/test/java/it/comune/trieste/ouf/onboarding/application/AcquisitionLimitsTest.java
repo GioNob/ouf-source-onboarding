@@ -26,9 +26,29 @@ class AcquisitionLimitsTest {
     // ManagedTabularAdapter.csvRecord passes the RFC 4180 decoded value to checked(String, Limits).
     // Spaces, embedded CRLF, the decoded quote and both UTF-16 units of the non-BMP character count.
     var profile=csv("\uFEFFlong_header_excluded;id\r\n\"  😀\"\";\r\nx \";1\r\n;\r\n");
-    assertThat(csv("a;b\r\n1;2\r\n\r\n").get("metadata")).isEqualTo(csv("a;b\r\n1;2\r\n").get("metadata"));
+    var blank=csv("a;b\r\n1;2\r\n\r\n");
+    var expected=new java.util.HashMap<Object,Object>((Map<?,?>)csv("a;b\r\n1;2\r\n").get("metadata"));
+    expected.put("acquisitionRows",2);
+    assertThat(blank.get("metadata")).isEqualTo(expected);
     assertThat(profile.get("metadata")).isEqualTo(Map.of("delimiter",";","encoding","UTF-8","headerRow",1,
-        "rows",2,"columns",2,"textKeys",java.util.List.of("MISSING","MISSING"),"maxCellChars","  😀\";\r\nx ".length()));
+        "rows",1,"acquisitionRows",2,"columns",2,"textKeys",List.of("COMPLETE_UNIQUE","COMPLETE_UNIQUE"),"maxCellChars",10));
+    var exact=new AcquisitionLimits(100,10,100,0,0,0,0);
+    assertThat(exact.resolve(profile,null)).isEqualTo(new ManagedFileExecutionProposal.Limits(2,2,10));
+    assertThat(exact.resolve(blank,null)).isEqualTo(new ManagedFileExecutionProposal.Limits(2,2,1));
+    assertThatThrownBy(()->exact.resolve(profile,new ManagedFileExecutionProposal.Limits(1,null,null)))
+        .isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->exact.resolve(profile,new ManagedFileExecutionProposal.Limits(null,null,9)))
+        .isInstanceOf(DomainFailure.class);
+  }
+
+  @Test void historicalReaderMeasuresBlankAndShortRecordsBeforeIsolation() {
+    var exact=new AcquisitionLimits(100,10,100,0,0,0,0);
+    assertThat(exact.resolve(csv("a;b\n1;2\n   ;\n\n"),null))
+        .isEqualTo(new ManagedFileExecutionProposal.Limits(3,2,3));
+    assertThat(exact.resolve(csv("a;b\n1;2\n😀😀\n"),null))
+        .isEqualTo(new ManagedFileExecutionProposal.Limits(2,2,4));
+    assertThat(exact.resolve(csv("id\n\n\"\"\n😀\n"),null))
+        .isEqualTo(new ManagedFileExecutionProposal.Limits(3,1,2));
   }
 
   @Test void headerOnlyAndEmptyDataCellsAdmitOneWithZeroHeadroom() {

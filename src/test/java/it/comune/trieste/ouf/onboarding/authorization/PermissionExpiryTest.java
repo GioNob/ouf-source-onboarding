@@ -5,6 +5,11 @@ import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import java.util.*;
 import java.time.*;
 import org.junit.jupiter.api.Test;
+import it.comune.trieste.ouf.onboarding.api.ProblemHandler;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class PermissionExpiryTest {
  private final Instant now=Instant.parse("2027-01-01T00:00:00Z");
@@ -21,6 +26,24 @@ class PermissionExpiryTest {
    var base=policy(1,grant("a","live","one",days));
    assertThat(PermissionExpiry.status(base,roles,"a",now).level()).isEqualTo(days);
    assertThat(PermissionExpiry.status(base,roles,"a",now.minusNanos(1)).level()).isNotEqualTo(Integer.valueOf(days));
+  }
+ }
+ @Test void renewalErrorsGiveTheCallerTheCodeAndAvailableDates() throws Exception {
+  var base=policy(1,grant("a","short","anna",1),grant("a","long","luca",30));
+  @RestController class Renewal {
+   @GetMapping("/renew") void renew(@RequestParam("from") Optional<Instant> from){
+    PermissionExpiry.plan(base,roles,"a",now,from.orElse(null),now.plus(Duration.ofDays(10)),10);
+   }
+  }
+  var mvc=MockMvcBuilders.standaloneSetup(new Renewal()).setControllerAdvice(new ProblemHandler()).build();
+  for(boolean missing:List.of(true,false)){
+   var request=get("/renew");
+   if(!missing)request.param("from",now.toString());
+   mvc.perform(request).andExpect(status().isBadRequest())
+      .andExpect(jsonPath("$.detail").value(missing?"AUTH_RENEW_FROM_REQUIRED":"AUTH_RENEW_INVALID_EXPIRY"))
+      .andExpect(jsonPath("$.code").value("ONB_BAD_REQUEST"))
+      .andExpect(jsonPath("$.groups.length()").value(2))
+      .andExpect(jsonPath("$.groups[0].count").value(1));
   }
  }
  @Test void onlyExactGroupCanChange(){

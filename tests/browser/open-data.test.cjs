@@ -555,12 +555,20 @@ test('la rimozione resta disponibile durante la consegna',async()=>{
 });
 
 test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o CRLF',()=>{
-  const windows=asset('session.js').includes('\r\n');
-  const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),windows?crlf:lf);
+  const same=(bytes,lf,crlf)=>assert.equal(require('node:crypto').createHash('sha256').update(bytes).digest('hex'),bytes.includes('\r\n')?crlf:lf);
   same(asset('published-data.html'),'1b1ff0b7dab905c78aa409e1f43ac413ee7c9495257bc40205de2479c046b55a',
     '3cca16d8f86513907bbfd4cef1e095fc3cfa63984b9a2ee78f8b0aeacc96450e');
-  same(asset('published-data.js'),'06162ecb2c91a3be954ba2417e8526ed5cbf1ba0e5110d12de4f16d31f8dd265',
-    '621e4d6e493937aff5b3bcd9cc466296e926947c2dc1d2b6e3d9b82b55cda38f');
+  // Il checkout può avere terminatori diversi per file. Verifica anche i separatori serviti da THS.
+  const raw=name=>require('node:fs').readFileSync(require.resolve('../../src/main/resources/ths/'+name));
+  const transport=raw('transport.js'),session=raw('session.js'),page=raw('published-data.js');
+  same(transport,'357e77503dd4c8f39ebcaff0c9bb472658c526c989cfb5bf3725c113f176f0b7',
+    '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
+  same(session,'c89d8252c63e1371c7a14ff3cd9f7ffa04ac9554d4d6db48fba438ae20c926db',
+    '52108e44ad389d134d06e4cbbea7563334788caeace3c5bf0c9f48eaff3e07c5');
+  same(page,'9c0e974d952b2f00ec710b35d3e372cd0ce6d8e3ea49057de26776d20b66f9bb',
+    '4da7eaf6463f17be6dca36c829a7b550f4423e6736b3673a73ff072983bc5f3a');
+  const separator=Buffer.from('\n;\n');
+  assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
     'bebc937ec20819f6e5f14c37e5b318c08d14fbed012eb718581853f7274f16b3');
   same(require('node:fs').readFileSync(require.resolve('../../catalogue/row-model-v2-capabilities.json')),
