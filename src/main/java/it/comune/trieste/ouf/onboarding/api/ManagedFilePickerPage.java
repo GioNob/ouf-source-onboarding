@@ -137,7 +137,9 @@ public class ManagedFilePickerPage {
     if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
       try (var source=request.getInputStream()) {
         byte[] bytes=verifiedBody(source,request.getContentLengthLong(),format,inspector);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of("columns",inspector.csvHeader(bytes)));
+        var names=inspector.csvHeader(bytes);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of(
+            "columns",names,"headerConfirmationRequired",!ManagedFileContentInspector.clearCsvHeader(names)));
       }
     }
     if (!format.excel()) throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
@@ -190,9 +192,12 @@ public class ManagedFilePickerPage {
     }
     java.util.List<String> csvHeader=null;
     if (ManagedFileContentInspector.CSV.equals(format.mediaType())) {
-      if (!hash.equals(request.getHeader("X-Confirmed-CSV")))
+      var header=inspector.csvHeader(verified);
+      var confirmation=request.getHeader("X-Confirmed-CSV");
+      if (confirmation!=null && !hash.equals(confirmation)
+          || confirmation==null && !ManagedFileContentInspector.clearCsvHeader(header))
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"ONB_HEADER_NOT_CONFIRMED");
-      csvHeader=inspector.csvHeader(verified);
+      if (confirmation!=null) csvHeader=header;
     }
     String direct = request.getHeader("X-Upload-Receipt");
     if (direct != null) {

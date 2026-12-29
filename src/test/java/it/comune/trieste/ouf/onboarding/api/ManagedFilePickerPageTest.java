@@ -116,6 +116,23 @@ class ManagedFilePickerPageTest {
   final ManagedFileContentInspector.Format csvFormat = inspector.requireFormat("text/csv");
 
   // The Gateway removes X-OUF-* from the browser request: the name travels outside the reserved headers.
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource(delimiter='|',value={
+      "id,label|false","CODICE;Nome;Data|false","a,b,c|false","campo_0;campo_1|false",
+      "Mario,Rossi|true","id,123|true","1;2|true","via Roma;Trieste|true"})
+  void onlyClearCsvHeadersAvoidAnExtraConfirmation(String first,boolean required) throws Exception {
+    var page=new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
+        false,null,mock(TrustedActorResolver.class),new ObjectMapper(),null,inspector);
+    var request=new MockHttpServletRequest("POST","/trusted-human/managed-files/upload");
+    request.setContentType("text/csv");
+    request.setAttribute("ouf.permissionThsSession",true);
+    request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,
+        TestAuthorization.principal("persona","HUMAN",java.util.Set.of("ouf.managed-source.file.upload")));
+    request.setContent((first+"\n"+first+"\n").getBytes(StandardCharsets.UTF_8));
+    assertThat(page.preview(request,null,null,null).getBody()).isEqualTo(java.util.Map.of(
+        "columns",java.util.List.of(first.split("[;,]")),"headerConfirmationRequired",required));
+  }
+
   @Test void uploadCarriesTheFileNameToTheGateway() throws Exception {
     byte[] csv="id\n1\n".getBytes(StandardCharsets.UTF_8);
     var asset=java.util.UUID.randomUUID();

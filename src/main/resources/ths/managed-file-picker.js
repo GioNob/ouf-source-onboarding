@@ -127,7 +127,7 @@ field('file').addEventListener?.('change',()=>{
   const list=field('csvHeader');
   if (list) { list.hidden=true; list.replaceChildren(); }
   header.value='';
-  if (!/\.(xlsx?|csv)$/i.test(field('file').files?.[0]?.name || '')) sendFile.textContent='Carica file';
+  if (!/\.xlsx?$/i.test(field('file').files?.[0]?.name || '')) sendFile.textContent='Carica file';
   ThsSession.turn('file','Premi «'+sendFile.textContent+'».',()=>sendFile);
 });
 if (excel) {
@@ -330,16 +330,18 @@ form.addEventListener('submit', async event => {
         status.textContent='Non riesco a leggere i nomi delle colonne. Controlla la prima riga del CSV.';
         return ThsSession.turn('file',status.textContent);
       }
-      const list=field('csvHeader');
-      list.replaceChildren(...data.columns.map(name=>element('li',name)));
-      list.hidden=false;
-      proposal={file,hash};
-      sendFile.textContent='Conferma e carica';
-      status.textContent='La prima riga contiene solo nomi di colonne? Se contiene dati, correggi il file prima di caricarlo.';
-      return ThsSession.turn('preview',status.textContent,()=>sendFile);
+      if (data.headerConfirmationRequired!==false) {
+        const list=field('csvHeader');
+        list.replaceChildren(...data.columns.map(name=>element('li',name)));
+        list.hidden=false;
+        proposal={file,hash};
+        sendFile.textContent='Conferma e carica';
+        status.textContent='La prima riga contiene solo nomi di colonne? Se contiene dati, correggi il file prima di caricarlo.';
+        return ThsSession.turn('preview',status.textContent,()=>sendFile);
+      }
     }
-    if (preview) return await showPreview(file,format,csrfHeader,csrfToken,edits,hash);
-    const choice=csv?{'X-Confirmed-CSV':hash}:workbook?{...edits,'X-Excel-Choice':[proposal.sheetIndex,proposal.headerRow,proposal.fingerprint].join(':')}:{};
+    if (workbook && preview) return await showPreview(file,format,csrfHeader,csrfToken,edits,hash);
+    const choice=csv && proposal?.file===file && proposal.hash===hash?{'X-Confirmed-CSV':hash}:workbook?{...edits,'X-Excel-Choice':[proposal.sheetIndex,proposal.headerRow,proposal.fingerprint].join(':')}:{};
     const uploadPath = '/trusted-human/managed-files/upload' + (handoff ? '?handoff=' + encodeURIComponent(handoff) : '');
     // The Gateway removes X-OUF-* from browser requests: the name chosen by the person is not one of its headers.
     if (!handoff) direct=crypto.randomUUID();

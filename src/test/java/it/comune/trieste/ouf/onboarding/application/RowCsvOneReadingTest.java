@@ -133,12 +133,12 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
       var published=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json"))).get("pin");
       when(semantic.readerCatalog(eq(tenant),anyBoolean()))
           .thenReturn(new RowSemantic.Release(published.get("catalog"),published.get("generation")));
-      var unit=files.unitView(asset,profile,tenant,"author","UNIT","table:0",null,null,null);
+      var unit=ChatUnitFixture.reference(files,asset,profile,tenant,"author","table:0");
       var open=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("assetId",asset.toString())
           .put("commandKey",UUID.randomUUID().toString()).put("readerProofsContract",RowCsvReaderProofs.V3)
           .put("batchId","a".repeat(64)).put("analysisId",UUID.randomUUID().toString()).put("expectedRevision",1);
       open.putObject("unitProfileRef").put("profileId",profile.toString()).put("profileVersion",1).put("unitRef","table:0")
-          .put("schemaHash",(String)unit.get("schemaHash"));
+          .put("schemaHash",unit.schemaHash());
       var opened=new HashMap<String,Object>();
       assertThat(counts(()->opened.putAll(csv.open(user,open,"open")))).isEqualTo(expected);
       verify(store).get(ref);
@@ -146,11 +146,12 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
           select p.source_document,r.full_document,r.transport from ouf_onboarding.csv_practice p
           join ouf_onboarding.csv_reader_proofs r using(practice_id) where practice_id=:p
           """).param("p",opened.get("onboardingVersionId")).query().singleRow();
-      var alone=RowCsv.prove((String)opened.get("sourceId"),open.get("unitProfileRef"),"projection-1",";",bytes,
+      var retained=JSON.valueToTree(files.retainedUnit(files.fileProfile(asset,profile),unit).asMap());
+      var alone=RowCsv.prove((String)opened.get("sourceId"),retained,"projection-1",";",bytes,
           RowCsvReaderProofs.V3,new RowCsvReaderProofs.PartialRule(950,20));
       assertThat(saved).containsEntry("source_document",canonical(alone.source()))
           .containsEntry("full_document",canonical(alone.full())).containsEntry("transport",canonical(alone.transport()));
-      assertThat(alone.source()).isEqualTo(RowCsv.source((String)opened.get("sourceId"),open.get("unitProfileRef"),"projection-1",";",bytes));
+      assertThat(alone.source()).isEqualTo(RowCsv.source((String)opened.get("sourceId"),retained,"projection-1",";",bytes));
       assertThat(alone.source().at("/observed/rowCount").intValue()).isEqualTo(3);
     } finally {
       ReflectionTestUtils.setField(files,"readerProofs",false);
@@ -304,7 +305,7 @@ class RowCsvOneReadingTest extends RowCsvPracticeFixture {
     practice.basis.put("revision",2);
     var leaf=(ObjectNode)practice.basis.at("/plan/leaves/1");
     leaf.put("action","EXCLUDE").put("verdict","ABSTAIN").remove(List.of("target","reader"));
-    assertThat(csv.propose(()->practice.user,practice.scope,3,command)).containsEntry("state","VERIFYING");
+    assertThat(csv.propose(()->practice.user,practice.scope,3,ChatUnitFixture.proposal(command))).containsEntry("state","VERIFYING");
     assertThat(held()).hasSize(1).doesNotContainAnyElementsOf(old);
     assertThatThrownBy(()->practice.page(2,PAGE,PAGE)).isInstanceOf(DomainFailure.class);
     var page=practice.page(4,0,PAGE);

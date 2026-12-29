@@ -67,7 +67,8 @@ test('C01 C02 C12 C13 C14 – CSV to a second independent callback',()=>{
 test('D-081 – column choices and revision differences expose alternatives, gaps and feedback targets',()=>{
   const {rounds}=read('contracts/row-qualification/csv-practice.json');
   const code=readFileSync(new URL('../src/main/resources/ths/workflow-review.js',import.meta.url),'utf8');
-  const block=code.slice(code.indexOf('  const unverified'),code.indexOf('  function identityText'))+
+  const block=code.slice(code.indexOf('  function columnAudience('),code.indexOf('  const accessNames'))+
+    code.slice(code.indexOf('  const unverified'),code.indexOf('  function identityText'))+
     code.slice(code.indexOf('  function csvReview('),code.indexOf('  const selected ='));
   const output=[], targets=[];
   const rowModel=rounds[1].callback.model;
@@ -97,7 +98,8 @@ test('V16 · la THS mostra coperture e ambiguità senza esempi di codici',()=>{
   leaf.codelist=v.published;
   leaf.reader='VALUE_MAP_V2';
   const code=readFileSync(new URL('../src/main/resources/ths/workflow-review.js',import.meta.url),'utf8');
-  const block=code.slice(code.indexOf('  const unverified'),code.indexOf('  function identityText'))+
+  const block=code.slice(code.indexOf('  function columnAudience('),code.indexOf('  const accessNames'))+
+    code.slice(code.indexOf('  const unverified'),code.indexOf('  function identityText'))+
     code.slice(code.indexOf('  function csvReview('),code.indexOf('  const selected ='));
   const output=[], node=()=>({append(){},setAttribute(){}});
   const context={card:{csvPractice:true,rowModel,codelists:[{...v.summary,field:leaf.field}],

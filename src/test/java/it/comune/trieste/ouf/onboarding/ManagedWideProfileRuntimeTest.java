@@ -43,7 +43,7 @@ class ManagedWideProfileRuntimeTest {
   class CodelistDisabled {
     @Autowired ManagedFileService service;
 
-    @Test void previewRestoresEligibleValuesAndKeepsNamesRedacted() throws Exception {
+    @Test void previewStillHidesEligibleValuesAndSamples() throws Exception {
       byte[] csv="name,unused\nKiosk,1\n".getBytes(StandardCharsets.UTF_8);
       String tenant="tenant-a",subject="human:profile-owner";
       UUID asset=(UUID)service.registerOwned(null,"object://staging/types.csv",hashes.ofBytes(csv),"text/csv",
@@ -56,10 +56,15 @@ class ManagedWideProfileRuntimeTest {
           .thenReturn(new PermissionDelegationVerifier.Delegated(principal,"preview"));
       var api=new it.comune.trieste.ouf.onboarding.api.ManagedFileMcpApi(receipts,service,json,null);
       var result=json.valueToTree(api.preview(raw,new org.springframework.mock.web.MockHttpServletRequest("POST",PREVIEW)));
-      assertThat(result.at("/columns/0/distinctCount").asInt()).isEqualTo(1);
-      assertThat(result.at("/columns/0").has("distinctValues")).isFalse();
-      assertThat(result.at("/columns/1/distinctValues")).isEqualTo(json.valueToTree(List.of("1")));
-      assertThat(result.at("/redactedSample/0/name").asText()).isEqualTo("[REDACTED]");
+      assertThat(result.at("/columns/0/name").asText()).isEqualTo("name");
+      assertThat(result.at("/columns/1/name").asText()).isEqualTo("unused");
+      assertThat(result.toString()).doesNotContain("distinctCount","distinctValues","redactedSample","Kiosk");
+      var retained=json.valueToTree(service.preview(asset,profile));
+      assertThat(retained.at("/columns/0/distinctValues").asInt()).isOne();
+      assertThat(retained.at("/redactedSample/0/name").asText()).isEqualTo("[REDACTED]");
+      assertThat(db.sql("select distinct_cell_values from ouf_onboarding.file_profile where profile_id=:id")
+          .param("id",profile).query(String.class).single()).satisfies(values->
+              assertThat(json.readTree(values).at("//unused")).isEqualTo(json.valueToTree(List.of("1"))));
     }
   }
 
@@ -93,14 +98,14 @@ class ManagedWideProfileRuntimeTest {
     org.mockito.Mockito.when(receipts.verifyManagedFile(null,path,"ouf.managed-source.preview",jobSelector))
         .thenReturn(new it.comune.trieste.ouf.onboarding.api.PermissionDelegationVerifier.Delegated(principal,"profile-result"));
     assertThat(json.valueToTree(api.preview(jobSelector,request)).path("columns")).isEqualTo(result.path("columns"));
-    assertThat(result.path("columns").get(1).path("distinctCount").asInt()).isEqualTo(3);
+    assertThat(result.toString()).doesNotContain("distinctCount","redactedSample","candidateKeys");
+    assertThat(json.valueToTree(files.preview(asset,profile)).at("/columns/1/distinctValues").asInt()).isEqualTo(3);
     assertThat(result.path("columns").get(1).has("distinctValues")).isFalse();
     assertThat(result.path("columns").get(2).has("distinctValues")).isFalse();
     assertThat(result.toString()).doesNotContain("first-private","second-private","last-private","distinct_cell_values");
     assertThat(json.valueToTree(files.previewColumns(asset,profile,tenant,subject,null,0,1,null)).path("columns").get(0).path("distinctValues"))
         .isEqualTo(com.fasterxml.jackson.databind.node.MissingNode.getInstance());
-    assertThat(json.valueToTree(files.previewProfile(asset,profile,"tenant-b",subject)).path("columns").get(0)
-        .has("distinctValues")).isFalse();
+    assertThatThrownBy(()->files.previewProfile(asset,profile,"tenant-b",subject)).hasMessageContaining("scope");
     assertThatThrownBy(()->files.requireTenantOwner(asset,"tenant-b",subject)).hasMessageContaining("scope");
     assertThatThrownBy(()->files.requireOwner(asset,"human:other")).hasMessageContaining("owned");
 
@@ -117,7 +122,8 @@ class ManagedWideProfileRuntimeTest {
         .thenReturn(new it.comune.trieste.ouf.onboarding.api.PermissionDelegationVerifier.Delegated(principal,"preview"));
     var retained=json.valueToTree(api.preview(legacySelector,request)).path("columns").get(0);
     assertThat(retained.has("distinctValues")).isFalse();
-    assertThat(retained.path("distinctCount").asInt()).isEqualTo(2);
+    assertThat(retained.has("distinctCount")).isFalse();
+    assertThat(json.valueToTree(files.preview(asset,legacyProfile)).at("/columns/0/distinctValues").asInt()).isEqualTo(2);
   }
   @Test void d084_35_wideProfilesReturnCompleteByteBoundColumnPages()throws Exception{
     var csv=new StringBuilder("a;b;c;d;e\n");
@@ -133,6 +139,7 @@ class ManagedWideProfileRuntimeTest {
     var full=bounded(preview(tenant,subject,Map.of("assetId",asset,"profileId",profile)));
     assertThat(full.path("columns").size()).isEqualTo(5);
     assertThat(full.path("allowedActions").toString()).doesNotContain("READ_DISTINCT_VALUES");
+    var retained=json.valueToTree(files.preview(asset,profile));
     var columns=new ArrayList<String>();
     Integer offset=0;
     do {
@@ -143,7 +150,8 @@ class ManagedWideProfileRuntimeTest {
       for(var column:page.path("columns")){
         columns.add(column.path("name").asText());
         assertThat(column.has("distinctValuesComplete")).isFalse();
-        assertThat(column.path("distinctCount").asInt()).isEqualTo(2_000);
+        assertThat(column.has("distinctCount")).isFalse();
+        assertThat(retained.path("columns").get(columns.size()-1).path("distinctValues").asInt()).isEqualTo(2_000);
         assertThat(column.has("distinctValues")).isFalse();
       }
       if (page.path("hasMore").asBoolean()) {
@@ -176,11 +184,14 @@ class ManagedWideProfileRuntimeTest {
     assertThat(profileBody.path("profileId").asText()).isEqualTo(profile.toString());
     assertThat(profileBody.path("profileVersion").asInt()).isEqualTo(1);
     assertThat(profileBody.path("format").asText()).isEqualTo("CSV");
-    assertThat(profileBody.path("metadata").path("rows").asInt()).isEqualTo(expected.size());
-    assertThat(profileBody.path("candidateKeys").toString()).isEqualTo("[\"code\"]");
-    assertThat(profileBody.path("identityProposal").path("strategy").asText()).isEqualTo("NATIVE_KEY");
+    var retained=json.valueToTree(files.preview(asset,profile));
+    assertThat(retained.path("metadata").path("rows").asInt()).isEqualTo(expected.size());
+    assertThat(retained.path("candidateKeys").toString()).isEqualTo("[\"code\"]");
+    assertThat(retained.path("identityProposal").path("strategy").asText()).isEqualTo("NATIVE_KEY");
+    assertThat(retained.path("recordModel").asText()).isEqualTo("ONE_ROW_ONE_SOURCE_OBJECT");
+    assertThat(retained.path("proposalStatus").asText()).isEqualTo("PENDING_HUMAN_REVIEW");
     assertThat(profileBody.path("recordModel").asText()).isEqualTo("ONE_ROW_ONE_SOURCE_OBJECT");
-    assertThat(profileBody.path("proposalStatus").asText()).isEqualTo("PENDING_HUMAN_REVIEW");
+    assertThat(profileBody.toString()).doesNotContain("candidateKeys","identityProposal","proposalStatus","\"rows\"");
     assertThat(profileBody.has("redactedSample")).isFalse();
     assertThat(jobBody.path("jobId").asText()).isEqualTo(job.toString());
     assertThat(jobBody.path("resultRef").asText()).isEqualTo(profile.toString());
@@ -194,7 +205,8 @@ class ManagedWideProfileRuntimeTest {
       assertThat(slice.has("distinctValuesComplete")).isFalse();
       assertThat(slice.has("distinctValues")).isFalse();
       assertThat(slice.path("name").asText()).isEqualTo("code");
-      assertThat(slice.path("distinctCount").asInt()).isEqualTo(expected.size());
+      assertThat(slice.has("distinctCount")).isFalse();
+      assertThat(retained.at("/columns/0/distinctValues").asInt()).isEqualTo(expected.size());
       assertThat(slice.path("dataType").asText()).isEqualTo("STRING");
       assertThat(slice.has("distinctValuesCursor")).isFalse();
     }
@@ -247,7 +259,7 @@ class ManagedWideProfileRuntimeTest {
     assertThat(names).hasSize(1024).contains("campo_0","campo_1023");
     assertThatThrownBy(()->files.previewColumns(asset,profile,"tenant-wide","human:wide",null,1024,128,null)).hasMessageContaining("Invalid");
     assertThatThrownBy(()->files.previewColumns(asset,profile,"tenant-wide","human:wide",null,0,129,null)).hasMessageContaining("Invalid");
-    var fields=names.stream().map(n->new ManagedFileService.FieldDecision(n,"INCLUDE","OPEN","https://example.org/"+n,"IDENTITY",null,null,null)).toList();
+    var fields=names.stream().map(n->new ManagedFileService.FieldDecision(n,"INCLUDE","RESTRICTED","https://example.org/"+n,"IDENTITY",null,null,null)).toList();
     var human=new OnboardingService.Actor("human:wide","HUMAN_USER");
     var draft=files.onboardIdempotent(asset,profile,"wide-test","Synthetic 1024-column object","Synthetic",
         "https://example.org/Entity",List.of("synthetic@1"),List.of(),fields,null,human,"wide-1","wide-create-1");

@@ -91,7 +91,7 @@ const contracts=['ouf.row-model.v2','ouf.mapping-bundle.v1','ouf.lot-outcome.v1'
     const assessment={practiceRef,analysisId,expectedVersion,basis};
     const pages=data.map((row,offset)=>({
       request:{practiceRef,analysisId,expectedVersion,profileHash,offset,limit:1},
-      response:{profileHash,offset,columns:Object.fromEntries(header.map((k,j)=>[k,[row[j]||null]])),
+      response:{profileHash,offset,notRecords:[],columns:Object.fromEntries(header.map((k,j)=>[k,[row[j]||null]])),
         nextOffset:offset+1<data.length?offset+1:null}
     }));
     const result={status:'PASS',binding:{basisHash:H(basis),profileHash,planHash:H(plan)},

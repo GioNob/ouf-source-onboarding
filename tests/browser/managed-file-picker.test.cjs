@@ -9,7 +9,7 @@ const csv = {mediaType: 'text/csv', maxBytes: 50};
 const xlsx = {mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', maxBytes: 50};
 const gpkg = {mediaType: 'application/geopackage+sqlite3', maxBytes: 50};
 
-async function submit(name, formats, size = 3, search = "") {
+async function submit(name, formats, size = 3, search = "", preview = {columns:['IP','MAC']}) {
   const calls = [];
   let onSubmit, turn;
   const file = {name, size, arrayBuffer: async () => new ArrayBuffer(size)};
@@ -22,7 +22,7 @@ async function submit(name, formats, size = 3, search = "") {
     calls.push({path, options});
     return {ok: true, json: async () => path.endsWith('/session')
       ? {csrfToken: 'fixture', csrfHeader: 'X-CSRF'}
-      : path.includes('preview')?{columns:['IP','MAC']}: {assetId: '00000000-0000-4000-8000-000000000001'}};
+      : path.includes('preview')?preview: {assetId: '00000000-0000-4000-8000-000000000001'}};
   }};
   runInNewContext(script, {document: {getElementById: id => elements[id],createElement:()=>({})}, URLSearchParams,
     window: {location: {search}}, crypto: webcrypto, ThsSession: session});
@@ -49,6 +49,14 @@ for (const [name, formats, type] of [
     assert.match(upload.options.headers['X-Content-SHA256'], /^sha256:[0-9a-f]{64}$/);
   });
 }
+
+test('CSV con intestazione chiara si carica al primo invio senza simulare la conferma', async () => {
+  const {calls} = await submit('dati.csv', {csv}, 3, '', {columns:['id','nome'],headerConfirmationRequired:false});
+  assert.equal(calls.length, 3);
+  assert.match(calls[1].path, /preview/);
+  assert.equal(calls[2].path, '/trusted-human/managed-files/upload');
+  assert.equal(Object.hasOwn(calls[2].options.headers,'X-Confirmed-CSV'), false);
+});
 
 // The Gateway removes X-OUF-* and Authorization from every browser request to the THS pages.
 test('il nome del file supera la pulizia delle intestazioni riservate', async () => {

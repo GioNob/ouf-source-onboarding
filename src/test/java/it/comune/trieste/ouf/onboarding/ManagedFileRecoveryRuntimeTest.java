@@ -42,9 +42,13 @@ class ManagedFileRecoveryRuntimeTest {
     assertThat(files.fileNames("tenant-a",asked)).isEqualTo(Map.of("csv-named","Mercati 2026.csv"));
     assertThat(files.fileNames("tenant-b",asked)).isEmpty();
     assertThat(files.fileNames("tenant-a",Set.of())).isEmpty();
-    var labels=((List<Map<String,Object>>)files.ownedAssets("tenant-a","alice",10,null).get("items")).stream().map(i->(String)i.get("workLabel")).toList();
-    assertThat(labels).hasSize(2).anyMatch(l->l.startsWith("Mercati 2026.csv · ")).anyMatch(l->l.startsWith("CSV · "))
-        .allMatch(l->l.matches(".+ · \\d\\d/\\d\\d/\\d{4} alle \\d\\d:\\d\\d \\(ora italiana\\) · \\d+ B"));
+    var items=(List<Map<String,Object>>)files.ownedAssets("tenant-a","alice",10,null).get("items");
+    assertThat(items).extracting(i->i.get("assetId")).containsExactlyInAnyOrder(a,unnamed);
+    assertThat(items).allSatisfy(item->{
+      assertThat(item).doesNotContainKeys("workLabel","displayName","sizeBytes").containsEntry("mediaType","text/csv");
+      assertThat(java.time.Instant.parse((String)item.get("uploadedAt"))).isNotNull();
+    });
+    assertThat(items.toString()).doesNotContain("Mercati 2026.csv");
   }
   @SuppressWarnings("unchecked") @Test void nativeDraftRecordsAuthenticatedTenantAndCrossTenantRetryCannotReuseIt(){
     UUID asset=asset("alice");proof(asset,"tenant-a","alice");proof(asset,"tenant-b","alice");
@@ -71,7 +75,7 @@ class ManagedFileRecoveryRuntimeTest {
     for(int chat=0;chat<2;chat++){
       var page=files.ownedAssets("tenant-a","alice",10,null);
       var item=((List<Map<String,Object>>)page.get("items")).getFirst();
-      assertThat((String)item.get("workLabel")).startsWith("CSV · ");
+      assertThat(item).containsEntry("mediaType","text/csv").doesNotContainKeys("workLabel","sizeBytes");
       assertThat((Map<String,Object>)item.get("profileJob")).containsEntry("jobId",job).containsEntry("status","FAILED").containsEntry("errorCode","ONB_FILE_PROFILE_FAILED").doesNotContainKeys("last_error","lastError","idempotencyKey","claimedBy");
       assertThat(page.toString()).doesNotContain("PRIVATE_CREDENTIAL_AND_OBJECT_PATH","object://");
     }

@@ -89,7 +89,7 @@ public class ManagedFileService {
     if(tenant==null||tenant.isBlank()||subject==null||subject.isBlank()||limit<1||limit>50)throw invalid("ONB_FILE_ASSET_QUERY_INVALID","Bounded authenticated owner query required");
     if(after!=null)requireTenantOwner(after,tenant,subject);
     var rows=db.sql("""
-        select a.asset_id,a.display_name,a.created_at,a.status,a.media_type,a.size_bytes,f.profile_id,
+        select a.asset_id,a.created_at,a.status,a.media_type,f.profile_id,
           j.job_id,j.state profile_job_state,j.error_code profile_job_error_code,
           visible.source_id
         from ouf_onboarding.managed_file_asset a
@@ -519,8 +519,7 @@ public class ManagedFileService {
   @org.springframework.beans.factory.annotation.Value("#{${ouf.onboarding.row-model.codelist-v1-enabled:false} || ${ouf.onboarding.row-model.codelist-v2-enabled:false} || ${ouf.onboarding.row-model.codelist-v3-enabled:false}}")
   private boolean codelistEnabled;
 
-  // A row is never a schema declaration by itself. Only the exact ordered header
-  // shown by THS, for the same immutable bytes and owner, can be used as names.
+  // An explicit choice always binds the exact ordered header, even for familiar labels.
   void confirmHeader(UUID asset,String tenant,String subject,String digest,List<String> csv) {
     requireTenantOwner(asset,tenant,subject);
     List<String> header=csv;
@@ -545,10 +544,14 @@ public class ManagedFileService {
   }
 
   boolean confirmed(UUID asset,Object header) {
+    var names=json.convertValue(header,new com.fasterxml.jackson.core.type.TypeReference<List<String>>(){});
     return db.sql("""
         select exists(select from ouf_onboarding.managed_file_asset a
-          where a.asset_id=:asset and a.confirmed_header_hash=:header and a.media_type='text/csv')
-        """).param("asset",asset).param("header",hashes.of(header)).query(Boolean.class).single();
+          where a.asset_id=:asset and a.media_type='text/csv' and
+            (a.confirmed_header_hash=:header or (a.confirmed_header_hash is null and :clear
+             and not exists(select from ouf_onboarding.excel_table e where e.asset_id=a.asset_id))))
+        """).param("asset",asset).param("header",hashes.of(header))
+        .param("clear",ManagedFileContentInspector.clearCsvHeader(names)).query(Boolean.class).single();
   }
 
   private boolean schemaNames(UUID asset,Map<String,Object> file) {

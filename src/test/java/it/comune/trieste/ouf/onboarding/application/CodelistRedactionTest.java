@@ -71,6 +71,8 @@ class CodelistRedactionTest {
             """).query(String.class).list());
         db.sql("select reader_revision,reader_scope,proposal_hash from ouf_onboarding.csv_revision limit 0").query().listOfRows();
 
+        // Keep the historical migration checks above. Current profiling also uses Excel provenance and header decisions.
+        Flyway.configure().dataSource(ds).schemas("ouf_onboarding").load().migrate();
         ReflectionTestUtils.setField(files,"codelistEnabled",true);
         UUID id=(UUID)files.profile(asset,csv,"profile://protected").get("profile_id");
         ReflectionTestUtils.setField(files,"codelistEnabled",false);

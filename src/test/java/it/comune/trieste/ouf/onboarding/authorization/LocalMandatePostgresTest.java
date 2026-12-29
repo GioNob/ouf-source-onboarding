@@ -81,6 +81,14 @@ class LocalMandatePostgresTest {
         """).param(profile).param(asset).update();
   }
 
+  @Test void explicitConfirmationCannotBeReplacedByRecognisingTheColumnName() {
+    assertThat(db.sql("update ouf_onboarding.managed_file_asset set confirmed_header_hash=? where asset_id=?")
+        .param(hashes.of(java.util.List.of("other"))).param(asset).update()).isOne();
+    var page=files.previewColumns(asset,profile,"city","alice",null,0,1,null);
+    assertThat(page).containsEntry("headerConfirmationRequired",true).doesNotContainKey("schemaHash");
+    assertThat(page.get("columns").toString()).doesNotContain("name=");
+  }
+
   @AfterEach void close() { if (fixture!=null) fixture.close(); }
 
   private AnalysisMandateRegistry replica() {

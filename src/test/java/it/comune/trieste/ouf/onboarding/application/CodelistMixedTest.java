@@ -95,6 +95,8 @@ class CodelistMixedTest {
     var grants=mock(AuthorizationPolicyRegistry.class,RETURNS_DEEP_STUBS);
     when(grants.authorizeActive(any(),any(),any(),any(),any()).allowed()).thenReturn(true);
     var files=mock(ManagedFileService.class);
+    when(files.confirmed(UUID.fromString(pin.get("assetId").asText()),proofs.source().at("/projection/header"))).thenReturn(true);
+    when(files.fileProfile(any(),any())).thenReturn(Map.of("metadata",Map.of()));
     when(files.boundSource(any(),eq("table:0"))).thenReturn(pin.get("sourceId").asText());
     ObjectProvider<ManagedFileStagingStore> storage=mock(ObjectProvider.class);
     var store=mock(ManagedFileStagingStore.class);
@@ -136,8 +138,25 @@ class CodelistMixedTest {
     output.set("SOURCE_CHAT_MIXED",practice.source(mcp,()->human,UUID.fromString(source.required("profileId").asText()),
         source.required("profileVersion").intValue()));
     Files.writeString(Path.of("target/native-reader-opening.json"),canonical(output));
-    for (String name:List.of("OPEN_MIXED","PIN_CHAT_MIXED","SOURCE_CHAT_MIXED"))
-      assertEquals(canonical(vectors.at("/"+name+"/response/body")),canonical(output.required(name)),name);
+    var projected=output.withObject("/SOURCE_CHAT_MIXED");
+    var schema=projected.required("source");
+    var readers=projected.required("readerProofs");
+    var expectedOpen=vectors.withObject("/OPEN_MIXED/response/body").deepCopy().put("profileHash",hash(schema));
+    assertEquals(expectedOpen,output.required("OPEN_MIXED"));
+    var expectedPin=vectors.withObject("/PIN_CHAT_MIXED/response/body").deepCopy()
+        .put("profileHash",hash(schema)).put("columnCount",3).put("verification","PROFILE_VERIFIED");
+    expectedPin.set("unitProfileRef",schema.required("unitProfileRef"));
+    expectedPin.withObject("/typedColumns").put("proofHash",hash(readers));
+    var keys=expectedPin.putArray("keyDecisions");
+    for(int i=0;i<3;i++) keys.addObject().put("ordinal",i).put("code","UNKNOWN");
+    assertEquals(expectedPin,output.required("PIN_CHAT_MIXED"));
+    var expectedSource=vectors.withObject("/SOURCE_CHAT_MIXED/response/body").deepCopy();
+    expectedSource.set("source",CodelistChatProjection.source(expectedSource.required("source")));
+    expectedSource.set("readerProofs",CodelistChatProjection.readers(pin.get("readerProofs"))
+        .put("profileHash",hash(schema)).put("columnCount",3));
+    assertEquals(expectedSource,projected);
+    for (String field:List.of("columnHash","fileHash","observed","validCount","distinctCount"))
+      assertTrue(output.findValues(field).isEmpty(),field);
     assertThrows(IllegalArgumentException.class,()->practice.pin(mcp,()->human,profile,version));
     context.put("expectedRevision",17);
     assertThrows(IllegalArgumentException.class,()->practice.pin(mcp,()->human,profile,version,context));
@@ -184,7 +203,10 @@ class CodelistMixedTest {
       when(row.getString("phase")).thenReturn("VERIFYING");
       return work;
     });
-    var result=practice.propose(()->human,scope,1,args);
+    when(row.getBoolean("column_access_enabled")).thenReturn(true);
+    pin.put("accessPolicyRef",RowV2.CSV_POLICY);
+    RowCsvAccessTest.restrict(args.withObject("/basis"));
+    var result=practice.propose(()->human,scope,1,ChatUnitFixture.proposal(args));
     assertEquals(vectors.at("/PROPOSE_MIXED/response/body"),JSON.valueToTree(result));
     verify(sql).param("receipt",canonical(reply.required("receipt")));
     verify(sql).param("candidate",canonical(reply.required("candidate")));

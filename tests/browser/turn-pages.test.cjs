@@ -81,8 +81,9 @@ async function surface(name,search) {
     setInterval(fn){clock=fn;return fn;},clearInterval(){clock=null;},
     setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout:fn=>timers.delete(fn),
     async fetch(path,options={}){
-      calls.push({path,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
-      const result=path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
+      const csvPreview=name==='managed-file-picker' && path.includes('upload?preview=1');
+      calls.push({path,csvPreview,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
+      const result=csvPreview?{columns:['id'],headerConfirmationRequired:false}:path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
         path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
       return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     }};
@@ -186,13 +187,13 @@ for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta per
   assert.equal(send(),false);
   for(let i=0;i<20 && !reject;i++)await tick();
   assert.ok(reject,'invio atteso');
-  const posts=()=>p.calls.slice(start).filter(c=>c.method==='POST'&&!c.path.endsWith('/preview')).length;
+  const posts=()=>p.calls.slice(start).filter(c=>c.method==='POST'&&!c.csvPreview&&!c.path.endsWith('/preview')).length;
   assert.equal(posts(),1);
   reject(new TypeError('risposta persa'));
   await tick();
   assert.equal(posts(),1);
   const writes=p.calls.slice(start);
-  assert.ok(writes.slice(writes.findIndex(c=>c.method==='POST')+1).some(c=>c.method==='GET'),'rilettura dopo la risposta persa');
+  assert.ok(writes.slice(writes.findIndex(c=>c.method==='POST'&&!c.csvPreview)+1).some(c=>c.method==='GET'),'rilettura dopo la risposta persa');
 });
 
 test('fine della lavorazione internet · restano lettura e protezione, poi torna la decisione',async()=>{
@@ -224,7 +225,8 @@ test('la ricevuta del caricamento torna dopo la perdita della risposta',async()=
   p.dispatch('submit',p.get('upload'));
   for(let i=0;i<30 && p.session.state!=='finished';i++)await tick();
   assert.equal(p.get('status').textContent,'File caricato.');
-  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.filter(c=>c.csvPreview).length,1);
+  assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,1);
   assert.equal(p.write().disabled,true);
 });
 
@@ -247,7 +249,8 @@ test('anche un file scelto senza link di chat ha una ricevuta verificabile',asyn
   await tick();
   assert.ok(receipt);
   assert.match(p.get('result').textContent,new RegExp(id));
-  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.calls.filter(c=>c.csvPreview).length,1);
+  assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,1);
 });
 
 test('il ritiro prevale su una lettura iniziata prima di Togli da internet',async()=>{

@@ -10,7 +10,7 @@ const bindings = publishedTerms.map(({semanticId, semanticVersion, revisionId, p
   ({semanticId, semanticVersion, revisionId, publicationSetId}));
 const feedback = [{section: 'FIELD', target: 'unused', comment: 'Classificare come personale.'}];
 
-function proposal(sourceId) {
+function proposal(sourceId, accessLabel = 'OPEN') {
   const policyRef = 'urn:fixture:identity';
   return {
     semanticBindings: bindings,
@@ -24,7 +24,7 @@ function proposal(sourceId) {
       }},
       materialization: {policyRef: 'urn:fixture:authority', checkpointInterval: 1, bitemporalProperties: [],
         properties: [{sourceField: property, propertyIri: property, datatype: 'http://www.w3.org/2001/XMLSchema#string',
-          accessLabel: 'OPEN', authorityOrder: [sourceId]}]},
+          accessLabel, authorityOrder: [sourceId]}]},
     },
   };
 }
@@ -46,6 +46,11 @@ function command(fixture, route, capability, args, key) {
   return json(path, {method: 'POST', body, headers: {
     'X-OUF-Managed-File-Receipt': fixture.receipt(path, capability, body, key),
   }});
+}
+
+export function previewFileUnit(fixture, {assetId, profileId}) {
+  return command(fixture, 'preview', caps.preview,
+    {assetId, profileId, view: 'UNIT', unitRef: 'table:0'}, 'candidate-mandate-unit');
 }
 
 export function issuePicker(fixture, key) {
@@ -174,16 +179,16 @@ async function profile(fixture, sourceId, content = csv) {
 function createDraft(fixture, file, label, key) {
   return command(fixture, 'create', caps.create, {...file, name: 'CI ' + file.sourceId, owner: 'CI',
     targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['name'],
-    fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN',
+    fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: label,
       targetPropertyIri: property, transform: 'IDENTITY'},
     {fieldName: 'unused', extractionDecision: 'EXCLUDE', dataAccessLabel: label}],
   }, key);
 }
 
-function prepare(fixture, draft, commandKey) {
+function prepare(fixture, draft, commandKey, accessLabel = 'OPEN') {
   return command(fixture, 'review-prepare', caps.prepare, {
     sourceId: draft.sourceId, onboardingVersionId: draft.onboardingVersionId,
-    expectedVersion: 0, commandKey, executionProposal: proposal(draft.sourceId),
+    expectedVersion: 0, commandKey, executionProposal: proposal(draft.sourceId, accessLabel),
   }, commandKey);
 }
 
@@ -299,8 +304,10 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
     body: JSON.stringify({configurationHash: review.configurationHash, expectedVersion: card.lockVersion, reviewFeedback: feedback})});
   assert.equal(changes.state, 'CHANGES_REQUESTED');
   assert.equal(changes.challengeStatus, 'CANCELLED');
-  assert.deepEqual(changes.reviewFeedback, feedback);
-  const child = await createDraft(fixture, file, 'PERSONAL', 'create-child');
+  assert.equal(changes.changesRequested, true);
+  assert.equal(Object.hasOwn(changes, 'reviewFeedback'), false);
+  assert.ok(!JSON.stringify(changes).includes(feedback[0].comment));
+  const child = await createDraft(fixture, file, 'RESTRICTED', 'create-child');
   const row = await version(fixture, child);
   assert.equal(row.state, 'DRAFT');
   assert.equal(row.version, 2);
@@ -308,19 +315,22 @@ export async function writeCandidate(fixture, {legacyReview, parent, file}) {
   const typedFile = await profile(fixture, 'value-types');
   const result = await command(fixture, 'preview', caps.preview,
     {assetId: typedFile.assetId, profileId: typedFile.profileId}, 'candidate-profile-read');
-  // With codelist-v1 off, V82 keeps eligible values and the marker stays internal.
-  assert.equal(result.codelist_protected, undefined);
-  assert.equal(result.codelistProtected, undefined);
-  const [redacted, eligible] = result.columns;
-  assert.equal(redacted.distinctValues, undefined);
-  assert.equal(redacted.distinctCount, 1);
-  assert.deepEqual(eligible.distinctValues, ['1']);
-  assert.equal(result.redactedSample[0].name, '[REDACTED]');
+  // V82 still stores the values for the predecessor. Even with codelists disabled MCP sees only schema.
+  assert.deepEqual(result.columns, [
+    {name: 'name', dataType: 'STRING', dataAccessLabel: 'RESTRICTED'},
+    {name: 'unused', dataType: 'LONG', dataAccessLabel: 'RESTRICTED'},
+  ]);
+  for (const field of ['codelist_protected', 'codelistProtected', 'redactedSample', 'candidateKeys', 'identityProposal'])
+    assert.equal(Object.hasOwn(result, field), false);
+  const retained = await json(`${files}/${typedFile.assetId}/profiles/${typedFile.profileId}`,
+    {headers: {Authorization: 'Bearer ' + fixture.bearer()}});
+  assert.deepEqual(retained.inferred_schema.map(c => c.distinctValues), [1, 1]);
+  assert.equal(retained.redacted_sample[0].name, '[REDACTED]');
   const typed = await command(fixture, 'create', caps.create, {...typedFile, name:'CI value types', owner:'CI',
     targetClassIri:type, semanticRefs:[type+'@1',property+'@1'], sourceObjectKeyFields:['name'],
-    fields:[{fieldName:'name',extractionDecision:'INCLUDE',dataAccessLabel:'OPEN'},
-      {fieldName:'unused',extractionDecision:'INCLUDE',dataAccessLabel:'OPEN'}],
-    compositions:[{kind:'CONSTRUCTOR',constructorId:'TEXT_JOIN_V1',targetPropertyIri:property,dataAccessLabel:'OPEN',
+    fields:[{fieldName:'name',extractionDecision:'INCLUDE',dataAccessLabel:'RESTRICTED'},
+      {fieldName:'unused',extractionDecision:'INCLUDE',dataAccessLabel:'RESTRICTED'}],
+    compositions:[{kind:'CONSTRUCTOR',constructorId:'TEXT_JOIN_V1',targetPropertyIri:property,dataAccessLabel:'RESTRICTED',
       inputs:[{role:'part',fieldName:'name',reader:'TEXT_NFC_TRIM_V1'},{role:'part',fieldName:'unused',reader:'IDENTITY'}],
       params:{separator:' / '}}]}, 'create-typed');
   const mapping = (await version(fixture, typed)).configuration.semanticMapping;
@@ -332,12 +342,12 @@ export async function approveRowProvenance(fixture) {
   const file = await profile(fixture, 'row-provenance', rowCsv);
   const draft = await command(fixture, 'create', caps.create, {...file, name: 'CI ROW provenance', owner: 'CI',
     targetClassIri: type, semanticRefs: [type + '@1', property + '@1'], sourceObjectKeyFields: ['name'],
-    fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'OPEN',
+    fields: [{fieldName: 'name', extractionDecision: 'INCLUDE', dataAccessLabel: 'RESTRICTED',
       targetPropertyIri: property, transform: 'IDENTITY'},
     {fieldName: 'origin', extractionDecision: 'PROVENANCE', dataAccessLabel: 'RESTRICTED',
       provenance: {type: 'SOURCE_URL', target: 'ROW'}}],
   }, 'create-row-provenance');
-  const review = await prepare(fixture, draft, 'prepare-row-provenance');
+  const review = await prepare(fixture, draft, 'prepare-row-provenance', 'RESTRICTED');
   const approved = await confirmReview(fixture, review);
   assert.equal(approved.state, 'APPROVED');
   return {draft, review};
@@ -390,12 +400,12 @@ export async function verifyReturn(fixture, {legacy, legacyReview, parent, file}
   const replayed = Object.fromEntries(Object.entries(child)
     .filter(([key]) => (predecessorDerivesProposal || !derived.has(key)) && (predecessorHasDistinctValues || !additive.has(key))));
   if (!predecessorDerivesProposal && replayed.reasonCode === 'EXECUTION_PROPOSAL_REQUIRED') replayed.reasonCode = 'DRAFT_READY';
-  assert.deepEqual(await createDraft(fixture, file, 'PERSONAL', 'create-child'), replayed);
-  const prepared = await prepare(fixture, child, 'return-review');
+  assert.deepEqual(await createDraft(fixture, file, 'RESTRICTED', 'create-child'), replayed);
+  const prepared = await prepare(fixture, child, 'return-review', 'RESTRICTED');
   assert.equal(prepared.state, 'IN_REVIEW');
   assert.equal(prepared.challengeStatus, 'CREATED');
   assert.notEqual(prepared.challengeId, review.challengeId);
-  assert.deepEqual(await prepare(fixture, child, 'return-review'), prepared);
+  assert.deepEqual(await prepare(fixture, child, 'return-review', 'RESTRICTED'), prepared);
   assert.equal((await version(fixture, child)).configuration_hash, prepared.configurationHash);
   const headers = {Authorization: 'Bearer ' + fixture.bearer()};
   const retained = await json(`${files}/${typed.assetId}/profiles/${typed.profileId}`, {headers});

@@ -49,6 +49,11 @@ class ManagedOnboardingReviewRuntimeTest {
   @BeforeEach void clean(){db.sql("truncate ouf_onboarding.source,ouf_onboarding.managed_file_asset restart identity cascade").update();when(policy.authorizeActive(any(),any(),anyString(),anyString(),any()).allowed()).thenReturn(true);}
   @MockitoBean UdpIdentityActivationVerifier finalUdp;
   private record Governed(PrincipalContext mapper,ManagedOnboardingReviewService.Prepare command,Map<String,Object> review){}
+  private void confirm(UUID asset,String... names) {
+    assertThat(db.sql("update ouf_onboarding.managed_file_asset set confirmed_header_hash=:h where asset_id=:id and status='STAGED'")
+        .param("id",asset).param("h",hashes.of(List.of(names))).update()).isOne();
+  }
+
   private Governed governed(ManagedFileExecutionProposal.SemanticBinding adopted){
     return governed(adopted,false);
   }
@@ -63,23 +68,24 @@ class ManagedOnboardingReviewRuntimeTest {
     byte[] csv=content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/edicole.csv",hashes.ofBytes(csv),"text/csv",
         csv.length,human.subject(),"retention://test",tenant).get("asset_id");
+    if(withProvenance) confirm(asset,content.lines().findFirst().orElseThrow().split(","));
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/edicole-sample.json").get("profile_id");
     var retained=files.fileProfile(asset,profile);
     var preview=files.previewProfile(asset,profile,tenant,human.subject());
-    for(var result:List.of(retained,preview))
-      assertThat(((Map<?,?>)result.get("metadata")).get("maxCellChars"))
-          .isEqualTo(withProvenance?"https://example.org/catalogo".length():7);
+    assertThat(((Map<?,?>)retained.get("metadata")).get("maxCellChars"))
+        .isEqualTo(withProvenance?"https://example.org/catalogo".length():7);
+    assertThat(((Map<?,?>)preview.get("metadata")).containsKey("maxCellChars")).isFalse();
     var fields=new ArrayList<ManagedFileService.FieldDecision>();
-    fields.add(new ManagedFileService.FieldDecision("name","INCLUDE","OPEN",property,"IDENTITY",null,null,null));
+    fields.add(new ManagedFileService.FieldDecision("name","INCLUDE","RESTRICTED",property,"IDENTITY",null,null,null));
     if(withProvenance){
       when(registryReader.resolve(semanticId,adopted.revisionId(),adopted.publicationSetId())).thenReturn(
           Map.of("semantic_id",semanticId,"semantic_version",adopted.semanticVersion(),"revision_id",adopted.revisionId(),
               "publication_set_id",adopted.publicationSetId(),"artifact_type","CLASS"));
-      fields.add(new ManagedFileService.FieldDecision("code","INCLUDE","OPEN",codeProperty,"TEXT_NFC_TRIM_V1",null,null,null));
+      fields.add(new ManagedFileService.FieldDecision("code","INCLUDE","RESTRICTED",codeProperty,"TEXT_NFC_TRIM_V1",null,null,null));
       fields.add(editorial("fonte_struttura","PROVENANCE","SOURCE_URL","ROW"));
       fields.add(editorial("data_consultazione","PROVENANCE","CONSULTED_ON","ROW"));
       fields.add(editorial("fonte_codice","EXCLUDE","SOURCE_URL","code"));
-    }else fields.add(new ManagedFileService.FieldDecision("unused","EXCLUDE","OPEN",null,null,null,null,null));
+    }else fields.add(new ManagedFileService.FieldDecision("unused","EXCLUDE","RESTRICTED",null,null,null,null,null));
     var refs=List.of(semanticId+"@"+adopted.semanticVersion());
     var draft=files.onboardIdempotent(asset,profile,source,"Edicole","Mapper",semanticId,refs,List.of("name"),
         fields,null,human,"create","create:edicole",tenant);
@@ -93,10 +99,10 @@ class ManagedOnboardingReviewRuntimeTest {
     var policy=Map.of("ref","urn:fixture:identity","version","1","tenantId",tenant,"sourceId",source,
         "canonicalClass",semanticId,"allowAutoNew",false,"maxCandidates",10,"signals",signals,"sufficientRules",List.of(rule));
     var materialized=Map.of("sourceField",property,"propertyIri",property,"datatype","http://www.w3.org/2001/XMLSchema#string",
-        "accessLabel","OPEN","authorityOrder",List.of(source));
+        "accessLabel","RESTRICTED","authorityOrder",List.of(source));
     var properties=new ArrayList<>(List.of(materialized));
     if(withProvenance)properties.add(Map.of("sourceField",codeProperty,"propertyIri",codeProperty,
-        "datatype","http://www.w3.org/2001/XMLSchema#string","accessLabel","OPEN","authorityOrder",List.of(source)));
+        "datatype","http://www.w3.org/2001/XMLSchema#string","accessLabel","RESTRICTED","authorityOrder",List.of(source)));
     var udp=Map.<String,Object>of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1",
         "policyRef","urn:fixture:identity","governedIdentity",policy),"materialization",Map.of("policyRef","urn:fixture:authority",
         "properties",properties,"bitemporalProperties",List.of(),"checkpointInterval",1));
@@ -168,8 +174,8 @@ class ManagedOnboardingReviewRuntimeTest {
     UUID version=draft();
     var config=(Map<String,Object>)onboarding.version("review-test",version).get("configuration");
     config.put("provenanceMappings",List.of(
-        Map.of("sourceField","id","type","SOURCE_URL","target","ROW","dataAccessLabel","OPEN"),
-        Map.of("sourceField","name","type","SOURCE_URL","target","ROW","dataAccessLabel","OPEN")));
+        Map.of("sourceField","id","type","SOURCE_URL","target","ROW","dataAccessLabel","RESTRICTED"),
+        Map.of("sourceField","name","type","SOURCE_URL","target","ROW","dataAccessLabel","RESTRICTED")));
     onboarding.patchVersion("review-test",version,1,config,human,"test");
     var p=principal("test-tenant",human.subject());
     var command=new ManagedOnboardingReviewService.Prepare("review-test",version,2,"review:duplicate",null);
@@ -185,8 +191,7 @@ class ManagedOnboardingReviewRuntimeTest {
     var config=(Map<?,?>)baseline.get("configuration");
     var selection=(Map<?,?>)((Map<?,?>)config.get("extractionProfile")).get("selection");
     UUID profile=UUID.fromString((String)selection.get("fileProfileId"));
-    var unit=files.unitView(null,profile,principal.tenantId(),principal.subjectId(),"UNIT","table:0",null,null,null);
-    var pin=new SourceUnitProfiles.Reference(profile,((Number)unit.get("profileVersion")).intValue(),"table:0",(String)unit.get("schemaHash"));
+    var pin=it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.reference(files,null,profile,principal.tenantId(),principal.subjectId(),"table:0");
     var replay=new ManagedOnboardingReviewService.Prepare(cmd.sourceId(),cmd.onboardingVersionId(),cmd.expectedVersion(),
         cmd.commandKey(),cmd.executionProposal(),null,pin);
     assertThat(reviews.prepare(principal,replay,"unit-replay")).isEqualTo(fixture.review());
@@ -248,7 +253,7 @@ class ManagedOnboardingReviewRuntimeTest {
     var create=new LinkedHashMap<String,Object>(Map.of("assetId",asset,"profileId",profile,"sourceId",source,
         "name","Fixture","owner","Fixture","targetClassIri",cls,"semanticRefs",List.of(cls+"@1"),"sourceObjectKeyFields",List.of("name"),
         "semanticBindings",List.of(binding),"fields",List.of(Map.of("fieldName","name","extractionDecision","INCLUDE",
-            "targetPropertyIri","urn:fixture:name","transform","TEXT_NFC_TRIM_V1","dataAccessLabel","OPEN"))));
+            "targetPropertyIri","urn:fixture:name","transform","TEXT_NFC_TRIM_V1","dataAccessLabel","RESTRICTED"))));
     var checked=ownerPost(http,"create",create,200);
     assertThat(checked.has("deferredReaderChecks")).isFalse();
     assertThat(ownerPost(http,"create",create,200)).isEqualTo(checked);
@@ -278,7 +283,7 @@ class ManagedOnboardingReviewRuntimeTest {
     create.put("semanticBindings",List.of(binding));
     doAnswer(call->{
       assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-      var changed=List.of(new ManagedFileService.FieldDecision("name","INCLUDE","OPEN","urn:fixture:name","IDENTITY",null,null,null));
+      var changed=List.of(new ManagedFileService.FieldDecision("name","INCLUDE","RESTRICTED","urn:fixture:name","IDENTITY",null,null,null));
       files.onboardIdempotent(asset,profile,source,"Fixture","Fixture",cls,List.of(cls+"@1"),List.of("name"),
           changed,null,human,"correction","wins",tenant);
       return Map.of("semantic_id",cls,"semantic_version","1","publication_set_id",binding.publicationSetId(),
@@ -305,6 +310,7 @@ class ManagedOnboardingReviewRuntimeTest {
         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/poi.csv",hashes.ofBytes(csv),"text/csv",csv.length,
         human.subject(),"retention://test",tenant).get("asset_id");
+    confirm(asset,columns.toArray(String[]::new));
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/poi-sample.json").get("profile_id");
     var fields=new ArrayList<Map<String,Object>>();
     var bindings=new ArrayList<ManagedFileExecutionProposal.SemanticBinding>();
@@ -314,15 +320,15 @@ class ManagedOnboardingReviewRuntimeTest {
     for(int i=0;i<columns.size();i++){
       String field=columns.get(i);
       if(i>=3){
-        fields.add(Map.of("fieldName",field,"extractionDecision","EXCLUDE","dataAccessLabel",i==3?"PERSONAL":"OPEN"));
+        fields.add(Map.of("fieldName",field,"extractionDecision","EXCLUDE","dataAccessLabel","RESTRICTED"));
         continue;
       }
       String iri="urn:fixture:"+List.of("POIID","POIofficialName","fullAddress").get(i);
       fields.add(Map.of("fieldName",field,"extractionDecision","INCLUDE","targetPropertyIri",iri,
-          "dataAccessLabel","OPEN","transform","TEXT_NFC_TRIM_V1"));
+          "dataAccessLabel","RESTRICTED","transform","TEXT_NFC_TRIM_V1"));
       bindings.add(new ManagedFileExecutionProposal.SemanticBinding(iri,"1",UUID.randomUUID().toString(),set));
       properties.add(Map.of("propertyIri",iri,"sourceField",iri,"datatype","http://www.w3.org/2001/XMLSchema#string",
-          "authorityOrder",List.of(source),"accessLabel","OPEN"));
+          "authorityOrder",List.of(source),"accessLabel","RESTRICTED"));
       signals.add(Map.of("id",iri,"semanticRef",iri+"@"+set,"comparator","TEXT_V1","excludesOnDisagreement",false,
           "uniqueWithinScope",false,"assertionRef","urn:fixture:assertion"));
     }
@@ -359,7 +365,7 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThat(stored.at("/extractionProfile/projection/FILE")).isEqualTo(runtimeJson.valueToTree(columns.subList(0,3)));
     assertThat(stored.at("/sourceObjectIdentityPolicy/sourceFields/0").asText()).isEqualTo("id_redazionale");
     assertThat(stored.at("/excludedFieldReview/labels").size()).isEqualTo(15);
-    assertThat(stored.at("/excludedFieldReview/labels/telefono").asText()).isEqualTo("PERSONAL");
+    assertThat(stored.at("/excludedFieldReview/labels/telefono").asText()).isEqualTo("RESTRICTED");
     var read=ownerPost(http,"review-read",Map.of("sourceId",source,"onboardingVersionId",version),200);
     var compact=ownerPost(http,"review-read",Map.of("sourceId",source,"view","LATEST",
         "ifObservationVersion",read.required("observationVersion").asText()),200);
@@ -472,9 +478,9 @@ class ManagedOnboardingReviewRuntimeTest {
     bindings.add(new ManagedFileExecutionProposal.SemanticBinding(cls,"1",UUID.randomUUID().toString(),set));
     for(int i=0;i<1024;i++){
       String iri="urn:fixture:property:"+(oversized?"x".repeat(600):"")+i;
-      fields.add(new ManagedFileService.FieldDecision("campo_"+i,"INCLUDE","OPEN",iri,"TEXT_NFC_TRIM_V1",null,null,null));
+      fields.add(new ManagedFileService.FieldDecision("campo_"+i,"INCLUDE","RESTRICTED",iri,"TEXT_NFC_TRIM_V1",null,null,null));
       properties.add(Map.of("sourceField",iri,"propertyIri",iri,"datatype","http://www.w3.org/2001/XMLSchema#string",
-          "accessLabel","OPEN","authorityOrder",List.of(source)));
+          "accessLabel","RESTRICTED","authorityOrder",List.of(source)));
       signals.add(Map.of("id",iri,"semanticRef",iri+"@"+set,"comparator","TEXT_V1",
           "excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:fixture:signal"));
       bindings.add(new ManagedFileExecutionProposal.SemanticBinding(iri,"1",UUID.randomUUID().toString(),set));
@@ -530,7 +536,7 @@ class ManagedOnboardingReviewRuntimeTest {
       assertThat(withdrawn).containsEntry("candidateDisposition","WITHDRAWN")
           .containsEntry("allowedActions",List.of(ManagedMcpObservation.Action.REDRAFT_SAME_FILE,ManagedMcpObservation.Action.CREATE_REVISION));
       assertThat(runtimeJson.valueToTree(withdrawn).path("nextAction").path("tool").asText()).isEqualTo("source.onboarding.create");
-      var smallerFields=fields.stream().map(field->new ManagedFileService.FieldDecision(field.fieldName(),"INCLUDE","OPEN",
+      var smallerFields=fields.stream().map(field->new ManagedFileService.FieldDecision(field.fieldName(),"INCLUDE","RESTRICTED",
           "urn:fixture:"+field.fieldName(),"TEXT_NFC_TRIM_V1",null,null,null)).toList();
       var smallerRefs=new ArrayList<String>(List.of(cls+"@1"));
       smallerFields.forEach(field->smallerRefs.add(field.targetPropertyIri()+"@1"));
@@ -602,18 +608,18 @@ class ManagedOnboardingReviewRuntimeTest {
     byte[] csv="name\nEdicola\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/typed.csv",hashes.ofBytes(csv),"text/csv",csv.length,human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/sample").get("profile_id");
-    var comp=Map.<String,Object>of("kind","STRUCTURED","targetPropertyIri",property,"dataAccessLabel","OPEN","typeRef",type+"@"+set,
+    var comp=Map.<String,Object>of("kind","STRUCTURED","targetPropertyIri",property,"dataAccessLabel","RESTRICTED","typeRef",type+"@"+set,
         "components",List.of(Map.of("component","name","fieldName","name","reader","TEXT_NFC_TRIM_V1"),
             Map.of("component","locations","items",List.of())));
     var draft=files.onboardIdempotent(asset,profile,source,"Sede","Comune",cls,List.of(cls+"@1",property+"@1",type+"@1",nested+"@1"),List.of("name"),
-        List.of(new ManagedFileService.FieldDecision("name","INCLUDE","OPEN",null,null,null,null,null)),null,human,"create","create",tenant,null,List.of(comp));
+        List.of(new ManagedFileService.FieldDecision("name","INCLUDE","RESTRICTED",null,null,null,null,null)),null,human,"create","create",tenant,null,List.of(comp));
     UUID version=(UUID)draft.get("onboardingVersionId");
     var signal=Map.of("id",property,"semanticRef",property+"@"+set,"comparator","JSON_V1","excludesOnDisagreement",false,"uniqueWithinScope",false,"assertionRef","urn:assertion");
     var identity=Map.of("ref","policy","version","1","tenantId",tenant,"sourceId",source,"canonicalClass",cls,"allowAutoNew",false,"maxCandidates",10,
         "signals",List.of(signal),"sufficientRules",List.of(Map.of("id","rule","signalIds",List.of(property),"assertionRef","urn:rule")));
     var udp=Map.<String,Object>of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1","policyRef","policy","governedIdentity",identity),
         "materialization",Map.of("policyRef","policy","properties",List.of(Map.of("sourceField",property,"propertyIri",property,"datatype",type,
-            "accessLabel","OPEN","authorityOrder",List.of(source))),"bitemporalProperties",List.of(),"checkpointInterval",1));
+            "accessLabel","RESTRICTED","authorityOrder",List.of(source))),"bitemporalProperties",List.of(),"checkpointInterval",1));
     var bindings=List.of(
         new ManagedFileExecutionProposal.SemanticBinding(cls,"1",UUID.randomUUID().toString(),set),
         new ManagedFileExecutionProposal.SemanticBinding(property,"1",UUID.randomUUID().toString(),set),
@@ -667,7 +673,7 @@ class ManagedOnboardingReviewRuntimeTest {
     UUID asset=(UUID)files.registerOwned(null,"object://fixture/codes.csv",hashes.ofBytes(csv),"text/csv",
         csv.length,human.subject(),"retention://test",tenant).get("asset_id");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/codes-sample").get("profile_id");
-    var fields=List.of(new ManagedFileService.FieldDecision("code","INCLUDE","OPEN",property,"VALUE_MAP_V1",
+    var fields=List.of(new ManagedFileService.FieldDecision("code","INCLUDE","RESTRICTED",property,"VALUE_MAP_V1",
         null,null,null,Map.of("valueMapRef",ref)));
     // Verify the map before the later property read can fail with a transient response.
     var ids=List.of(map,cls,property);
@@ -683,7 +689,7 @@ class ManagedOnboardingReviewRuntimeTest {
     var udp=Map.<String,Object>of("resolution",Map.of("strategyId","GOVERNED_IDENTITY","strategyVersion","1",
         "policyRef","policy","governedIdentity",identity),"materialization",Map.of("policyRef","policy","properties",List.of(
             Map.of("sourceField",property,"propertyIri",property,"datatype","http://www.w3.org/2001/XMLSchema#anyURI",
-                "accessLabel","OPEN","authorityOrder",List.of(source))),"bitemporalProperties",List.of(),"checkpointInterval",1));
+                "accessLabel","RESTRICTED","authorityOrder",List.of(source))),"bitemporalProperties",List.of(),"checkpointInterval",1));
     var bindings=ids.stream().map(id->new ManagedFileExecutionProposal.SemanticBinding(id,"1",
         UUID.randomUUID().toString(),map.equals(id)?mapSet:set)).toList();
     var command=new ManagedOnboardingReviewService.Prepare(source,version,0,"map-review",
@@ -1026,7 +1032,7 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThat(file.get("format")).isEqualTo("CSV");assertThat(file.get("columns")).isEqualTo(2);
     assertThat(file.get("rows")).isEqualTo(1);assertThat(snapshot.get("owner")).isEqualTo("Mapper");
     var fields=(Map<?,?>)snapshot.get("FIELD");var unused=(Map<?,?>)fields.get("unused");
-    assertThat(unused.get("included")).isEqualTo(false);assertThat(unused.get("access")).isEqualTo("OPEN");
+    assertThat(unused.get("included")).isEqualTo(false);assertThat(unused.get("access")).isEqualTo("RESTRICTED");
     assertThat(((Map<?,?>)((Map<?,?>)snapshot.get("SEMANTIC")).get(property)).get("labelIt")).isEqualTo("Nome");
     var note=new ManagedOnboardingReviewService.Feedback("FIELD","unused","È personale");
     var decision=new ManagedOnboardingReviewService.Decision(hash,expected,changes?List.of(note):null);
@@ -1037,13 +1043,16 @@ class ManagedOnboardingReviewRuntimeTest {
     var read=reviews.readLatest(p,source);
     assertThat(read.get("allowedActions")).isEqualTo(List.of(ManagedMcpObservation.Action.REDRAFT_SAME_FILE,
         ManagedMcpObservation.Action.CREATE_REVISION));
-    assertThat(read.get("reviewFeedback")).isEqualTo(changes?List.of(Map.of("section","FIELD","target","unused","comment","È personale")):List.of());
+    var feedback=changes?List.of(Map.of("section","FIELD","target","unused","comment","È personale")):List.of();
+    assertThat(read).doesNotContainKey("reviewFeedback");
+    assertThat(read.containsKey("changesRequested")).isEqualTo(changes);
+    assertThat(read.toString()).doesNotContain("È personale");
     assertThatThrownBy(()->reviews.humanAction(p,challenge,"confirm",new ManagedOnboardingReviewService.Decision(hash,expected),"test-auth"))
         .hasMessage("ONB_REVIEW_STALE_CARD");
     var next=(Map<?,?>)read.get("nextAction");assertThat(next.get("tool")).isEqualTo("source.onboarding.create");
     UUID asset=UUID.fromString(next.get("assetId").toString()),profile=UUID.fromString(next.get("profileId").toString());
-    var decisions=List.of(new ManagedFileService.FieldDecision("name","INCLUDE","OPEN",property,"IDENTITY",null,null,null),
-        new ManagedFileService.FieldDecision("unused","EXCLUDE","PERSONAL",null,null,null,null,null));
+    var decisions=List.of(new ManagedFileService.FieldDecision("name","INCLUDE","RESTRICTED",property,"IDENTITY",null,null,null),
+        editorial("unused","EXCLUDE","SOURCE_URL","ROW"));
     java.util.function.Function<String,Map<String,Object>> create=key->files.onboardIdempotent(asset,profile,source,"Edicole","Mapper",
         type,List.of(type+"@1"),List.of("name"),decisions,null,human,"redraft",key,p.tenantId());
     var draft=create.apply("redraft:1");UUID child=(UUID)draft.get("onboardingVersionId");
@@ -1057,7 +1066,7 @@ class ManagedOnboardingReviewRuntimeTest {
     var second=reviews.prepare(p,new ManagedOnboardingReviewService.Prepare(source,child,0,"review:2",fixture.command().executionProposal()),"review");
     var card=reviews.humanCard(p,(UUID)second.get("challengeId"));
     var previous=(Map<?,?>)card.get("previousReview");
-    assertThat(previous.get("feedback")).isEqualTo(read.get("reviewFeedback"));
+    assertThat(previous.get("feedback")).isEqualTo(feedback);
     assertThat((List<?>)previous.get("changes")).anyMatch(raw->"unused".equals(((Map<?,?>)raw).get("target")));
     assertThat(onboarding.bundleHistory(source)).isEmpty();
   }

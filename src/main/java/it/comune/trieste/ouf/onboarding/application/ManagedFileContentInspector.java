@@ -84,6 +84,34 @@ public final class ManagedFileContentInspector {
 
   public Map<String,Format> formats() { return formats; }
   public ExcelTables excel() { return excel; }
+  // A positive schema vocabulary, independent of the values below the header.
+  // Free text, unknown labels and value-like cells require an explicit THS decision.
+  private static final Set<String> COLUMN_WORDS = Set.of(
+      "id","identifier","code","codice","sigla","key","chiave","numero","progressivo",
+      "name","nome","cognome","title","titolo","label","descrizione","description","tipo","type",
+      "date","data","giorno","mese","anno","ora","timestamp","inizio","fine","versione",
+      "value","valore","amount","importo","prezzo","quantita","totale","count","stato","status","categoria",
+      "indirizzo","via","cap","comune","provincia","regione","paese","city","country","address",
+      "lat","lon","latitude","longitude","latitudine","longitudine","email","telefono","ip",
+      "price","notes","nota","note","source","fonte","origin","origine","url","unused","empty","other");
+
+  public static boolean clearCsvHeader(List<String> names) {
+    if (names==null || names.isEmpty()) return false;
+    var seen=new HashSet<String>();
+    boolean alphabetic=names.size()>1 && names.size()<=26;
+    boolean numbered=names.size()>1;
+    boolean known=true;
+    for (int i=0;i<names.size();i++) {
+      if (names.get(i)==null) return false;
+      var name=names.get(i).toLowerCase(Locale.ROOT);
+      if (!seen.add(name)) return false;
+      alphabetic &= name.equals(String.valueOf((char)('a'+i)));
+      numbered &= name.equals("campo_"+i) || name.equals("column_"+i);
+      known &= COLUMN_WORDS.contains(name);
+    }
+    return known || alphabetic || numbered;
+  }
+
   public List<String> csvHeader(byte[] bytes) { return csv.previewHeader(bytes); }
   int csvColumns() { return csvColumns; }
   public ZoneId sourceTimeZone() { return zone; }

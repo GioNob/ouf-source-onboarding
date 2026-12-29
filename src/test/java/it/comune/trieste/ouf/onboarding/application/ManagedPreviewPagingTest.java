@@ -224,7 +224,10 @@ class ManagedPreviewPagingTest {
   @Test void f1_01_csvProfileAndColumnsFingerprints() {
     var raw = new ManagedFileProfiler().profile("id;email\n1;a@example.test\n2;\n".getBytes(java.nio.charset.StandardCharsets.UTF_8), "text/csv");
     var hashes = new CanonicalHash(json);
-    assertThat(hashes.of(json.convertValue(raw, Map.class))).isEqualTo("sha256:6794ebaf11a479b52fc0607d280f6329788d34bb693ce96790a2e1fb5c1ed30c");
+    var document=json.convertValue(raw,Map.class);
+    assertThat(hashes.of(document)).isEqualTo("sha256:94f02e23e4e2f3c5ff4f5e1de4b7e438aa9419713423e0ed2306863b372f0543");
+    assertThat(((Map<?,?>)document.get("metadata")).remove("textKeys")).isEqualTo(List.of("COMPLETE_UNIQUE","MISSING"));
+    assertThat(hashes.of(document)).isEqualTo("sha256:6794ebaf11a479b52fc0607d280f6329788d34bb693ce96790a2e1fb5c1ed30c");
     var preview = new LinkedHashMap<String,Object>();
     preview.put("assetId", UUID.fromString("00000000-0000-4000-8000-000000000001"));
     preview.put("profileId", UUID.fromString("00000000-0000-4000-8000-000000000002"));

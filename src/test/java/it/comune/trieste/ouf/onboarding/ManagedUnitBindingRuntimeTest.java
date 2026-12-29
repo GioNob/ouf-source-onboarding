@@ -43,14 +43,16 @@ class ManagedUnitBindingRuntimeTest {
   }
 
   private Map<String,Object> create(ManagedFileService service,UUID asset,UUID profile,SourceUnitProfiles.Reference pin,String source,String key) {
+    var fields=List.of(new ManagedFileService.FieldDecision("id","INCLUDE","RESTRICTED","urn:fixture:id","IDENTITY",null,null,null));
+    if (pin!=null && pin.unitRef().startsWith("sheet:")) {
+      // A raw workbook has no public header. Exercise replay and custody at the native draft boundary.
+      var selected=service.resolve(asset,profile,null,pin,TENANT,SUBJECT);
+      return ReflectionTestUtils.invokeMethod(service,"createIdempotent",selected.assetId(),selected.profileId(),source,
+          "Fixture","owner","urn:fixture:class",List.of("core@1"),List.of("id"),fields,null,actor,"fixture",key,
+          TENANT,null,null,null,null,selected.pin());
+    }
     return service.onboardIdempotent(asset,profile,source,"Fixture","owner","urn:fixture:class",List.of("core@1"),
-        List.of("id"),List.of(new ManagedFileService.FieldDecision("id","INCLUDE","OPEN","urn:fixture:id","IDENTITY",null,null,null)),
-        null,actor,"fixture",key,TENANT,null,null,null,null,pin);
-  }
-
-  private SourceUnitProfiles.Reference pin(UUID profile,String ref) {
-    var page=files.unitView(null,profile,TENANT,SUBJECT,"UNIT",ref,0,1,null);
-    return new SourceUnitProfiles.Reference(profile,((Number)page.get("profileVersion")).intValue(),ref,(String)page.get("schemaHash"));
+        List.of("id"),fields,null,actor,"fixture",key,TENANT,null,null,null,null,pin);
   }
 
   private String firstSource(UUID asset) {
@@ -73,12 +75,18 @@ class ManagedUnitBindingRuntimeTest {
         values(:p,:a,1,'CSV','{"delimiter":",","encoding":"UTF-8","headerRow":1,"rows":1,"columns":1}',
         '[{"name":"id","dataType":"LONG","nullable":false,"distinctValues":1}]','["id"]','object://samples/f1','[{"id":"1"}]')
         """).param("a",asset).param("p",profile).update();
-    var pin=pin(profile,"table:0");
+    var pin=ChatUnitFixture.reference(files,asset,profile,TENANT,SUBJECT,"table:0");
+    var internal=files.unitView(asset,profile,TENANT,SUBJECT,"UNIT","table:0",0,1,null);
+    assertCode(()->files.resolve(asset,profile,null,new SourceUnitProfiles.Reference(profile,1,"table:0",
+        (String)internal.get("schemaHash")),TENANT,SUBJECT),"ONB_UNIT_SCHEMA_CHANGED");
     var created=create(files,referenceFirst?null:asset,referenceFirst?null:profile,referenceFirst?pin:null,"fixture-csv","first");
     assertThat(create(files,referenceFirst?asset:null,referenceFirst?profile:null,referenceFirst?null:pin,"fixture-csv","first")).isEqualTo(created);
     var config=(Map<?,?>)onboarding.version("fixture-csv",(UUID)created.get("onboardingVersionId")).get("configuration");
     assertThat(((Map<?,?>)((Map<?,?>)config.get("extractionProfile")).get("selection")).get("unitProfileRef")).isNull();
-    assertThat(hashes.of(config)).isEqualTo("sha256:98f9f32ccbd928d51b1de91cfb1e960e46095042284ca5b53b80901f50ed423c");
+    assertThat(hashes.of(config)).isEqualTo("sha256:6c5ba4b429cf21757d17303673d2dc74c9c7dfbabe16f7129026cb62da44c3f7");
+    var legacy=new LinkedHashMap<Object,Object>(config);
+    legacy.put("dataAccessPolicies",List.of(Map.of("target","urn:fixture:id","label","OPEN","scope","PROPERTY")));
+    assertThat(hashes.of(legacy)).isEqualTo("sha256:98f9f32ccbd928d51b1de91cfb1e960e46095042284ca5b53b80901f50ed423c");
     assertThat(hashes.of(config.get("bundle"))).isEqualTo("sha256:1dda54268ef6cb86a1baab49b47afb6528837f72970127936b8024654114949a");
     assertThat(firstSource(asset)).isEqualTo("fixture-csv");
     assertThat(db.sql("""
@@ -116,7 +124,10 @@ class ManagedUnitBindingRuntimeTest {
     byte[] bytes=workbook(false,"Data0","Data1");
     UUID asset=register(bytes,XLSX);
     UUID profile=(UUID)files.profile(asset,bytes,"object://samples/fixture").get("profile_id");
-    var first=pin(profile,"sheet:0");var second=pin(profile,"sheet:1");
+    var first=ChatUnitFixture.sheet(files,asset,profile,"sheet:0");var second=ChatUnitFixture.sheet(files,asset,profile,"sheet:1");
+    assertCode(()->files.onboardIdempotent(null,null,"fixture-one","Fixture","owner","urn:fixture:class",
+        List.of("core@1"),List.of("id"),List.of(),null,actor,"fixture","first",TENANT,null,null,null,null,first),
+        "ONB_HEADER_NOT_CONFIRMED");
     var created=create(files,null,null,first,"fixture-one","first");
     assertThat(create(files,null,null,first,"fixture-one","first")).isEqualTo(created);
     assertCode(()->create(files,null,null,second,"fixture-two","other"),"ONB_UNIT_ASSET_ALREADY_BOUND");
@@ -152,7 +163,7 @@ class ManagedUnitBindingRuntimeTest {
         '[{"name":"id","dataType":"STRING","nullable":false,"distinctValues":1}]','["id"]','object://samples/legacy','[]')
         """).param("a",asset).param("p",profile).update();
     db.sql("update ouf_onboarding.managed_file_asset set status='PROFILED' where asset_id=:a").param("a",asset).update();
-    var reference=pin(profile,"sheet:0");
+    var reference=ChatUnitFixture.sheet(files,asset,profile,"sheet:0");
     assertCode(()->files.resolve(null,null,null,reference,TENANT,SUBJECT),"ONB_UNIT_PROFILE_OUTDATED");
     assertCode(()->files.resolve(UUID.randomUUID(),null,null,reference,TENANT,SUBJECT),"ONB_UNIT_SELECTION_CHANGED");
   }

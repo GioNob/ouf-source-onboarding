@@ -121,10 +121,10 @@ public class ManagedOnboardingReviewService {
       requireManagedOwner(p,request.sourceId());
       return csv.prepare(p,request,hashes.of(request));
     }
-    var originalPin=request.unitProfileRef();
+    var publicationPin=request.unitProfileRef();
     var binding=request.rowModelBinding();
-    if(binding!=null && (rowPublication()==null || request.candidateAction()!=null || originalPin==null
-        || !"table:0".equals(originalPin.unitRef())))throw fail(HttpStatus.CONFLICT,"ROW_BINDING");
+    if(binding!=null && (rowPublication()==null || request.candidateAction()!=null || publicationPin==null
+        || !"table:0".equals(publicationPin.unitRef())))throw fail(HttpStatus.CONFLICT,"ROW_BINDING");
     if(request.unitProfileRef()!=null && SourceApiSchema.UNIT_REF.equals(request.unitProfileRef().unitRef())) {
       var selected=apiSources.verify(request.unitProfileRef(),p.tenantId(),p.subjectId());
       var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
@@ -141,11 +141,14 @@ public class ManagedOnboardingReviewService {
       var evidence=files.evidenceFor(extraction);
       if(!selected.assetId().toString().equals(selection.get("assetId")) || !selected.profileId().toString().equals(selection.get("fileProfileId"))
           || !pin.unitRef().equals(ManagedFileService.unitRef(evidence)))throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SELECTION_CHANGED");
+      // The configured ROW rule binds the retained source, not its MCP projection.
+      publicationPin=selected.pin()!=null ? selected.pin()
+          : files.retainedUnit(evidence,pin);
       if(selected.pin()==null && binding==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
           request.executionProposal(),request.candidateAction());
     }
     if(rowPublication()!=null && request.candidateAction()==null)
-      rowPublication().prepare(p,ownedVersion(p,request.sourceId(),request.onboardingVersionId()),files,originalPin,binding,request.expectedVersion());
+      rowPublication().prepare(p,ownedVersion(p,request.sourceId(),request.onboardingVersionId()),files,publicationPin,binding,request.expectedVersion());
     String fingerprint=hashes.of(request);
     if(request.candidateAction()!=null && (!Set.of("WITHDRAW","RESTART_DRAFT").contains(request.candidateAction())
         ||request.executionProposal()!=null))throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
@@ -329,7 +332,7 @@ public class ManagedOnboardingReviewService {
         @SuppressWarnings("unchecked") var extraction=(Map<String,Object>)upgraded.get("extractionProfile");
         @SuppressWarnings("unchecked") var runtime=(Map<String,Object>)extraction.get("runtime");
         @SuppressWarnings("unchecked") var chosen=(Map<String,Object>)extraction.get("selection");
-        chosen.put("unitProfileRef",request.unitProfileRef().asMap());
+        chosen.put("unitProfileRef",evidence.get("unitProfileRef"));
         for(String field:List.of("unitRef","unitKind","readParameters"))runtime.put(field,evidence.get(field));
         configuration=upgraded;
       }
@@ -789,8 +792,8 @@ public class ManagedOnboardingReviewService {
     if("REJECTED".equals(current.get("state"))&&review!=null){
       if(!"WITHDRAWN".equals(result.get("candidateDisposition"))){
         notes=db.sql("select review_feedback::text from ouf_onboarding.approval_decision where onboarding_version_id=:v and review_outcome='CHANGES_REQUESTED'")
-            .param("v",current.get("onboarding_version_id")).query(String.class).optional().orElse("[]");
-        if(!"[]".equals(notes))result.put("state","CHANGES_REQUESTED");
+            .param("v",current.get("onboarding_version_id")).query(String.class).optional().filter(value->!"[]".equals(value)).orElse(null);
+        if(notes!=null)result.put("state","CHANGES_REQUESTED");
       }
       latestRefusal=db.sql("select not exists(select 1 from ouf_onboarding.onboarding_version where source_id=:s and version>:n)")
           .param("s",current.get("source_id")).param("n",current.get("version")).query(Boolean.class).single();
