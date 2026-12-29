@@ -68,8 +68,7 @@ class RecoveryGateway {
       throw new Failure(switch(status) {
         case 401,403 -> 403;
         case 400,404,409,412,422 -> status;
-        case 408,425,429,502,503,504 -> 503;
-        default -> 424;
+        default -> RowRetry.temporary(status) ? 503 : 424;
       },after);
     } catch (TimeoutException timeout) {
       throw new Failure(503,0);

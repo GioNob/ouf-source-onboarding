@@ -157,12 +157,6 @@
     ThsSession.turn(job.attempt?'retry':body?'saving':'reading');
     const key = body ? slot : slot + '-read';
     el('edit').inert = el('confirm').inert = true;
-    const remaining = job.start + 86400000 - Date.now();
-    if (job.attempt >= 128 || remaining <= 0 || job.next >= job.start + 86400000) {
-      ThsSession.turn('unknown');
-      say('Attesa sospesa. Limite dei tentativi raggiunto.');
-      return;
-    }
     if (job.next > Date.now()) {
       say('Il servizio è in attesa. La pagina riprova da sola.');
       setTimeout(() => send(path,body,done,job),job.next-Date.now());
@@ -170,7 +164,7 @@
     }
     job.attempt++;
     sessionStorage.setItem(key, JSON.stringify(job));
-    const options = {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(Math.min(30000,remaining))};
+    const options = {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)};
     if (body) Object.assign(options,{method:'POST',headers:{...csrf,'Content-Type':'application/json'},body:JSON.stringify(body)});
     let response, data;
     try {
@@ -190,7 +184,8 @@
     }
     if (!response || ThsSession.temporary(response.status)) {
       const hint = response?.headers.get('Retry-After');
-      const delay = ThsSession.backoff(job.attempt-1);
+      job.alertOpen=job.attempt>=128 || Date.now()>=job.start+86400000;
+      const delay = job.alertOpen?900000:ThsSession.backoff(job.attempt-1);
       job.next = Math.ceil(Math.max(Date.now()+delay, /^\d+$/.test(hint) ? Date.now()+1000*Number(hint) : Date.parse(hint)||0));
       sessionStorage.setItem(key,JSON.stringify(job));
       return send(path,body,done,job);

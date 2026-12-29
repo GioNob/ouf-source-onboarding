@@ -45,15 +45,19 @@ class RowCsvTermPlanTest {
       assertEquals(i==127,p.path("alertOpen").asBoolean());
       p=RowJson.parse(RowJson.canonical(p).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
-    assertFalse(p.has("retryAt"));
-    assertEquals(128,p.get("attempt").asInt());
-    RowCsvTermPlan.pause(p,start.plusSeconds(90000),java.time.Duration.ZERO);
-    assertEquals(128,p.get("attempt").asInt());
+    var later=start.plus(java.time.Duration.ofHours(48));
+    RowCsvTermPlan.beginAttempt(p,later);
+    RowCsvTermPlan.pause(p,later,java.time.Duration.ZERO);
+    assertEquals(129,p.get("attempt").asInt());
+    assertEquals("WAITING",p.path("reason").asText());
+    assertEquals(later.plusSeconds(900).toString(),p.path("retryAt").asText());
+    RowCsvTermPlan.clearWait(p);
+    assertFalse(p.has("alertOpen"));
     var slow=plan(input(2),values(2));
     RowCsvTermPlan.beginAttempt(slow,start);
-    RowCsvTermPlan.pause(slow,start,java.time.Duration.ZERO);
-    RowCsvTermPlan.pause(slow,start.plusSeconds(86400),java.time.Duration.ZERO);
-    assertEquals("RETRY_EXHAUSTED",slow.path("reason").asText());
+    RowCsvTermPlan.pause(slow,later,java.time.Duration.ZERO);
+    assertTrue(slow.path("alertOpen").asBoolean());
+    assertEquals(later.plusSeconds(900).toString(),slow.path("retryAt").asText());
   }
 
   @Test void noAutomaticTransitionFromEditingOrClosed() {

@@ -289,19 +289,9 @@ final class OpenDataDelivery {
               and h.decision_id=cast(coalesce(j.journal->>'stop',j.journal->'flight'->>'decisionRef') as uuid))
         on conflict do nothing
         """).param("t",tenant).update();
-    db.sql("""
-        select j.source_id from ouf_onboarding.csv_open_data j join ouf_onboarding.source s using(source_id)
-        where j.tenant_id=:t and j.phase in ('PREPARE','APPROVE','COMPUTING')
-          and (j.fence is null or j.due_at<=clock_timestamp())
-          and (j.attempts>=128 and j.due_at<=clock_timestamp()
-          or j.first_at+interval '24 hours'<=clock_timestamp())
-        order by j.source_id limit 50 for update of s,j skip locked
-        """).param("t",tenant).query(String.class).list().forEach(this::abandon);
     var w=db.sql("select p.source_id,b.bundle_ref,p.practice_id,j.attempts,j.journal,j.phase "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
         where p.tenant_id=:t and j.due_at<=clock_timestamp()
-          and (j.phase in ('STOP_BASE','STOP','READ') or j.attempts<128
-            and (j.first_at is null or j.first_at+interval '24 hours'>clock_timestamp()))
           and (:any or j.phase in ('STOP_BASE','STOP'))
         """+ACTIVE+"""
         order by (j.phase in ('STOP_BASE','STOP')) desc,j.due_at,p.source_id
@@ -326,8 +316,7 @@ final class OpenDataDelivery {
     return db.sql("select exists(select 1 "+PUBLICATION+"""
         join ouf_onboarding.csv_open_data j on j.tenant_id=p.tenant_id and j.source_id=p.source_id
         where p.tenant_id=:t and p.source_id=:s and b.bundle_ref=:ref and j.fence=:f
-          and j.due_at>clock_timestamp() and (j.phase in ('STOP_BASE','STOP','READ')
-            or j.first_at+interval '24 hours'>clock_timestamp())
+          and j.due_at>clock_timestamp()
         """+ACTIVE+")").param("t",tenant).param("s",w.source).param("ref",w.ref).param("f",w.fence)
         .query(Boolean.class).single();
   }

@@ -60,35 +60,58 @@ test('revoca annullata e sola lettura non inviano nulla',async()=>{
   assert.equal(sent,0);
 });
 
-test('UDP verifica solo il lavoro indicato, esige un motivo e conserva la chiave dopo un esito incerto', async()=>{
-  const sends=[];
+test('UDP segue anche una pagina vuota, rilegge prima della conferma e invia una sola volta', async()=>{
+  const sends=[],sequence=[];
   const snapshotHash='sha256:'+'a'.repeat(64);
   const views=await page(async url=>{
-    if(url.endsWith('/materialization')) return reply([]);
-    if(url==='api/materialization/'+id) return reply([{...item,snapshotHash}]);
+    if(url.endsWith('/materialization')) return {...reply([]),json:async()=>({items:[],canWrite:true,nextCursor:'a+b/='})};
+    if(url.endsWith('?cursor=a%2Bb%2F%3D')) return reply([{...item,version:2}]);
+    if(url==='api/materialization/'+id) {
+      sequence.push('detail');
+      return reply([{...item,snapshotHash}]);
+    }
     return denied;
-  },async (url,options)=>{ sends.push(JSON.parse(options.body)); throw new TypeError(); });
+  },async (url,options)=>{ sends.push(JSON.parse(options.body)); throw new TypeError(); },
+  message=>{sequence.push('confirm');assert.match(message,/versione 3/);return true;});
   const panel=views.materialization;
-  const lookup=panel.all.find(n=>n.tag==='input');
-  lookup.value=id;
-  lookup.oninput();
-  panel.all.find(n=>n.tag==='button').onclick();
+  const article=panel.all.find(n=>n.tag==='article');
+  const field=article.all.find(n=>n.tag==='input');
+  const button=article.all.find(n=>n.tag==='button');
+  assert.ok(button.disabled);
+  field.value='riferimenti verificati';
+  field.oninput();
+  button.onclick();
+  button.onclick();
   await tick();
-  for(let i=0;i<2;i++) {
-    const article=panel.all.find(n=>n.tag==='article');
-    const field=article.all.find(n=>n.tag==='input');
-    const button=article.all.find(n=>n.tag==='button');
-    assert.ok(button.disabled);
-    field.value='riferimenti verificati';
-    field.oninput();
-    button.onclick();
-    await tick();
-    assert.equal(sends.length,i+1);
-  }
-  assert.deepEqual(sends[0],sends[1]);
+  assert.deepEqual(sequence,['detail','confirm']);
+  assert.equal(sends.length,1);
   assert.ok(sends[0].operationId);
   assert.equal(sends[0].expectedSnapshotHash,snapshotHash);
   assert.equal(sends[0].expectedVersion,3);
+});
+
+test('UDP non conferma se il dettaglio non ammette più il recupero', async()=>{
+  let decisions=0;
+  const views=await page(async url=>url==='api/materialization'?reply([item]):url.endsWith(id)?reply([]):denied,
+    async()=>{decisions++;},()=>{decisions++;return true;});
+  const panel=views.materialization;
+  const field=panel.all.find(n=>n.tag==='input');
+  field.value='riferimenti verificati';
+  field.oninput();
+  await panel.all.find(n=>n.tag==='button').onclick();
+  assert.equal(decisions,0);
+  assert.match(panel.text,/Nessuna decisione inviata/);
+});
+
+test('UDP segnala un cursore ciclico senza dichiarare vuoto l’elenco', async()=>{
+  let requests=0;
+  const views=await page(async url=>{
+    if(!url.startsWith('api/materialization')) return denied;
+    if(++requests>2) throw new Error();
+    return {...reply([]),json:async()=>({items:[],canWrite:true,nextCursor:'loop'})};
+  });
+  assert.equal(requests,2);
+  assert.match(views.materialization.text,/non è disponibile/);
 });
 
 test('una generazione superata non viene confermata di nuovo', async()=>{

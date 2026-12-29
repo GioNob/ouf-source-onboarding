@@ -271,7 +271,6 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
   let job;
   try { job=JSON.parse(sessionStorage.getItem(slot)); } catch { /* Tab only. */ }
   job ??= {start:Date.now(),attempt:0,due:0};
-  const end=job.start+86400000;
   const cancel=field('cancelRetry');
   // Reselecting the same bytes after a startup refusal resumes the command and deadline.
   if (confirming && direct) {
@@ -280,7 +279,7 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
   }
   const directKey=job.receipt || direct;
   const selection=field('file').files;
-  while (job.attempt<128 && Math.max(job.due,Date.now())<end) {
+  for (;;) {
     if (job.due>Date.now()) {
       retrying=true;
       status.textContent=confirming?'Servizio occupato o in avvio. Riprovo automaticamente lo stesso invio.':'Lettore occupato o non disponibile. Riprovo automaticamente.';
@@ -301,7 +300,6 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
       }
     }
     if (ThsSession.state==='stale') return null;
-    if (Date.now()>=end) break;
     if (job.attempt) {
       status.textContent=confirming?'Riprovo il caricamento…':'Riprovo la lettura…';
       ThsSession.turn(confirming?'uploading':'reading',status.textContent);
@@ -315,7 +313,7 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
     let response, data;
     try {
       response=await ThsSession.fetch(path,{...options,
-        signal:globalThis.AbortSignal?.timeout(Math.max(1,Math.min(65000,end-Date.now())))},true);
+        signal:globalThis.AbortSignal?.timeout(65000)},true);
       if (!confirming && response.ok) data=await response.json();
     } catch (error) {
       if (confirming || !ThsSession.interrupted(error)) throw error;
@@ -342,12 +340,10 @@ async function readerRequest(path,options,key,confirming=!!options.headers['X-Ex
     }
     const hint=response?.headers?.get('Retry-After');
     const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
-    job.due=Math.max(after,Date.now()+Math.ceil(ThsSession.backoff(job.attempt-1)));
+    job.alertOpen=job.attempt>=128 || Date.now()>=job.start+86400000;
+    job.due=Math.max(after,Date.now()+(job.alertOpen?900000:Math.ceil(ThsSession.backoff(job.attempt-1))));
     try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
   }
-  status.textContent='Lettore occupato. Tentativi automatici sospesi. Chiedi assistenza.';
-  ThsSession.turn('file',status.textContent);
-  return null;
 }
 async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
   proposal=null;

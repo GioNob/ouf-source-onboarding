@@ -143,7 +143,7 @@ test('a renewed card starts with no decision, including for the same hash',async
 test('waiting and recovery are visible without revealing any pending draft',async()=>{
   for (const [override,words] of [
     [{reason:'WAITING',retryAt:new Date().toISOString()},'Ricontrollo lo stato del catalogo'],
-    [{reason:'RETRY_EXHAUSTED'},'intervento di un operatore'],
+    [{reason:'WAITING',alertOpen:true,retryAt:new Date().toISOString()},'continuo a verificare'],
     [{reconfirm:true},'rinnovando la scheda'],
     [{pendingDuplicate:true},'dettagli sono riservati'],
     [{publishedDuplicates:[{label:'Posti',semanticId:'urn:test:posti'}]},'urn:test:posti'],

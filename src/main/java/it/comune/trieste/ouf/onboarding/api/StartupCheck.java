@@ -35,7 +35,7 @@ final class StartupCheck {
       var now = clock.instant();
       if (now.isBefore(retryAfter)) return;
       if (now.isBefore(due)) {
-        if (now.isBefore(earlyAllowed) || !requested.getAndSet(false)) return;
+        if (result.failures()>=128 || now.isBefore(earlyAllowed) || !requested.getAndSet(false)) return;
         earlyAllowed = now.plusSeconds(30);
       } else {
         requested.set(false);
@@ -52,13 +52,13 @@ final class StartupCheck {
     }
   }
 
-  // Local probes v1: keep sampling at 5/15/60s (+ jitter), even after a long outage.
+  // One local dependency status, cleared on the first successful check.
   private void failed(State state, Instant hint) {
     var now = clock.instant();
     var previous = result;
-    due = now.plusSeconds(RowRetry.seconds(Math.min(2, previous.failures())));
-    retryAfter = hint.isAfter(now.plusSeconds(300)) ? now.plusSeconds(300) : hint;
-    result = new Result(state, previous.started(), Math.min(2, previous.failures() + 1));
+    due = now.plusSeconds(RowRetry.seconds(previous.failures()));
+    retryAfter = hint;
+    result = new Result(state, previous.started(), Math.min(128, previous.failures() + 1));
   }
 
   static final class Invalid extends IllegalStateException {

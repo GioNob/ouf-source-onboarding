@@ -4432,10 +4432,18 @@ class RowCsvPersistenceTest {
     assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.ALIGNED);
 
     db.sql("""
-        update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object('action','PREPARE')),
-          attempts=128,first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
-        """).param("s",id).update();
+        update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object(
+          'action','PREPARE','eventId',cast(:event as text),'bundleRef',:ref)),
+          attempts=128,first_at=clock_timestamp()-interval '48 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
+        """).param("s",id).param("event",UUID.randomUUID()).param("ref",ref).update();
     assertThat(worker.gate(id,ref,true)).isEqualTo(VisibilityDelivery.Gate.ALIGNED);
+    doThrow(new RowDelivery.Transient(0,503)).when(channel).openData(any(),anyBoolean(),any());
+    assertThat(worker.step(false)).isTrue();
+    assertThat(worker.read(id,false).has("flight")).isTrue();
+    assertThat(db.sql("select alert from ouf_onboarding.csv_open_data_attention where source_id=:s")
+        .param("s",id).query(Boolean.class).single()).isTrue();
+    dueInternet();
+    doThrow(new SecurityException()).when(channel).openData(any(),anyBoolean(),any());
     worker.step(false);
     var left=worker.read(id,false);
     assertThat(left.has("flight")).isFalse();
@@ -4528,9 +4536,11 @@ class RowCsvPersistenceTest {
     var worker=internet();
     worker.ensure(id);
     db.sql("""
-        update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object('action','PREPARE')),
-          attempts=128,first_at=clock_timestamp()-interval '25 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
-        """).param("s",id).update();
+        update ouf_onboarding.csv_open_data set journal=jsonb_build_object('flight',jsonb_build_object(
+          'action','PREPARE','eventId',cast(:event as text),'bundleRef',:ref)),
+          attempts=128,first_at=clock_timestamp()-interval '48 hours',due_at=clock_timestamp()-interval '1 second' where source_id=:s
+        """).param("s",id).param("event",UUID.randomUUID()).param("ref",ref).update();
+    doThrow(new SecurityException()).when(channel).openData(any(),anyBoolean(),any());
     try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
       var other=new java.util.concurrent.atomic.AtomicReference<Future<Boolean>>();
       transactions.executeWithoutResult(status->{
@@ -8688,11 +8698,9 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"typedEnabled",true);
     var next=restarted.nextAssessment(tenant);
     assertThat(next.lease().id()).isEqualTo(id);
-    assertThat(next.lease().generation()).isEqualTo(2);
-    assertThat(db.sql("select resolved_at is null from ouf_onboarding.api_fetch_incident"+match)
-        .param("i",id).query(Boolean.class).single()).isTrue();
-    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session"+match+" and outcome='EXHAUSTED'")
-        .param("i",id).query(Integer.class).single()).isOne();
+    assertThat(next.lease().generation()).isOne();
+    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_recovery"+match)
+        .param("i",id).query(Integer.class).single()).isEqualTo(2);
     restarted.settle(first,false);
     restarted.beforeDispatch(next.lease());
     restarted.received(tenant,scope.practiceRef(),1);

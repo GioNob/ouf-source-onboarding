@@ -183,8 +183,11 @@ public final class RowCsvTermPlans {
     var c=csv.termContext(actor,challenge,false);
     var p=latest(c.practice());
     var r=rights(actor);
+    // Older journals may have no due time after reaching the former cutoff.
+    if("RETRY_EXHAUSTED".equals(p.path("reason").asText()))
+      p.put("reason","WAITING").put("retryAt",Instant.EPOCH.toString());
     if("get".equals(action)) {
-      if(!leased(p) && exhausted(p,Instant.now()) && "WAITING".equals(p.path("reason").asText())) stop(p);
+      if(slow(p,Instant.now()) && "WAITING".equals(p.path("reason").asText())) p.put("alertOpen",true);
       if(ended(p) && !challenge.toString().equals(p.path("challenge").asText()))
         p.remove(List.of("correction","pendingDuplicate","publishedDuplicates"));
       if(!ended(p) && p.has("binding") && !p.has("meaningTargets")) {
@@ -269,11 +272,6 @@ public final class RowCsvTermPlans {
             return view(p,r);
           }
           if(p.has("reason") && !Set.of("WAITING","LOGIN_REQUIRED","REVIEW_REQUIRED").contains(p.get("reason").asText())) return view(p,r);
-          if(exhausted(p,Instant.now())) {
-            stop(p);
-            save(actor,c,p,null);
-            return view(p,r);
-          }
           if(p.has("retryAt") && Instant.now().isBefore(Instant.parse(p.get("retryAt").asText()))) return view(p,r);
           return run(actor,c,p,r,gateway,request,digest);
         }
@@ -300,6 +298,7 @@ public final class RowCsvTermPlans {
     };
     p.put("lastRequest",request).put("lastDigest",digest);
     if(!permitted) {
+      clearWait(p);
       p.put("reason",state(p)==PREPARING && r.propose()?"REVIEW_REQUIRED":"REVOKED");
       save(actor,c,p,null);
       return view(p,r);
@@ -340,6 +339,7 @@ public final class RowCsvTermPlans {
     }
     if(!leased(p)) throw new IllegalArgumentException(CHANGED);
     p.remove("busyUntil");
+    if(p.has("reason") && !"WAITING".equals(p.path("reason").asText())) p.remove("alertOpen");
     if(enqueue==null) p.remove("meaningTargets");
     save(actor,c,p,enqueue);
     return view(p,r);

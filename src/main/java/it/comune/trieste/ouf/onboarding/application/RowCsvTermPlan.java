@@ -35,31 +35,25 @@ final class RowCsvTermPlan {
     p.remove(List.of("reason","attempt","retryAt","since","alertOpen","repair"));
   }
 
-  // One durable budget per unfinished step, including time spent inside the owner call.
-  static boolean exhausted(ObjectNode p,Instant now) {
+  // One signal per unfinished step. Its age includes time spent in the owner call.
+  static boolean slow(ObjectNode p,Instant now) {
     return p.path("attempt").asInt()>=128 || p.has("since") &&
         !now.isBefore(Instant.parse(p.get("since").asText()).plus(Duration.ofDays(1)));
   }
 
-  static void stop(ObjectNode p) {
-    p.put("alertOpen",true).put("reason","RETRY_EXHAUSTED");
-    p.remove("retryAt");
-  }
-
   static void beginAttempt(ObjectNode p,Instant now) {
-    require(!exhausted(p,now),CHANGED);
     if(!p.has("since")) p.put("since",now.toString());
     p.put("attempt",p.path("attempt").asInt()+1);
   }
 
   static void pause(ObjectNode p,Instant now,Duration minimum) {
     int n=p.required("attempt").asInt()-1;
-    if(exhausted(p,now)) { stop(p); return; }
-    int seconds=new int[]{5,15,60,300,900}[Math.min(n,4)];
+    if(slow(p,now)) p.put("alertOpen",true);
+    int seconds=p.path("alertOpen").asBoolean()?900:new int[]{5,15,60,300,900}[Math.min(n,4)];
     long delay=Math.min(900000,seconds*1000L+ThreadLocalRandom.current().nextLong(seconds*200L+1));
     var backoff=Duration.ofMillis(delay);
     var due=now.plus(minimum.compareTo(backoff)>0?minimum:backoff);
-    if(exhausted(p,due)) { stop(p); return; }
+    if(slow(p,due)) p.put("alertOpen",true);
     p.put("reason","WAITING").put("retryAt",due.toString());
   }
 

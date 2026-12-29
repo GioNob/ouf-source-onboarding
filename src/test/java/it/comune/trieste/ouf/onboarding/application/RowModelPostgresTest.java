@@ -301,7 +301,7 @@ class RowModelPostgresTest {
     worker.settle(first,java.time.Duration.ofDays(2),"SOURCE_RATE_LIMITED",false);
     assertThat(thirdWorker().nextAssessment(tenant)).isNull();
     assertThat(db.sql("""
-        select paused and retry_at>clock_timestamp()+interval '47 hours'
+        select not paused and retry_at>clock_timestamp()+interval '47 hours'
         from ouf_onboarding.api_fetch_recovery where incident_id=:id
         """).param("id",id).query(Boolean.class).single()).isTrue();
     var stale=first;
@@ -311,7 +311,7 @@ class RowModelPostgresTest {
       assertThat(new SourceApiRecovery(db,transactions,grants).nextAssessment(tenant)).isNull();
       var work=thirdWorker().nextAssessment(tenant);
       assertThat(work.lease().id()).isEqualTo(id);
-      assertThat(work.lease().generation()).isEqualTo(generation);
+      assertThat(work.lease().generation()).isOne();
       worker.settle(stale,false);
       assertThat(thirdWorker().nextAssessment(tenant)).isNull();
       assertThat(db.sql("""
@@ -330,7 +330,7 @@ class RowModelPostgresTest {
     }
     assertThat(db.sql("""
         select outcome from ouf_onboarding.api_fetch_session where incident_id=:id order by generation
-        """).param("id",id).query(String.class).list()).containsExactly("EXHAUSTED","EXHAUSTED","RECOVERED");
+        """).param("id",id).query(String.class).list()).containsExactly("RECOVERED");
     assertThat(db.sql("select resolved_at is not null from ouf_onboarding.api_fetch_incident where incident_id=:id")
         .param("id",id).query(Boolean.class).single()).isTrue();
   }
@@ -573,7 +573,7 @@ class RowModelPostgresTest {
     recovery.probe(t,binding,(key,cause)->fail("early probe"));
     for (long epoch=1;epoch<=2;epoch++) {
       db.sql("""
-          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t
+          update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),started_at=now()-interval '48 hours',next_probe_at=null where tenant_id=:t
           """).param("t",t).update();
       long ready=epoch;
       recovery.probe(t,binding,(key,cause)->ready);
@@ -585,7 +585,7 @@ class RowModelPostgresTest {
           throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
         })).isInstanceOf(DomainFailure.class);
         assertThat(db.sql("""
-            select paused and retry_at>clock_timestamp()+interval '14 minutes'
+            select not paused and retry_at>clock_timestamp()+interval '14 minutes'
             from ouf_onboarding.api_fetch_recovery where tenant_id=:t
             """).param("t",t).query(Boolean.class).single()).isTrue();
       }
@@ -628,6 +628,9 @@ class RowModelPostgresTest {
     assertThatThrownBy(()->recovery.fetch(t,binding,"read",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(26));
     })).isInstanceOf(DomainFailure.class);
+    // Simulate a previous release with a paused probe and its incident.
+    db.sql("insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key) select incident_id,tenant_id,binding_ref,resource_key from ouf_onboarding.api_fetch_recovery where tenant_id=:t on conflict do nothing").param("t",t).update();
+    db.sql("update ouf_onboarding.api_fetch_recovery set paused=true where tenant_id=:t").param("t",t).update();
     Runnable twoDays=()->assertThat(db.sql("""
         update ouf_onboarding.api_fetch_recovery set retry_at=retry_at-interval '48 hours',
           next_probe_at=next_probe_at-interval '48 hours' where tenant_id=:t and paused
@@ -728,7 +731,7 @@ class RowModelPostgresTest {
     assertThat(semantic.offsets).containsExactly(1500,0);
   }
 
-  @Test void abandonedReservationAfterTwoDaysNeedsItsOwnProbe() {
+  @Test void abandonedReservationAfterTwoDaysResumesAutomatically() {
     String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
     for (String prior:List.of("first","pressure")) {
       if ("pressure".equals(prior)) {
@@ -744,16 +747,6 @@ class RowModelPostgresTest {
           update ouf_onboarding.api_fetch_recovery set started_at=started_at-interval '48 hours',
             deadline=deadline-interval '48 hours',retry_at=retry_at-interval '48 hours' where tenant_id=:t
           """).param("t",t).update();
-      if ("first".equals(prior))
-        recovery.probe(t,binding,(key,cause)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?0L:fail("wrong cause"));
-      else
-        assertThatThrownBy(()->recovery.fetch(t,binding,prior,()->"unexpected")).isInstanceOf(DomainFailure.class);
-      assertThat(db.sql("select last_code from ouf_onboarding.api_fetch_recovery where paused and tenant_id=:t")
-          .param("t",t).query(String.class).single()).isEqualTo("SOURCE_OUTCOME_UNKNOWN");
-      if ("first".equals(prior))
-        db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where tenant_id=:t")
-            .param("t",t).update();
-      recovery.probe(t,binding,(key,cause)->"SOURCE_OUTCOME_UNKNOWN".equals(cause)?1L:0L);
       assertThat(recovery.fetch(t,binding,prior,()->"ok")).isEqualTo("ok");
     }
   }
@@ -770,26 +763,17 @@ class RowModelPostgresTest {
     recovery.probe(t,binding,(key,cause)->{throw new AssertionError("early probe");});
     assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->"early")).isInstanceOf(DomainFailure.class);
     assertThat(db.sql("""
-        select last_code from ouf_onboarding.api_fetch_recovery where tenant_id=:t and paused
+        select last_code from ouf_onboarding.api_fetch_recovery where tenant_id=:t and not paused
           and retry_at>clock_timestamp()+interval '47 hours'
         """).param("t",t).query(String.class).single()).isEqualTo("SOURCE_RATE_LIMITED");
   }
 
-  @Test void pressureWithoutHintRequiresCapacityEvenForOperatorRenewal() {
+  @Test void pressureWithoutHintUsesOrdinaryBackoff() {
     String t=UUID.randomUUID().toString(), binding="codelist-v1:"+t;
     assertThatThrownBy(()->recovery.fetch(t,binding,"verify",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",null);
     })).isInstanceOf(DomainFailure.class);
-    UUID id=db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t and paused returning incident_id")
-        .param("t",t).query(UUID.class).single();
-    var actor=new PrincipalContext("reviewer",t,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
-        Set.of("ouf.onboarding.quarantine.release"));
-    when(grants.authorizeActive(any(),any(),anyString(),anyString(),any())).thenReturn(
-        new AuthorizationDecision(true,"ALLOW","test","test",1));
-    var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"retry",1,120);
-    assertThatThrownBy(()->recovery.renew(actor,id,decision)).isInstanceOfSatisfying(DomainFailure.class,
-        e->assertThat(e.code()).isEqualTo("ONB_API_BUDGET_CHANGED"));
-    recovery.probe(t,binding,(key,cause)->"SOURCE_RATE_LIMITED".equals(cause)?1L:0L);
+    assertThat(db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where tenant_id=:t and not paused and retry_at>clock_timestamp()").param("t",t).update()).isOne();
     assertThat(recovery.fetch(t,binding,"verify",()->"ok")).isEqualTo("ok");
   }
 
@@ -815,7 +799,7 @@ class RowModelPostgresTest {
         .param("t",tenant).query(String.class).list()).containsExactly("one");
   }
 
-  @Test void exhaustedPreliminaryReadWaitsForHealthyProbeAndRetainsHistory() {
+  @Test void preliminaryReadKeepsTheIncidentAcrossRestarts() {
     String tenant=UUID.randomUUID().toString(), binding="codelist-v1:"+UUID.randomUUID();
     var incident=UUID.randomUUID();
     db.sql("""
@@ -827,29 +811,17 @@ class RowModelPostgresTest {
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(2));
     })).isInstanceOf(DomainFailure.class);
     String due="update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),next_probe_at=null where incident_id=:i";
-    assertThat(db.sql("select paused and retry_at>clock_timestamp()+interval '119 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
+    assertThat(db.sql("select not paused and retry_at>clock_timestamp()+interval '119 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
     db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause)->0L);
-    assertThat(db.sql("select retry_at>clock_timestamp()+interval '59 minutes' from ouf_onboarding.api_fetch_recovery where incident_id=:i")
-        .param("i",incident).query(Boolean.class).single()).isTrue();
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
-    db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause)->"read".equals(resource) && "SOURCE_UNAVAILABLE".equals(cause)?1L:0L);
     assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->{
       throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofSeconds(1));
     })).isInstanceOf(DomainFailure.class);
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp() where incident_id=:i")
         .param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause)->{throw new AssertionError("second probe within one hour");});
-    db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause)->1L);
-    assertThatThrownBy(()->recovery.fetch(tenant,binding,"read",()->"unexpected")).isInstanceOf(DomainFailure.class);
-    db.sql(due).param("i",incident).update();
-    recovery.probe(tenant,binding,(resource,cause)->2L);
     assertThat(recovery.fetch(tenant,binding,"read",()->"recovered")).isEqualTo("recovered");
     assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session where incident_id=:i order by generation")
-        .param("i",incident).query(Integer.class).list()).containsExactly(128,1,1);
+        .param("i",incident).query(Integer.class).list()).containsExactly(130);
     assertThat(db.sql("select resolved_at is not null from ouf_onboarding.api_fetch_incident where incident_id=:i")
         .param("i",incident).query(Boolean.class).single()).isTrue();
   }

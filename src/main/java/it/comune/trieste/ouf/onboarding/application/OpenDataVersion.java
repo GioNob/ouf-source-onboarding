@@ -8,7 +8,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** CSV execution owns the scheduling. A durable source budget fences its Semantic calls across restarts. */
 record OpenDataVersion(JdbcClient db,String tenant,String source) {
   static long delay(RuntimeException failure,int attempt) {
-    return attempt>=128?-1:pause(failure,attempt);
+    return pause(failure,attempt);
   }
 
   static long pause(RuntimeException failure,int attempt) {
@@ -18,7 +18,7 @@ record OpenDataVersion(JdbcClient db,String tenant,String source) {
         || failure instanceof it.comune.trieste.ouf.onboarding.domain.DomainFailure denied
             && "SOURCE_ADMISSION_DENIED".equals(denied.code())) return -1;
     long base=switch(attempt) { case 1->5; case 2->15; case 3->60; case 4->300; default->900; };
-    return Math.max(retry.toSeconds(),base+ThreadLocalRandom.current().nextLong(base/5+1));
+    return Math.max(retry.toSeconds(),Math.min(900,base+ThreadLocalRandom.current().nextLong(base/5+1)));
   }
 
   OpenDataFamilies read(Supplier<OpenDataFamilies> request) {

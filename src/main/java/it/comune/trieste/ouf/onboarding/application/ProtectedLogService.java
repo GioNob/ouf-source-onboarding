@@ -29,8 +29,57 @@ public class ProtectedLogService {
   public Map<String,Object> export(UUID id,String purpose,OnboardingService.Actor actor,String auth,String correlation){authorize(actor,"ouf.ths.log.export.read",purpose,auth,"EXPORT_READ",Map.of("exportId",id),correlation);Map<String,Object> out=exportForActor(id,actor);audit(actor,"EXPORT_READ",purpose,Map.of("exportId",id),0,auth,"ALLOWED",correlation);return out;}
   public byte[] download(UUID id,String purpose,OnboardingService.Actor actor,String auth,String correlation){authorize(actor,"ouf.ths.log.download",purpose,auth,"DOWNLOAD",Map.of("exportId",id),correlation);Map<String,Object> row=rawExport(id);if(!actor.subject().equals(row.get("requested_by"))&&!actor.capabilities().contains("ouf.ths.log.download.any"))throw new DomainFailure(HttpStatus.FORBIDDEN,"THS_LOG_EXPORT_OWNER_REQUIRED","Export belongs to another operator");if(!"SUCCEEDED".equals(row.get("state"))||row.get("expires_at")==null||time(row.get("expires_at")).isBefore(OffsetDateTime.now(ZoneOffset.UTC)))throw new DomainFailure(HttpStatus.CONFLICT,"THS_LOG_EXPORT_NOT_READY","Export is not ready or has expired");byte[] bytes=String.valueOf(row.get("artifact")).getBytes(StandardCharsets.UTF_8);audit(actor,"DOWNLOAD",purpose,Map.of("exportId",id),((Number)row.get("record_count")).intValue(),auth,"ALLOWED",correlation);return bytes;}
 
-  public Optional<Map<String,Object>> claimExport(String worker,Duration lease,Instant now){return tx.execute(status->{OffsetDateTime n=utc(now);db.sql("update ouf_onboarding.protected_log_export_job set state='FAILED',claimed_by=null,lease_until=null,error_code='THS_EXPORT_LEASE_EXHAUSTED',completed_at=:n,updated_at=:n where state='RUNNING' and lease_until<=:n and attempts>=5").param("n",n).update();return db.sql("with candidate as (select export_id from ouf_onboarding.protected_log_export_job where ((state in ('READY','RETRY_WAIT') and next_attempt_at<=:n) or (state='RUNNING' and lease_until<=:n)) and attempts<5 order by created_at for update skip locked limit 1) update ouf_onboarding.protected_log_export_job j set state='RUNNING',claimed_by=:w,lease_until=:u,attempts=attempts+1,updated_at=:n where export_id=(select export_id from candidate) returning j.*").param("n",n).param("w",worker).param("u",utc(now.plus(lease))).query().listOfRows().stream().findFirst();});}
-  public void completeExport(Map<String,Object> job,String worker,Duration retention){UUID id=(UUID)job.get("export_id");try{Map<String,Object> scope=readMap(job.get("request_scope"));Search request=fromScope(scope,String.valueOf(job.get("purpose")));List<Map<String,Object>> rows=run(request,false);String artifact=write(Map.of("exportId",id,"generatedAt",OffsetDateTime.now(ZoneOffset.UTC).toString(),"items",rows));String checksum=hashes.ofBytes(artifact.getBytes(StandardCharsets.UTF_8));int changed=db.sql("update ouf_onboarding.protected_log_export_job set state='SUCCEEDED',claimed_by=null,lease_until=null,record_count=:n,result_ref=:r,checksum=:h,artifact=cast(:a as jsonb),expires_at=transaction_timestamp()+make_interval(secs=>:x),completed_at=transaction_timestamp(),updated_at=transaction_timestamp() where export_id=:i and state='RUNNING' and claimed_by=:w and lease_until>transaction_timestamp()").param("n",rows.size()).param("r","protected-export://"+id).param("h",checksum).param("a",artifact).param("x",retention.toSeconds()).param("i",id).param("w",worker).update();if(changed!=1)throw new IllegalStateException("export lease lost");}catch(Exception failure){db.sql("update ouf_onboarding.protected_log_export_job set state=case when attempts>=5 then 'FAILED' else 'RETRY_WAIT' end,claimed_by=null,lease_until=null,next_attempt_at=transaction_timestamp()+interval '30 seconds',error_code='THS_LOG_EXPORT_FAILED',updated_at=transaction_timestamp(),completed_at=case when attempts>=5 then transaction_timestamp() else null end where export_id=:i and state='RUNNING' and claimed_by=:w").param("i",id).param("w",worker).update();}}
+  public Optional<Map<String,Object>> claimExport(String worker,Duration lease,Instant now){
+    return tx.execute(status->db.sql("""
+        with candidate as (
+          select export_id from ouf_onboarding.protected_log_export_job
+          where (state in ('READY','RETRY_WAIT') and next_attempt_at<=:n)
+             or (state='RUNNING' and lease_until+make_interval(secs=>case
+                   when created_at<=:n-interval '24 hours' then 900
+                   when attempts=1 then 5 when attempts=2 then 15 when attempts=3 then 60
+                   when attempts=4 then 300 else 900 end)<=:n)
+          order by next_attempt_at,created_at for update skip locked limit 1
+        )
+        update ouf_onboarding.protected_log_export_job j
+           set state='RUNNING',claimed_by=:w,lease_until=:u,attempts=attempts+1,updated_at=:n
+         where export_id=(select export_id from candidate) returning j.*
+        """).param("n",utc(now)).param("w",worker).param("u",utc(now.plus(lease))).query().listOfRows().stream().findFirst());
+  }
+
+  // The attempt fences late callbacks even when the new worker has the same name.
+  private static final String OWNED_EXPORT="""
+       where export_id=:i and state='RUNNING' and claimed_by=:w and attempts=:attempt
+         and lease_until>clock_timestamp()
+      """;
+
+  public void completeExport(Map<String,Object> job,String worker,Duration retention){
+    UUID id=(UUID)job.get("export_id");
+    try {
+      var scope=readMap(job.get("request_scope"));
+      var rows=run(fromScope(scope,String.valueOf(job.get("purpose"))),false);
+      String artifact=write(Map.of("exportId",id,"generatedAt",OffsetDateTime.now(ZoneOffset.UTC).toString(),"items",rows));
+      String checksum=hashes.ofBytes(artifact.getBytes(StandardCharsets.UTF_8));
+      db.sql("""
+          update ouf_onboarding.protected_log_export_job
+             set state='SUCCEEDED',claimed_by=null,lease_until=null,error_code=null,
+                 record_count=:n,result_ref=:r,checksum=:h,artifact=cast(:a as jsonb),
+                 expires_at=transaction_timestamp()+make_interval(secs=>:x),
+                 completed_at=transaction_timestamp(),updated_at=transaction_timestamp()
+          """+OWNED_EXPORT).param("n",rows.size()).param("r","protected-export://"+id).param("h",checksum)
+          .param("a",artifact).param("x",retention.toSeconds()).param("i",id).param("w",worker)
+          .param("attempt",job.get("attempts")).update();
+    } catch(RuntimeException failure) {
+      db.sql("""
+          update ouf_onboarding.protected_log_export_job
+             set state='RETRY_WAIT',claimed_by=null,lease_until=null,
+                 next_attempt_at=transaction_timestamp()+make_interval(secs=>case
+                   when created_at<=transaction_timestamp()-interval '24 hours' then 900
+                   when attempts=1 then 5 when attempts=2 then 15 when attempts=3 then 60
+                   when attempts=4 then 300 else 900 end),
+                 error_code='THS_LOG_EXPORT_FAILED',updated_at=transaction_timestamp(),completed_at=null
+          """+OWNED_EXPORT).param("i",id).param("w",worker).param("attempt",job.get("attempts")).update();
+    }
+  }
 
   private List<Map<String,Object>> run(Search request,boolean personal){validate(request);int wanted=Math.min(MAX_RESULTS,limit(request)+1);OffsetDateTime upper=cursorTime(request.cursor()).map(c->c.isBefore(request.to())?c:request.to()).orElse(request.to());ProtectedLogStoreAdapter.Query query=new ProtectedLogStoreAdapter.Query(request.from(),upper,blank(request.service()),blank(request.severity()),blank(request.correlationId()),blank(request.eventType()),wanted);Comparator<Map<String,Object>> order=Comparator.<Map<String,Object>,OffsetDateTime>comparing(r->time(r.get("timestamp")),Comparator.reverseOrder()).thenComparing(r->String.valueOf(r.get("logRef")));return stores.stream().flatMap(s->s.search(query).stream()).sorted(order).limit(wanted).map(r->redaction.redact(r,personal)).toList();}
   private void validate(Search r){if(r.from()==null||r.to()==null||!r.from().isBefore(r.to()))throw invalid("THS_LOG_INTERVAL_INVALID","A valid half-open time interval is required");if(Duration.between(r.from(),r.to()).compareTo(MAX_WINDOW)>0)throw invalid("THS_LOG_INTERVAL_TOO_LARGE","Log search interval cannot exceed 31 days");if(limit(r)<1||limit(r)>MAX_RESULTS)throw invalid("THS_LOG_RESULT_CAP_INVALID","Result limit must be between 1 and 200");}

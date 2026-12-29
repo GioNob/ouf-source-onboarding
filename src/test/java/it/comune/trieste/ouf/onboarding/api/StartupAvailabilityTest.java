@@ -37,11 +37,25 @@ class StartupAvailabilityTest {
       if (calls.incrementAndGet() == 1) response(429, "3600").get(ISSUER);
     });
     check.poll();
-    at(299);
+    at(3599);
     check.poll();
     assertThat(calls.get()).isOne();
-    at(300);
+    at(3600);
     check.poll();
+    assertThat(check.state()).isEqualTo(StartupCheck.State.READY);
+  }
+
+  @Test void after48HoursOneSlowProbeRestoresReadiness() {
+    var calls=new AtomicInteger();
+    var check=new StartupCheck(clock,60,()->{
+      if(calls.incrementAndGet()<=129) throw new StartupCheck.Waiting();
+    });
+    for(int i=0;i<128;i++){ at(i*900L); check.poll(); }
+    at(48*3600); check.poll();
+    at(48*3600+899); check.requestRefresh(); check.poll();
+    assertThat(calls.get()).isEqualTo(129);
+    at(48*3600+900); check.poll();
+    assertThat(check.result().failures()).isZero();
     assertThat(check.state()).isEqualTo(StartupCheck.State.READY);
   }
 
@@ -166,14 +180,14 @@ class StartupAvailabilityTest {
     assertThat(response.getContentAsString()).contains("Riprova subito","location.reload");
   }
 
-  @Test void localProbeBackoffStaysWithin72Seconds() {
+  @Test void localProbeBackoffStaysWithinFifteenMinutes() {
     var calls = new AtomicInteger();
     var probe = new StartupCheck(clock, 60, () -> {
       calls.incrementAndGet();
       throw new StartupCheck.Waiting();
     });
     for (int i = 0; i < 10; i++) {
-      at(72L * i);
+      at(900L * i);
       probe.poll();
       assertThat(calls.get()).isEqualTo(i + 1);
     }

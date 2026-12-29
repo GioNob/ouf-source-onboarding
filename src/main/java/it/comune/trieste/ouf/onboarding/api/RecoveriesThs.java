@@ -20,7 +20,7 @@ class RecoveriesThs {
   static final String PATH="/trusted-human/onboarding/recoveries";
   private static final String QUARANTINE="/api/trusted-human/v1/ingestion/quarantine";
   private static final String DISCOVERY="/api/semantic/v1/operations/discovery";
-  private static final String JOBS="/api/udp/v1/governance/materialization/jobs/";
+  private static final String JOBS="/api/udp/v1/governance/materialization/jobs";
   private static final String READ="ingestion.quarantine.read", RETRY="ouf.ingestion.quarantine.retry";
   private static final String INSPECT="ouf.semantic.discovery.operations.read", RESUME="ouf.semantic.discovery.operations.resume";
   private static final String MATERIALIZE="udp.materialization.retry";
@@ -58,10 +58,16 @@ class RecoveriesThs {
   }
 
   private static ResponseEntity<?> page(HttpServletRequest request, List<?> items, boolean truncated, boolean canWrite) {
+    return page(request,items,truncated,canWrite,null);
+  }
+
+  private static ResponseEntity<?> page(HttpServletRequest request,List<?> items,boolean truncated,boolean canWrite,String cursor) {
     var csrf=SourceApiThs.csrf(request);
-    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Map.of(
+    var result=new LinkedHashMap<String,Object>(Map.of(
         "items",items,"truncated",truncated,"canWrite",canWrite,
         "csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
+    if(cursor!=null) result.put("nextCursor",cursor);
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
   }
 
   @GetMapping("/api/{kind:quarantine|discovery|materialization|mandates}")
@@ -105,8 +111,20 @@ class RecoveriesThs {
         return page(request,items,snapshot.path("truncated").booleanValue(),actor.scopes().contains(RESUME));
       }
       case "materialization" -> {
-        token(request,actor,MATERIALIZE); // UDP exposes only individual jobs.
-        return page(request,List.of(),false,true);
+        String access=token(request,actor,MATERIALIZE);
+        String cursor=request.getParameter("cursor");
+        require(cursor==null || validCursor(cursor));
+        String query="?limit=20"+(cursor==null?"":"&cursor="+java.net.URLEncoder.encode(cursor,java.nio.charset.StandardCharsets.UTF_8));
+        var result=gateway.get(access,JOBS+query);
+        var rows=result.path("items");
+        if(!rows.isArray() || rows.size()>20) throw invalidOwner();
+        for(var row:rows) {
+          var item=materialization(row);
+          if(item!=null) items.add(item);
+        }
+        var next=result.path("nextCursor");
+        if(!next.isNull() && (!next.isTextual() || !validCursor(next.textValue()))) throw invalidOwner();
+        return page(request,items,false,true,next.textValue());
       }
       case "mandates" -> {
         var view=mandates.orElseThrow(SecurityException::new).list(actor,token(request,actor));
@@ -119,22 +137,31 @@ class RecoveriesThs {
   @GetMapping("/api/materialization/{id}")
   ResponseEntity<?> job(@PathVariable UUID id, HttpServletRequest request) {
     var actor=SourceApiThs.principal(request);
-    var job=gateway.get(token(request,actor,MATERIALIZE),JOBS+id);
+    var job=gateway.get(token(request,actor,MATERIALIZE),JOBS+"/"+id);
     if (!id.equals(ownerId(job,"jobId"))) throw invalidOwner();
+    var item=materialization(job);
+    return page(request,item==null?List.of():List.of(item),false,item!=null);
+  }
+
+  private static boolean validCursor(String cursor) {
+    return !cursor.isBlank() && cursor.length()<=4096 && cursor.chars().noneMatch(Character::isISOControl);
+  }
+
+  private static Map<String,Object> materialization(JsonNode job) {
     if (!"QUARANTINED".equals(job.path("state").textValue()) || !job.path("retryEligible").booleanValue()
-        || !job.path("contractReady").booleanValue()) return page(request,List.of(),false,false);
+        || !job.path("contractReady").booleanValue()) return null;
     String hash=job.path("snapshotHash").asText();
     if (!hash.matches("sha256:[a-f0-9]{64}")) throw invalidOwner();
     var item=new LinkedHashMap<String,Object>();
-    item.put("id",id);
+    item.put("id",ownerId(job,"jobId"));
     item.put("version",observed(job,"stateVersion"));
     item.put("snapshotHash",hash);
     item.put("reason",reason(job.path("safeFailureCode").asText(),"UDP ha fermato la creazione dei dati per un controllo sui riferimenti."));
     for (String key:List.of("ingestionRunId","sourceId")) {
-      if (job.path(key).asText().matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
-        item.put(key.equals("sourceId") ? key : "runId",ownerId(job,key));
+      if (job.path(key).asText().matches("[A-Za-z0-9._:-]{1,128}"))
+        item.put(key.equals("sourceId") ? key : "runId",job.path(key).asText());
     }
-    return page(request,List.of(item),false,true);
+    return item;
   }
 
   // The owner checks the original version atomically. Never substitute a newer one on a stale command.
@@ -167,7 +194,7 @@ class RecoveriesThs {
         String hash=command.path("expectedSnapshotHash").asText(), operation=command.path("operationId").asText();
         require(command.size()==4 && hash.matches("sha256:[a-f0-9]{64}") && UUID.fromString(operation).toString().equals(operation));
         long version=number(command,"expectedVersion");
-        var result=gateway.post(token(request,actor,MATERIALIZE),JOBS+id+"/retry",
+        var result=gateway.post(token(request,actor,MATERIALIZE),JOBS+"/"+id+"/retry",
             Map.of("expectedVersion",version,"expectedSnapshotHash",hash,
                 "operationId",operation,"reason",motivation(command,2000)));
         if (result==null || !id.equals(ownerId(result,"jobId")) || !operation.equals(result.path("operationId").textValue())

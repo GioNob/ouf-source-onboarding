@@ -13,7 +13,7 @@ const view={practice,name:'Archivio',owner:true,selected:columns,
 const card={...view,cardId:practice,cardHash:'sha256:'+'2'.repeat(64),
   expiresAt:'2030-01-01T00:00:00Z',open:{columns,links:[link]},opened:{columns:[],links:[link]}};
 const ready=()=>new Promise(resolve=>setImmediate(resolve));
-function start(data,answers=[],storage=new Map()) {
+function start(data,answers=[],storage=new Map(),clock=Date) {
   const nodes={},posts=[],timers=[];
   const next=value=>{data=value;};
   const element=tag=>({tag,children:[],dataset:{enabled:'true'},append(...items){this.children.push(...items);},
@@ -39,7 +39,7 @@ function start(data,answers=[],storage=new Map()) {
     return {ok:status===200,status,headers:new Map([['X-OUF-Review-Actor','a'.repeat(64)]]),json:async()=>body,clone(){return this;}};
   };
   vm.runInNewContext(asset('published-data.js').toString('utf8'),{
-    document,Event,CustomEvent,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
+    Date:clock,document,Event,CustomEvent,location:{search:'?practice='+practice},URLSearchParams,fetch,sessionStorage,AbortSignal,
     crypto:require('node:crypto'),confirm:()=>true,setTimeout:(fn,ms)=>timers.push(Object.assign(fn,{ms})),clearTimeout:()=>{}});
   const all=node=>[node,...node.children.flatMap(all)];
   return {events,withdraw:()=>all(nodes["withdrawal-body"]),nodes,posts,timers,next,text:()=>all(nodes['visibility-body']).map(n=>n.textContent).filter(Boolean).join(' '),items:()=>all(nodes['visibility-body']),click:text=>all(nodes['visibility-body']).find(n=>n.textContent===text).onclick()};
@@ -112,7 +112,7 @@ test('una ricevuta negativa non conferma la chiusura',async()=>{
   assert.match(text,/Non ancora chiusa/);
   assert.doesNotMatch(text,/\bChiusa\b/);
 });
-test('il riavvio conserva la richiesta senza superare il limite di invio',async()=>{
+test('il riavvio conserva la richiesta anche dopo 48 ore e 500 tentativi',async()=>{
   const storage=new Map();
   const p=start(view,[503],storage);
   await ready();
@@ -121,13 +121,15 @@ test('il riavvio conserva la richiesta senza superare il limite di invio',async(
   await ready();
   const [key,stored]=[...storage.entries()][0];
   storage.set(key,JSON.stringify({...JSON.parse(stored),attempts:500,started:0,due:0}));
-  const again=start(view,[503,'CLOSING'],storage);
+  const clock=class extends Date {static now(){return 48*3600000;}};
+  const again=start(view,[503,'CLOSING'],storage,clock);
   await ready();
-  assert.equal(again.posts.length,0);
-  assert.match(again.nodes['visibility-status'].textContent,/Invio sospeso/);
+  assert.deepEqual(again.posts[0].sent,p.posts[0].sent);
   const job=JSON.parse(storage.get(key));
   assert.equal(job.id,p.posts[0].sent.commandId);
-  assert.equal(job.attempts,500);
+  assert.equal(job.attempts,501);
+  assert.equal(job.due-clock.now(),900000);
+  assert.equal(job.alertOpen,true);
 });
 test('durante una consegna la pagina si rilegge da sola e conserva le scelte',async()=>{
   const busy={...view,closing:true,busy:true,delayed:true,hidden:true,selected:['urn:b']};

@@ -18,6 +18,7 @@
       ThsSession.turn('recovering');
       return;
     }
+    ThsSession.pollDelay?.(job,null);
     if (card.status==='SUCCEEDED') return ThsSession.turn('done');
     if (card.status==='CANCELLED') return ThsSession.turn('cancelled');
     const action=card.canResume?'resume':card.budgetAvailableToGrant?'budget':card.canCancel?'cancel':null;
@@ -37,7 +38,7 @@
     $('ownership-review').hidden=true;$('review').hidden=false;$('facts').replaceChildren();
     const state={FAILED:'Analisi ferma',READY:'Analisi in coda',RUNNING:'Analisi in corso',RETRY_WAIT:'In pausa per un errore transitorio',SUCCEEDED:'Analisi completata',CANCELLED:'Recupero annullato'};
     const facts=[['Stato',state[card.status]||'Da verificare'],['Caricato il',card.uploadedAt],['Dimensione',`${card.sizeBytes} byte`],['Tentativi cumulativi',card.cumulativeAttempts],['Ultimo blocco',card.lastFailureCategory==='OBJECT_READ_FORBIDDEN'?'Lettura del file non autorizzata':card.lastFailureCategory||'Non disponibile']];
-    if(card.sessionId)facts.push(['Sessione',card.sessionState],['Tentativi della sessione',`${card.sessionUsedAttempts} di 3`],['Scadenza',new Date(card.sessionExpiresAt).toLocaleString('it-IT')]);
+    if(card.sessionId)facts.push(['Sessione',card.sessionState],['Tentativi della sessione',String(card.sessionUsedAttempts)],['Termine per avviare il recupero',new Date(card.sessionExpiresAt).toLocaleString('it-IT')]);
     for(const [label,value]of facts){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=String(value);$('facts').append(dt,dd);}
     $('identity').textContent=`File: ${asset}\nJob: ${job}\nContenuto: ${card.contentHash}\n${card.sessionId?'Sessione: '+card.sessionId+'\nDecisione: '+card.decisionRef:''}`;
     $('history').replaceChildren();for(const event of card.history||[]){const li=document.createElement('li');li.textContent=`${event.created_at} · ${event.event_type} · tentativi ${event.cumulative_attempts}`;$('history').append(li);}
@@ -93,20 +94,14 @@
     try{const response=await request(endpoint+'/'+action,{method:'POST',headers:{'Content-Type':'application/json',[csrfHeader]:csrfToken},body:JSON.stringify(body)});storePending(null);
       if(action==='ownership'){ownershipDone=true;ownershipCard=null;card=null;$('ownership-review').hidden=true;return;}
       card=response;render();
-      message(action==='budget'?'Budget concesso. L’analisi resta ferma: verifica la revisione, poi scegli Avvia il recupero.':action==='resume'?'Recupero avviato sullo stesso job. Verifico l’esito entro una finestra finita.':'Recupero annullato; storia e risultati conservati.');
+      message(action==='budget'?'Budget concesso. L’analisi resta ferma: verifica la revisione, poi scegli Avvia il recupero.':action==='resume'?'Recupero avviato sullo stesso job. Continuo a verificare l’esito.':'Recupero annullato; storia e risultati conservati.');
       if(action==='resume'&&!['SUCCEEDED','FAILED','CANCELLED'].includes(card.status))monitor={start:Date.now(),reads:0};
     }catch(error){verify=!error.status||([409,412].includes(error.status) || ThsSession.temporary(error.status));message(accessFailure(error,true)||'Esito non confermato. Nessun invio viene ripetuto automaticamente: aggiorna lo stato o riconcilia la stessa richiesta.');}
     finally{busy=false;controls();if(verify)return refresh(true);if(ownershipDone){await refresh(true);if(card)message('Associazione registrata. Il job resta fermo; esamina separatamente il budget e poi l’avvio.');}if(monitor)schedule();}}
   function schedule(){
     clearTimeout(timer);
     const delay=ThsSession.backoff(monitor.reads);
-    if (monitor.reads>=128 || Date.now()+delay>monitor.start+86400000) {
-      monitor=null;
-      ThsSession.turn('unknown');
-      message('Controllo automatico sospeso. Il lavoro conserva il proprio stato.');
-      return;
-    }
-    timer=setTimeout(poll,delay);
+    timer=setTimeout(poll,ThsSession.pollDelay?.(job,delay) ?? delay);
   }
   ThsSession.monitor(()=>monitor ? poll() : refresh());
   async function poll(){

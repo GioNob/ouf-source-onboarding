@@ -191,7 +191,31 @@ const ThsSession = (() => {
     foreground(refresh);
     globalThis.addEventListener?.('pageshow',event=>{ if (event.persisted) refresh(); });
   }
-  // Finite observation of an accepted operation. Only the owner's GET is repeated.
+  // Continuous observation of an accepted operation. Only the owner's GET is repeated.
+  // A successful GET may still describe pending work. Store only its timing, never a decision.
+  const polls=new Map();
+  function pollDelay(name,normal,minimum=0) {
+    const key='ouf-ths-poll-v1:'+location.pathname+':'+name;
+    if (normal===null) {
+      polls.delete(key);
+      try { sessionStorage.removeItem(key); } catch { /* Memory only. */ }
+      return;
+    }
+    const now=Date.now();
+    let job=polls.get(key);
+    try { job ??= JSON.parse(sessionStorage.getItem(key)); } catch { /* Memory only. */ }
+    job ??= {start:now,reads:0,due:0};
+    if (job.due<=now) {
+      job.reads++;
+      job.alertOpen=job.reads>=128 || now-job.start>=86400000;
+      job.due=now+(job.alertOpen?900000:normal);
+    }
+    job.due=Math.max(job.due,now+minimum);
+    polls.set(key,job);
+    try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* Memory only. */ }
+    return job.due-now;
+  }
+
   function observe(name) {
     const key='ouf-ths-observe-v1:'+location.pathname+':'+name;
     let job,timer;
@@ -204,14 +228,12 @@ const ThsSession = (() => {
         return;
       }
       job ??= {start:Date.now(),attempt:0};
-      const delay=backoff(job.attempt);
-      if (job.attempt>=128 || Date.now()+delay>=job.start+86400000) {
-        turn('unknown','Controllo automatico sospeso. Puoi aggiornare lo stato.');
-        return false;
-      }
+      const delay=job.due>Date.now()?job.due-Date.now():backoff(job.attempt);
       job.attempt++;
+      job.due=Date.now()+delay;
+      job.alertOpen=job.attempt>=128 || job.due>=job.start+86400000;
       try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* Tab only. */ }
-      turn('checking',detail);
+      turn('checking',job.alertOpen?'Attesa prolungata. Continuo a controllare ogni 15 minuti.':detail);
       timer=setTimeout(refresh,delay);
     };
   }
@@ -220,7 +242,7 @@ const ThsSession = (() => {
   }
   function backoff(attempt,after=0) {
     const seconds=[5,15,60,300,900][Math.min(4,attempt)];
-    return Math.max(after,seconds*(1+Math.random()*.2))*1000;
+    return Math.max(after,Math.min(900,seconds*(1+Math.random()*.2)))*1000;
   }
   const slot = 'ouf-ths-return:' + location.pathname + location.search;
   const bindings = new Map();
@@ -324,17 +346,17 @@ const ThsSession = (() => {
     try { job ??= JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage can be disabled. */ }
     job ??= {start:Date.now(),attempt:0,due:0,after:0};
     readBudgets.set(key,job);
-    const end=job.start+86400000;
     const save=()=>{ try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* In-memory budget. */ } };
-    while (!expired && job.attempt<128 && Math.max(job.due,Date.now())<end) {
+    while (!expired) {
       if (job.due>Date.now()) {
         const description=turns[current[0]]?.[1];
         if (onPause) onPause();
+        else if (job.alertOpen) turn('retry','Attesa prolungata. Continuo a controllare ogni 15 minuti.');
         else turn('retry',current[0]==='retry' ? current[1] : [description,turns.retry[1]].filter(Boolean).join(' '));
         await new Promise(resolve=>{
-          const timer=setTimeout(()=>wake(true),job.due-Date.now());
+          const timer=setTimeout(()=>wake(true),Math.min(2147483647,job.due-Date.now()));
           function wake(timerFired){
-            if (timerFired!==true && (document.visibilityState!=='visible' || Date.now()<job.after)) return;
+            if (timerFired!==true && (document.visibilityState!=='visible' || Date.now()<job.after || job.alertOpen && Date.now()<job.due)) return;
             wakes.delete(wake);
             clearTimeout(timer);
             document.removeEventListener?.('visibilitychange',wake);
@@ -344,12 +366,13 @@ const ThsSession = (() => {
           document.addEventListener?.('visibilitychange',wake);
         });
       }
-      if (expired || Date.now()>=end) break;
+      if (expired) break;
+      if (Date.now()<job.after) continue;
       job.attempt++;
       save();
       let response;
       try {
-        response=await request(url,{...options,signal:AbortSignal.timeout(Math.max(1,Math.min(30000,end-Date.now())))},true);
+        response=await request(url,{...options,signal:AbortSignal.timeout(30000)},true);
         // A transport failure can arrive after the headers. Keep the same read budget until EOF.
         if (response.ok && response.body) await response.clone().arrayBuffer();
       } catch (error) {
@@ -363,7 +386,9 @@ const ThsSession = (() => {
       }
       const hint=response?.headers.get('Retry-After');
       job.after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
-      job.due=Math.max(job.after,Date.now()+Math.ceil(backoff(job.attempt-1)));
+      if (job.after>Date.now()+31*86400000) job.after=Date.now()+86400000;
+      job.alertOpen=job.attempt>=128 || Date.now()>=job.start+86400000;
+      job.due=Math.max(job.after,Date.now()+(job.alertOpen?900000:Math.ceil(backoff(job.attempt-1))));
       save();
     }
     if (!onPause) turn('unknown');
@@ -403,5 +428,5 @@ const ThsSession = (() => {
     return response;
   }
   turn('reading');
-  return {fetch: request, read, temporary, interrupted, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, refresh, get state(){return state;}};
+  return {fetch: request, read, temporary, interrupted, bind, turn, turns, publication, foreground, backoff, command, limit, limited, monitor, observe, pollDelay, refresh, get state(){return state;}};
 })();

@@ -205,5 +205,5 @@ final class StagedFileCleanup {
 
   // A valid answer that is not positive may never change, for instance for a lot delivered one element at a time.
   // From 5 minutes to a day, so that old practices cost a few questions a day.
-  static long pause(int failures) { return Math.min(86400,300L<<Math.min(failures,9)); }
+  static long pause(int failures) { return Math.min(900,300L<<Math.min(failures,9)); }
 }

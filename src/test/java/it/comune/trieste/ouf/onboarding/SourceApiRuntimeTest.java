@@ -1168,10 +1168,15 @@ class SourceApiRuntimeTest {
     expect(()->service.prepare(TENANT,ALICE,args("edicole","s",null,UUID.randomUUID()),"new"),"ONB_API_SOURCE_UNAVAILABLE");
     assertThat(gateway.calls).hasSize(requests);
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(), attempts=127").update();
-    expect(()->service.collections(TENANT,ALICE,BINDING,50,null,"last"),"ONB_API_FETCH_PAUSED");
+    expect(()->service.collections(TENANT,ALICE,BINDING,50,null,"last"),"ONB_API_SOURCE_UNAVAILABLE");
+    db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp(),started_at=now()-interval '48 hours'").update();
+    expect(()->service.collections(TENANT,ALICE,BINDING,50,null,"still-down"),"ONB_API_SOURCE_UNAVAILABLE");
+    assertThat(gateway.calls).hasSize(requests+2);
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where resolved_at is null").query(Long.class).single()).isOne();
+    gateway.answer=source(List.of("edicole"),"v1","v1");
     db.sql("update ouf_onboarding.api_fetch_recovery set retry_at=clock_timestamp()").update();
-    expect(()->service.collections(TENANT,ALICE,BINDING,50,null,"exhausted"),"ONB_API_FETCH_PAUSED");
-    assertThat(gateway.calls).hasSize(requests+1);
+    service.collections(TENANT,ALICE,BINDING,50,null,"back");
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_incident where resolved_at is null").query(Long.class).single()).isZero();
   }
 
   @Test void overlappingPrepareCommandsShareTheReadLeaseAndReconcileOnce() throws Exception {
@@ -1212,7 +1217,7 @@ class SourceApiRuntimeTest {
     expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "paused"), "ONB_API_SOURCE_UNAVAILABLE");
     db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '1 second'").update();
     gateway.answer = source(List.of("edicole"), "v1", "v1");
-    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "expired"), "ONB_API_FETCH_PAUSED");
+    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "expired"), "ONB_API_SOURCE_UNAVAILABLE");
     assertThat(gateway.calls).hasSize(1);
     var arguments = args("edicole", "other-tenant", null, UUID.randomUUID());
     Runnable revoked = () -> { throw new DomainFailure(org.springframework.http.HttpStatus.FORBIDDEN,
@@ -1233,7 +1238,18 @@ class SourceApiRuntimeTest {
     when(grants.authorizeActive(any(), any(), anyString(), anyString(), any())).thenReturn(decision);
   }
 
-  @Test void exhaustedLeaseNeedsOneAuthorizedRenewalAndFencesTheLateWorker() throws Exception {
+  // Backward compatibility only. New failures never enter this state.
+  private void legacyPausedSession() {
+    db.sql("insert into ouf_onboarding.api_fetch_incident(incident_id,tenant_id,binding_ref,resource_key) select incident_id,tenant_id,binding_ref,resource_key from ouf_onboarding.api_fetch_recovery").update();
+    db.sql("""
+        insert into ouf_onboarding.api_fetch_session
+        select incident_id,generation,started_at,deadline,maximum_attempts,maximum_seconds,attempts,actor,reason,decision_ref,'EXHAUSTED'
+        from ouf_onboarding.api_fetch_recovery
+        """).update();
+    db.sql("update ouf_onboarding.api_fetch_recovery set paused=true,fence=null,retry_at=now()").update();
+  }
+
+  @Test void legacyOperatorRenewalFencesTheLateWorker() throws Exception {
     setGrants(true);
     var entered=new java.util.concurrent.CountDownLatch(1);
     var release=new java.util.concurrent.CountDownLatch(1);
@@ -1248,8 +1264,7 @@ class SourceApiRuntimeTest {
       var stale=pool.submit(() -> service.collections(TENANT,ALICE,BINDING,1,null,"old"));
       try {
         assertThat(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
-        db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '1 second'").update();
-        for(int i=0;i<2;i++) expect(() -> service.collections(TENANT,ALICE,BINDING,1,null,"expired"),"ONB_API_FETCH_PAUSED");
+        legacyPausedSession();
         UUID id=db.sql("select incident_id from ouf_onboarding.api_fetch_incident where resolved_at is null").query(UUID.class).single();
         var decision=new SourceApiRecovery.Budget(1,UUID.randomUUID(),"Dependency restored",2,300);
         expect(()->recovery.renew(principal(BOB),id,decision),"ONB_API_AUTHORIZATION_DENIED");
@@ -1281,8 +1296,7 @@ class SourceApiRuntimeTest {
     setGrants(true);
     gateway.answer = call -> new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE", Duration.ofSeconds(5));
     expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "down"), "ONB_API_SOURCE_UNAVAILABLE");
-    db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '1 second', retry_at=clock_timestamp()").update();
-    expect(() -> service.collections(TENANT, ALICE, BINDING, 1, null, "exhausted"), "ONB_API_FETCH_PAUSED");
+    legacyPausedSession();
     UUID id = db.sql("select incident_id from ouf_onboarding.api_fetch_incident where resolved_at is null").query(UUID.class).single();
     var decision = new SourceApiRecovery.Budget(1, UUID.randomUUID(), "Dependency check", 2, 300);
     assertThat(recovery.renew(principal(ALICE, "ouf.onboarding.quarantine.release"), id, decision)).containsEntry("generation", 2L);
@@ -1300,14 +1314,15 @@ class SourceApiRuntimeTest {
     assertThat(gateway.calls).hasSize(2);
   }
 
-  @Test void lastSecondOfAnOtherwiseAdmissibleBudgetNeverDispatches() {
+  @Test void lastSecondOfLegacyBudgetStillAllowsAFreshDispatchLease() {
     db.sql("""
         insert into ouf_onboarding.api_fetch_recovery(tenant_id,binding_ref,resource_key,deadline,retry_at)
         values(:t,:b,'COLLECTIONS/',clock_timestamp()+interval '1 second',clock_timestamp())
         """).param("t",TENANT).param("b",BINDING).update();
-    expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"near-deadline"),"ONB_API_FETCH_PAUSED");
-    assertThat(gateway.calls).isEmpty();
-    assertThat(db.sql("select attempts from ouf_onboarding.api_fetch_session").query(Integer.class).single()).isZero();
+    gateway.answer=source(List.of("edicole"),"v1","v1");
+    service.collections(TENANT,ALICE,BINDING,1,null,"near-deadline");
+    assertThat(gateway.calls).hasSize(1);
+    assertThat(db.sql("select count(*) from ouf_onboarding.api_fetch_recovery").query(Integer.class).single()).isZero();
   }
 
   @Test void catalogReadResumesByItselfAfterMoreThanADay() {
@@ -1323,7 +1338,7 @@ class SourceApiRuntimeTest {
         .invokeMethod(recovery,"fetch",TENANT,binding,"catalog",call);
     expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
     for(int day=1;day<=2;day++) {
-      db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()-interval '25 hours',retry_at=clock_timestamp()-interval '24 hours' where binding_ref=:b")
+      db.sql("update ouf_onboarding.api_fetch_recovery set started_at=now()-interval '48 hours',deadline=clock_timestamp()-interval '25 hours',retry_at=clock_timestamp()-interval '24 hours' where binding_ref=:b")
           .param("b",binding).update();
       expect(read::get,"ONB_API_SOURCE_UNAVAILABLE");
       assertThat(calls).hasValue(day+1);
@@ -1348,10 +1363,7 @@ class SourceApiRuntimeTest {
     gateway.answer=req -> new SourceApiFetchPort.Failure("SOURCE_RATE_LIMITED",Duration.ofHours(3));
     expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"down"),"ONB_API_SOURCE_UNAVAILABLE");
     db.sql("update ouf_onboarding.api_fetch_recovery set deadline=clock_timestamp()+interval '1 second'").update();
-    expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"short"),"ONB_API_FETCH_PAUSED");
-    UUID id=db.sql("select incident_id from ouf_onboarding.api_fetch_incident").query(UUID.class).single();
-    recovery.renew(principal(ALICE,"ouf.onboarding.quarantine.release"),id,
-        new SourceApiRecovery.Budget(1,UUID.randomUUID(),"New observation window",4,14400));
+    expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"short"),"ONB_API_SOURCE_UNAVAILABLE");
     expect(()->service.collections(TENANT,ALICE,BINDING,1,null,"too-early"),"ONB_API_SOURCE_UNAVAILABLE");
     assertThat(gateway.calls).hasSize(1);
   }

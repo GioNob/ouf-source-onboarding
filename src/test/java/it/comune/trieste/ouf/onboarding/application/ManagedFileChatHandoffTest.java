@@ -139,7 +139,7 @@ class ManagedFileChatHandoffTest {
     journal.discard(abandoned);
     journal.recover(store);
     assertThat(db.queryForObject("select attempts from ouf_onboarding.staging_journal where staging_ref=?",Integer.class,abandoned)).isOne();
-    db.update("update ouf_onboarding.staging_journal set next_at=now() where staging_ref=?",abandoned);
+    db.update("update ouf_onboarding.staging_journal set next_at=now(),attempts=128,deadline=now()-interval '24 hours' where staging_ref=?",abandoned);
     new StagingJournal(db,tx).recover(store);
     org.mockito.Mockito.verify(store,org.mockito.Mockito.times(2)).delete(abandoned);
     org.mockito.Mockito.verify(store,org.mockito.Mockito.never()).delete(ref);

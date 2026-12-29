@@ -820,7 +820,8 @@ public class ManagedOnboardingReviewService {
           -(session?((Number)budget.get("session_base_attempts")).longValue():0));
       value.put("sessionId",budget.get("readiness_session_id"));value.put("decisionRef",budget.get("decision_ref"));
       value.put("budgetExpiresAt",budget.get("budget_deadline"));
-      value.put("budgetExhausted",Boolean.TRUE.equals(budget.get("budget_exhausted")));
+      value.put("budgetExhausted",requiresHumanBudget(budget));
+      value.put("alertOpen",Boolean.TRUE.equals(budget.get("budget_exhausted")) && !"ACTIVE".equals(budget.get("readiness_phase")));
       value.put("counterLineageVerified",Boolean.TRUE.equals(budget.get("budget_lineage_valid")));
       boolean approved=!envelopeBlocked&&!result.containsKey("provenancePublicationBlocked")
           &&approvedReview(current,result.get("challengeStatus"));
@@ -829,7 +830,7 @@ public class ManagedOnboardingReviewService {
       value.put("leased",Boolean.TRUE.equals(budget.get("leased")));
       value.put("delayed",Boolean.TRUE.equals(budget.get("delayed")));
       String reason=budgetGrantReason(current,budget);
-      boolean available=approved&&reason!=null;
+      boolean available=approved&&reason!=null&&requiresHumanBudget(budget);
       value.put("humanBudgetGrantAvailable",available);
       if(available)value.put("reconciledBudgetReason",reason);
       value.put("newBudgetProfile",Map.of("profile","managed-review-recovery.v1","maximumAttempts",3,"maximumElapsedSeconds",900));
@@ -1053,7 +1054,7 @@ public class ManagedOnboardingReviewService {
           b.base_attempts session_base_attempts,b.maximum_attempts session_maximum_attempts,
           b.maximum_elapsed_seconds session_maximum_seconds,b.issued_at session_issued_at,
           b.expires_at session_expires_at,b.state session_state,b.decision_ref,
-          ((r.readiness_session_id is null and r.readiness_attempts between 0 and 128) or (b.session_id is not null
+          ((r.readiness_session_id is null and r.readiness_attempts>=0) or (b.session_id is not null
             and r.readiness_attempts>=b.base_attempts and b.configuration_hash=r.configuration_hash)) budget_lineage_valid,
           case when r.readiness_session_id is null
             then r.readiness_started_at+interval '24 hours'
@@ -1100,10 +1101,16 @@ public class ManagedOnboardingReviewService {
     return availableBudget(state);
   }
 
+  // A refusal may require a new human review. Outages and interrupted leases only slow down.
+  private static boolean requiresHumanBudget(Map<String,Object> state) {
+    return Boolean.TRUE.equals(state.get("budget_exhausted")) &&
+        ("BLOCKED".equals(state.get("readiness_phase")) || humanRecheckCode((String)state.get("readiness_last_code")));
+  }
+
   private static ReadinessDenial availableBudget(Map<String,Object> state){
     if(!Boolean.TRUE.equals(state.get("budget_lineage_valid")))
       return new ReadinessDenial(HttpStatus.CONFLICT,"ONB_READINESS_COUNTER_LINEAGE_UNPROVEN");
-    if(Boolean.TRUE.equals(state.get("budget_exhausted")))return new ReadinessDenial(HttpStatus.CONFLICT,"ONB_READINESS_BUDGET_EXHAUSTED");
+    if(requiresHumanBudget(state))return new ReadinessDenial(HttpStatus.CONFLICT,"ONB_READINESS_BUDGET_EXHAUSTED");
     if(Boolean.TRUE.equals(state.get("delayed")))return new ReadinessDenial(HttpStatus.TOO_MANY_REQUESTS,"ONB_READINESS_BACKOFF");
     return null;
   }
@@ -1218,7 +1225,7 @@ public class ManagedOnboardingReviewService {
     }
     if(denial!=null)throw denial.failure();
     boolean recheck="PAUSED".equals(state.get("readiness_phase"))&&humanRecheckCode((String)state.get("readiness_last_code"));
-    long generation=db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=coalesce(readiness_started_at,clock_timestamp()),readiness_attempts=readiness_attempts+1,readiness_generation=readiness_generation+1,readiness_phase='CHECKING_COMPATIBILITY',readiness_lease_until=least(clock_timestamp()+interval '60 seconds',cast(:deadline as timestamptz)),readiness_next_at=null,readiness_last_code=null where challenge_id=:c returning readiness_generation").param("c",challenge).param("deadline",state.get("budget_deadline")).query(Long.class).single();
+    long generation=db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=coalesce(readiness_started_at,clock_timestamp()),readiness_attempts=readiness_attempts+1,readiness_generation=readiness_generation+1,readiness_phase='CHECKING_COMPATIBILITY',readiness_lease_until=clock_timestamp()+interval '60 seconds',readiness_next_at=null,readiness_last_code=null where challenge_id=:c returning readiness_generation").param("c",challenge).query(Long.class).single();
     return new ActivationClaim(challenge,version,source,hash,decision.expectedVersion(),generation,(Map<String,Object>)current.get("configuration"),receipt(current,review),false,recheck);
   }
   @Transactional public void activationPhase(ActivationClaim claim,String phase){
@@ -1239,10 +1246,10 @@ public class ManagedOnboardingReviewService {
   @Transactional public void activationFailure(ActivationClaim claim,String code,boolean transientFailure){activationFailure(claim,code,transientFailure,0);}
   @Transactional public void activationFailure(ActivationClaim claim,String code,boolean transientFailure,int retryAfterSeconds){
     String safe=code!=null&&code.matches("[A-Z0-9_]{1,100}")?code:"ONB_READINESS_FAILED";
-    var counts=db.sql("select readiness_attempts from ouf_onboarding.managed_onboarding_review where challenge_id=:c and readiness_generation=:g").param("c",claim.challenge()).param("g",claim.generation()).query(Integer.class).optional();
+    var counts=db.sql("select case when readiness_started_at<=clock_timestamp()-interval '24 hours' then 128 else readiness_attempts end from ouf_onboarding.managed_onboarding_review where challenge_id=:c and readiness_generation=:g").param("c",claim.challenge()).param("g",claim.generation()).query(Integer.class).optional();
     if(counts.isEmpty())return;
     int base=switch(counts.get()){case 1->5;case 2->15;case 3->60;case 4->300;default->900;};
-    int delay=Math.max(retryAfterSeconds,java.util.concurrent.ThreadLocalRandom.current().nextInt(Math.max(1,base*4/5),base*6/5+1));
+    int delay=Math.max(retryAfterSeconds,base==900?900:java.util.concurrent.ThreadLocalRandom.current().nextInt(base,base*6/5+1));
     db.sql("update ouf_onboarding.managed_onboarding_review set readiness_phase=:p,readiness_lease_until=null,readiness_next_at=case when :retry then clock_timestamp()+make_interval(secs=>:delay) else null end,readiness_last_code=:code where challenge_id=:c and readiness_generation=:g and readiness_lease_until>clock_timestamp()")
         .param("p",transientFailure?"PAUSED":"BLOCKED").param("retry",transientFailure).param("delay",delay).param("code",safe).param("c",claim.challenge()).param("g",claim.generation()).update();
   }
