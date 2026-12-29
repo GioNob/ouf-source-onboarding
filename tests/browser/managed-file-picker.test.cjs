@@ -340,3 +340,85 @@ test('ogni scelta di accesso distingue il chatbot da internet e avverte delle co
   assert.match(review,/columnAudience\(row\)/);
   assert.match(review,/columnAudience\(element\('td',row.access/);
 });
+
+for (const handoff of ['', '?handoff=00000000-0000-4000-8000-000000000001']) {
+  test('startup prima del controller, poi ZIP respinto e corretto '+handoff,async()=>{
+    let submit, now=0;
+    const sends=[],waits=[];
+    const elements={upload:{addEventListener:(_,fn)=>submit=fn},file:{files:[new File(['bad'],'map.zip')],
+      dataset:{formats:JSON.stringify({zip:{mediaType:'application/zip',maxBytes:4096}})}},send:{},result:{},status:{}};
+    const csrf={csrfToken:'fixture',csrfHeader:'X-CSRF'};
+    const session={turn(){},backoff:()=>5000,read:async()=>Response.json({...csrf,uploadStatus:'NOT_STARTED'}),
+      fetch:async(path,options)=>{
+        sends.push({path,options});
+        if(sends.length===1)return new Response('',{status:503,headers:{'X-OUF-Startup':'waiting','Retry-After':'60'}});
+        if(sends.length===2)return Response.json({code:'ONB_SHP_INDEX_MISMATCH',detail:'INDEX_MISMATCH'},{status:422});
+        return Response.json({assetId:'00000000-0000-4000-8000-000000000002'},{status:201});
+      }};
+    runInNewContext(script,{document:{getElementById:id=>elements[id]},URLSearchParams,crypto:webcrypto,
+      window:{location:{search:handoff}},ThsSession:session,Date:class extends Date{static now(){return now;}},
+      setTimeout(fn,delay){waits.push(delay);queueMicrotask(()=>{now+=delay;fn();});}});
+    await submit({preventDefault(){}});
+    assert.equal(sends.length,2);
+    assert.deepEqual(waits,[60000]);
+    assert.equal(sends[0].options.body,sends[1].options.body);
+    assert.equal(sends[0].options.headers['X-Upload-Receipt'],sends[1].options.headers['X-Upload-Receipt']);
+    assert.equal(elements.send.disabled,false);
+    assert.match(elements.status.textContent,/\.shx/);
+    elements.file.files=[new File(['fixed'],'map.zip')];
+    await submit({preventDefault(){}});
+    assert.equal(sends.length,3);
+    assert.equal(sends[2].path,sends[0].path);
+    assert.match(elements.status.textContent,/File caricato/);
+  });
+}
+
+test('esito ignoto: solo letture fino alla rinuncia atomica, poi scelta libera',async()=>{
+  let submit,uploads=0,cancels=0;
+  const nodes={upload:{addEventListener:(_,fn)=>submit=fn},file:{files:[new File(['fixture'],'map.gpkg')],
+    dataset:{formats:JSON.stringify({gpkg})}},send:{},result:{},status:{},abandon:{hidden:true}};
+  const session={turn(){},observe:()=>()=>{},read:async()=>Response.json({csrfToken:'fixture',csrfHeader:'X-CSRF',
+    uploadStatus:'UNKNOWN',uploadVersion:'1'}),fetch:async(path)=>{
+    if(path.includes('abandon')) {cancels++;return new Response(null,{status:204});}
+    uploads++;
+    throw new TypeError('lost');
+  }};
+  runInNewContext(script,{document:{getElementById:id=>nodes[id]},URLSearchParams,crypto:webcrypto,
+    window:{location:{search:''}},ThsSession:session});
+  await submit({preventDefault(){}});
+  await submit({preventDefault(){}});
+  assert.equal(uploads,1);
+  assert.equal(nodes.abandon.hidden,false);
+  await nodes.abandon.onclick();
+  assert.equal(cancels,1);
+  assert.equal(nodes.send.disabled,false);
+  assert.equal(nodes.file.disabled,false);
+});
+
+test('le anomalie restano leggibili per pagina senza cambiare profilo',async()=>{
+  const nodes=Object.fromEntries(['file','upload','send','result','status','isolations','previousIssues','nextIssues',
+    'isolationList','isolationStatus'].map(id=>[id,{}]));
+  nodes.upload.addEventListener=()=>{};
+  const list=[];
+  nodes.isolationList.replaceChildren=()=>{list.length=0;};
+  nodes.isolationList.append=node=>list.push(node.textContent);
+  const paths=[];
+  const context={document:{getElementById:id=>nodes[id],createElement:()=>({})},URLSearchParams,window:{location:{search:''}},
+    ThsSession:{turn(){},read:async path=>{
+      paths.push(path);
+      const offset=Number(new URL(path,'https://fixture.invalid').searchParams.get('offset'));
+      return Response.json({profileId:'pin',total:51,hasMore:offset===0,
+        items:offset===0?Array.from({length:50},(_,i)=>({row:i+2,reason:'COLUMN_COUNT'})):
+          [{row:52,column:2,layer:'layer 1',reason:'DBF_CELL_ENCODING'}]});
+    }}};
+  runInNewContext(script,context);
+  context.uploaded('00000000-0000-4000-8000-000000000001');
+  await nodes.nextIssues.onclick();
+  assert.equal(list.length,50);
+  await nodes.nextIssues.onclick();
+  assert.match(paths[1],/pinned=pin&offset=50/);
+  assert.match(list[0],/layer 1.*52.*colonna 2.*codifica/);
+  assert.equal(nodes.nextIssues.hidden,true);
+  await nodes.previousIssues.onclick();
+  assert.equal(list.length,50);
+});

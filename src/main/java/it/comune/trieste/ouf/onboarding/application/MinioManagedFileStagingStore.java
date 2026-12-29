@@ -31,6 +31,19 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore,Con
 
   private record Credentials(String access,String secret,MinioClient client) {}
   private final String bucket;
+  private final StagingJournal journal;
+  private final Duration callTimeout;
+  private final java.util.concurrent.atomic.AtomicBoolean recovering=new java.util.concurrent.atomic.AtomicBoolean();
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay=5000,initialDelay=10000)
+  void reconcileWrites() {
+    if(recovering.compareAndSet(false,true)) Thread.startVirtualThread(()->{
+      try { journal.recover(this,callTimeout); }
+      catch(RuntimeException unavailable) {
+        org.slf4j.LoggerFactory.getLogger(getClass()).warn("ONB_STAGING_RECONCILIATION_DELAYED");
+      } finally { recovering.set(false); }
+    });
+  }
   private final ManagedFileContentInspector inspector;
 
   @Autowired
@@ -41,7 +54,9 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore,Con
       @Value("${ouf.onboarding.staging.secret-key-file}") Path secretKeyFile,
       @Value("${ouf.onboarding.staging.connect-timeout:PT5S}") Duration connect,
       @Value("${ouf.onboarding.staging.idle-timeout:PT10S}") Duration idle,
-      @Value("${ouf.onboarding.staging.call-timeout:PT2M}") Duration call, ManagedFileContentInspector inspector) throws Exception {
+      @Value("${ouf.onboarding.staging.call-timeout:PT2M}") Duration call, ManagedFileContentInspector inspector,StagingJournal journal) throws Exception {
+    this.journal=journal;
+    this.callTimeout=call;
     this.inspector=inspector;
     this.bucket=bucket;
     if(!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"))throw new IllegalArgumentException("invalid staging bucket");
@@ -70,7 +85,13 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore,Con
   }
 
   // Visible for storage tests without reading any real credentials.
-  MinioManagedFileStagingStore(MinioClient minio,String bucket,ManagedFileContentInspector inspector){this.inspector=inspector;this.minio=Configured.once("FILE_STORAGE",()->minio);this.bucket=bucket;}
+  MinioManagedFileStagingStore(MinioClient minio,String bucket,ManagedFileContentInspector inspector,StagingJournal journal){
+    this.journal=journal;
+    this.callTimeout=Duration.ofMinutes(2);
+    this.inspector=inspector;
+    this.minio=Configured.once("FILE_STORAGE",()->minio);
+    this.bucket=bucket;
+  }
 
   @Override public String put(InputStream content,long size,String mediaType) throws IOException {
     var format=inspector.requireFormat(mediaType);
@@ -78,6 +99,7 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore,Con
     if(content==null||size<=0)throw new IllegalArgumentException("file exceeds staging limit");
     String id=UUID.randomUUID().toString();
     var client=minio.get();
+    journal.reserve(PREFIX+id,callTimeout);
     try {
       client.putObject(PutObjectArgs.builder().bucket(bucket).object("managed-files/"+id)
           .stream(content,size,-1).contentType(mediaType).build());
@@ -102,11 +124,22 @@ public class MinioManagedFileStagingStore implements ManagedFileStagingStore,Con
     catch(Exception e){return false;}
   }
 
+  @Override public void discard(String ref) {
+    objectId(ref);
+    journal.discard(ref);
+  }
+
   @Override public void delete(String ref){
     String id=objectId(ref);
     var client=minio.get();
     try{client.removeObject(RemoveObjectArgs.builder().bucket(bucket).object("managed-files/"+id).build());}
-    catch(Exception e){throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_STAGING_DELETE_FAILED","Managed file staging delete failed");}
+    catch(Exception e){
+      var response=e instanceof ErrorResponseException error?error.response():null;
+      boolean retryable=response==null?RowRetry.interruptedTransport(e):RowRetry.temporary(response.code());
+      int after=response==null?0:RowRetry.hint(response.headers("Retry-After"));
+      throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_STAGING_DELETE_FAILED","Managed file staging delete failed",
+          java.util.Map.of("retryable",retryable,"retryAfter",after));
+    }
   }
 
   static String objectId(String ref){

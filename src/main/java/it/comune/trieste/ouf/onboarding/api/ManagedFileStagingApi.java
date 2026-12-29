@@ -77,7 +77,7 @@ public class ManagedFileStagingApi {
       if(receipt!=null) {
         UUID id=UUID.fromString(receipt);
         if(!id.toString().equals(receipt) || declaredHash==null) throw new IllegalArgumentException("Invalid receipt");
-        upload=handoffs.upload(id,principal.tenantId(),actor.subject(),hash,format.mediaType(),encodedName,
+        upload=handoffs.forwarded(id,principal.tenantId(),actor.subject(),hash,format.mediaType(),encodedName,
             request.getHeader(CHOICE),request.getHeader(NAMES));
         var existing=handoffs.registered(upload);
         if(existing!=null) return created(existing);
@@ -102,7 +102,7 @@ public class ManagedFileStagingApi {
               ? java.util.Optional.<Map<String,Object>>empty()
               : files.reconcileExcel(ref,table.origin(),actor.subject(),principal.tenantId());
           if (committed.isEmpty()) {
-            storage.delete(ref);
+            storage.discard(ref);
             throw failure;
           }
           asset=committed.get();
@@ -122,16 +122,16 @@ public class ManagedFileStagingApi {
         } catch(RuntimeException failure){
           var committed=files.reconcileSpatial(ref,table.origin(),actor.subject(),principal.tenantId());
           if(committed.isEmpty()){
-            storage.delete(ref);
+            storage.discard(ref);
             throw failure;
           }
           asset=committed.get();
         }
         var result=new java.util.LinkedHashMap<>(asset);
         var notes=table.origin().layers().stream().flatMap(layer->layer.warnings().stream()).distinct().toList();
-        if(!notes.isEmpty()){
-          long count=table.origin().layers().stream().mapToLong(layer->layer.issues().size()).sum();
-          result.put("spatialNotice",(count==0?"":"Righe isolate: "+count+". ")+
+        long count=table.origin().layers().stream().mapToLong(layer->layer.issues().size()).sum();
+        if(count>0 || !notes.isEmpty()){
+          result.put("spatialNotice",(count==0?"":"Anomalie: "+count+". ")+
               String.join(" ",notes.stream().limit(10).toList()));
         }
         return created(result);
@@ -140,8 +140,15 @@ public class ManagedFileStagingApi {
       var header=upload!=null && ManagedFileContentInspector.CSV.equals(format.mediaType())?inspector.csvHeader(original):null;
       String ref;
       try(var source=Files.newInputStream(staged)){ref=storage.put(source,size,format.mediaType());}
-      return created(register(upload,ref,hash,header,()->files.registerOwned(null,ref,hash,format.mediaType(),original.length,
-          actor.subject(),"retention://managed-files/30d",principal.tenantId(),fileName)));
+      try {
+        return created(register(upload,ref,hash,header,()->files.registerOwned(null,ref,hash,format.mediaType(),original.length,
+            actor.subject(),"retention://managed-files/30d",principal.tenantId(),fileName)));
+      } catch(RuntimeException failure) {
+        var committed=files.reconcileUpload(ref,hash,format.mediaType(),actor.subject(),principal.tenantId());
+        if(committed.isPresent()) return created(committed.get());
+        storage.discard(ref);
+        throw failure;
+      }
     } catch(NoSuchAlgorithmException e){throw new IllegalStateException("SHA-256 unavailable",e);}
       finally {Files.deleteIfExists(staged);}
   }
@@ -150,7 +157,7 @@ public class ManagedFileStagingApi {
     if(upload==null) return create.get();
     var asset=handoffs.register(upload,digest,header,create);
     // A concurrent registration won after the preflight. Each put has its own fresh reference.
-    if(!ref.equals(asset.get("staging_ref"))) storage.delete(ref);
+    if(!ref.equals(asset.get("staging_ref"))) storage.discard(ref);
     return asset;
   }
 

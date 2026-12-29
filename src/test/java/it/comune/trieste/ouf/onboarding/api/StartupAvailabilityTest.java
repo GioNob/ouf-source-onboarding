@@ -163,7 +163,7 @@ class StartupAvailabilityTest {
     ThsErrors.respond(new MockHttpServletRequest("GET", "/trusted-human/onboarding/example"), response, 503);
     assertThat(response.getStatus()).isEqualTo(503);
     assertThat(response.getContentAsString()).contains("In attesa", "automaticamente").doesNotContain("Errore 503");
-    assertThat(response.getHeader("Refresh")).isNotBlank();
+    assertThat(response.getContentAsString()).contains("Riprova subito","location.reload");
   }
 
   @Test void localProbeBackoffStaysWithin72Seconds() {
@@ -278,6 +278,10 @@ class StartupAvailabilityTest {
         auth, mock(ReleaseCapabilityRegistration.class), beans.getBeanProvider(JwtDecoder.class), clock);
     startup.database.poll();
     assertThat(startup.health().getDetails()).containsEntry("DATABASE",sqlState.equals("28P01") ? "INVALID" : "WAITING");
+    var page=new MockHttpServletResponse();
+    startup.startupBarrier().getFilter().doFilter(new MockHttpServletRequest("GET","/trusted-human/managed-files/"),page,new MockFilterChain());
+    assertThat(page.getHeader("X-OUF-Startup")).isEqualTo(sqlState.equals("28P01")?"invalid":"waiting");
+    assertThat(page.getContentAsString().contains("Riprova subito")).isEqualTo(sqlState.equals("08001"));
     at(6);
     startup.database.poll();
     at(16);

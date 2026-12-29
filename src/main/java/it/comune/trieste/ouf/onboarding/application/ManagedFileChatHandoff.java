@@ -126,36 +126,117 @@ public class ManagedFileChatHandoff {
     reclaim();
     UUID id = UUID.randomUUID();
     if (insert(id,commandKey,tenant,subject) != 1) throw conflict("ONB_HANDOFF_COMMAND_CONFLICT");
+    db.update("update "+TABLE+" set direct_upload=true where handoff_id=?",id);
     return id;
   }
 
-  /** Only the adapter that reserved this direct attempt can release it after a proven refusal. */
-  public void releaseUpload(UUID id,UUID commandKey,String tenant,String subject) {
-    if (db.update("delete from "+TABLE+" where handoff_id=? and command_key=? and tenant_id=? and subject_id=?"
-        +" and state='PENDING' and observation_version=1 and not legacy and not receipt_retired",
-        id,commandKey,tenant,subject)!=1) throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+  public enum UploadState { NOT_STARTED, IN_PROGRESS, UNKNOWN, STAGED, REJECTED, EXPIRED }
+
+  /** Only the picker sees an intermediate failure. Chat observes one final decision. */
+  public String pickerState(UUID id,String tenant,String subject) {
+    return picker(id,false,tenant,subject).get("uploadStatus");
+  }
+
+  public Map<String,String> picker(UUID id,boolean direct,String tenant,String subject) {
+    var rows=db.query("select * from "+TABLE+" where "+(direct?"command_key":"handoff_id")+
+        "=? and tenant_id=? and subject_id=? and direct_upload=?",
+        (rs,i)->{
+          var row=Receipt.read(rs,i);
+          var state=row.retired()?UploadState.EXPIRED:"PENDING".equals(row.state())
+              ? (!now().isBefore(row.until())?UploadState.EXPIRED:UploadState.valueOf(rs.getString("upload_phase")))
+              : UploadState.valueOf(row.state());
+          var out=new LinkedHashMap<String,String>();
+          out.put("uploadStatus",state.name());
+          out.put("uploadVersion",Long.toString(rs.getLong("upload_generation")));
+          if(row.asset()!=null) {
+            files.requireTenantOwner(row.asset(),tenant,subject);
+            if(direct) out.put("assetId",row.asset().toString());
+          }
+          return out;
+        },id,tenant,subject,direct);
+    return rows.isEmpty() ? Map.of("uploadStatus",direct?"NOT_STARTED":"EXPIRED","uploadVersion","0"):rows.getFirst();
   }
 
   public Map<String,Object> uploadResult(UUID commandKey, String tenant, String subject) {
     var ids = db.queryForList("select handoff_id from " + TABLE +
         " where command_key=? and tenant_id=? and subject_id=?", UUID.class, commandKey, tenant, subject);
-    return ids.isEmpty() ? LEGACY_PENDING : result(ids.getFirst(), tenant, subject);
+    return ids.isEmpty() ? Map.of("status","NOT_STARTED") : result(ids.getFirst(), tenant, subject);
   }
 
   /** Only the authenticated picker may bind a receipt to an exact choice of bytes and columns. */
-  public record Upload(UUID id,String tenant,String subject,String intent) {}
+  public record Upload(UUID id,String tenant,String subject,String intent,UUID attempt) {}
 
   public Upload upload(UUID id,String tenant,String subject,String digest,String media,String name,String choice,String edits) {
-    return new Upload(id,tenant,subject,files.uploadIntent(digest,media,name,choice,edits));
+    return new Upload(id,tenant,subject,files.uploadIntent(digest,media,name,choice,edits),UUID.randomUUID());
   }
 
-  public void prepare(Upload upload) {
+  /** The opaque receipt carried through the gateway identifies the attempt, never just the chat. */
+  public Upload forwarded(UUID attempt,String tenant,String subject,String digest,String media,String name,String choice,String edits) {
+    var ids=db.queryForList("select handoff_id from "+TABLE+" where upload_attempt=? and tenant_id=? and subject_id=?",
+        UUID.class,attempt,tenant,subject);
+    if(ids.isEmpty()) throw conflict("ONB_HANDOFF_UNAVAILABLE");
+    return new Upload(ids.getFirst(),tenant,subject,files.uploadIntent(digest,media,name,choice,edits),attempt);
+  }
+
+  public Upload begin(UUID handoff,UUID key,long generation,String tenant,String subject,String digest,
+                      String media,String name,String choice,String edits) {
+    return tx.execute(ignored->{
+      UUID id=handoff;
+      if(id==null) {
+        var existing=db.queryForList("select handoff_id from "+TABLE+
+            " where command_key=? and tenant_id=? and subject_id=? and direct_upload and upload_phase='NOT_STARTED'",
+            UUID.class,key,tenant,subject);
+        id=existing.isEmpty()?reserveUpload(key,tenant,subject):existing.getFirst();
+      }
+      var upload=upload(id,tenant,subject,digest,media,name,choice,edits);
+      prepare(upload,handoff==null?null:generation);
+      return upload;
+    });
+  }
+
+  void prepare(Upload upload) { prepare(upload,null); }
+
+  private void prepare(Upload upload,Long generation) {
     if(db.update("update "+TABLE+"""
-         set upload_intent=? where handoff_id=? and tenant_id=? and subject_id=? and not receipt_retired
-           and (upload_intent is null or upload_intent=?)
-           and ((state='PENDING' and wait_until>?) or state='STAGED')
-        """,upload.intent(),upload.id(),upload.tenant(),upload.subject(),upload.intent(),Timestamp.from(now()))!=1)
+         set upload_intent=?,upload_attempt=?,upload_phase='IN_PROGRESS',upload_generation=upload_generation+1
+         where handoff_id=? and tenant_id=? and subject_id=? and not receipt_retired
+           and state='PENDING' and wait_until>? and upload_phase in ('NOT_STARTED','REJECTED')
+           and (not direct_upload or (upload_phase='NOT_STARTED' and (upload_intent is null or upload_intent=?)))
+           and (cast(? as bigint) is null or (not direct_upload and upload_generation=?))
+        """,upload.intent(),upload.attempt(),upload.id(),upload.tenant(),upload.subject(),Timestamp.from(now()),
+        upload.intent(),generation,generation)!=1) throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+  }
+
+  public void refuse(Upload upload) { transition(upload,UploadState.REJECTED); }
+
+  public void transition(Upload upload,UploadState phase) {
+    if(phase!=UploadState.UNKNOWN && phase!=UploadState.REJECTED && phase!=UploadState.NOT_STARTED)
+      throw new IllegalArgumentException("Invalid upload transition");
+    if(db.update("update "+TABLE+"""
+         set upload_phase=?,upload_attempt=case when ? then upload_attempt end,
+             upload_intent=case when ? then upload_intent end
+         where handoff_id=? and tenant_id=? and subject_id=? and upload_attempt=?
+           and state='PENDING' and wait_until>? and upload_phase in ('IN_PROGRESS','UNKNOWN')
+        """,phase.name(),phase==UploadState.UNKNOWN,phase!=UploadState.REJECTED,
+        upload.id(),upload.tenant(),upload.subject(),upload.attempt(),Timestamp.from(now()))!=1)
       throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+  }
+
+  /** Explicit human cancellation serializes with the commit. Fence even a POST still on its way here. */
+  public void abandon(UUID key,boolean direct,long version,String tenant,String subject) {
+    tx.executeWithoutResult(ignored->{
+      if(direct && version==0) {
+        var id=UUID.randomUUID();
+        if(insert(id,key,tenant,subject)==1)
+          db.update("update "+TABLE+" set direct_upload=true where handoff_id=?",id);
+      }
+      if(db.update("update "+TABLE+"""
+           set upload_phase='REJECTED',upload_attempt=null,upload_intent=null,upload_generation=upload_generation+1
+           where tenant_id=? and subject_id=? and direct_upload=? and upload_generation=? and state='PENDING'
+             and wait_until>? and
+          """+(direct?"command_key":"handoff_id")+"=?",tenant,subject,direct,version,Timestamp.from(now()),key)!=1)
+        throw conflict("ONB_HANDOFF_OUTCOME_CONFLICT");
+    });
   }
 
   /** A client-supplied receipt alone cannot confirm a header. Verify the THS binding against the actual bytes. */
@@ -165,8 +246,8 @@ public class ManagedFileChatHandoff {
 
   private Map<String,Object> registered(Upload upload,boolean lock) {
     var rows=db.query("select * from "+TABLE+"""
-         where handoff_id=? and tenant_id=? and subject_id=? and upload_intent=? and not receipt_retired
-        """+(lock?" for update":""),Receipt::read,upload.id(),upload.tenant(),upload.subject(),upload.intent());
+         where handoff_id=? and tenant_id=? and subject_id=? and upload_intent=? and upload_attempt=? and not receipt_retired
+        """+(lock?" for update":""),Receipt::read,upload.id(),upload.tenant(),upload.subject(),upload.intent(),upload.attempt());
     if(rows.isEmpty()) throw conflict("ONB_HANDOFF_UNAVAILABLE");
     var row=rows.getFirst();
     if("STAGED".equals(row.state())) {
@@ -191,8 +272,8 @@ public class ManagedFileChatHandoff {
       var at=Timestamp.from(now());
       if(db.update("update "+TABLE+"""
            set state='STAGED',asset_id=?,completed_at=?,observation_version=observation_version+1
-           where handoff_id=? and state='PENDING' and observation_version=1 and wait_until>?
-          """,id,at,upload.id(),at)!=1) throw conflict("ONB_HANDOFF_EXPIRED");
+           where handoff_id=? and state='PENDING' and observation_version=1 and wait_until>? and upload_attempt=?
+          """,id,at,upload.id(),at,upload.attempt())!=1) throw conflict("ONB_HANDOFF_EXPIRED");
       return asset;
     });
   }
@@ -310,7 +391,7 @@ public class ManagedFileChatHandoff {
         """, cutoff);
     // Keep the issued ID and command binding: an old URL must never become an unissued legacy ID.
     db.update("update " + TABLE + """
-         set receipt_retired=true, asset_id=null, code=null, upload_intent=null
+         set receipt_retired=true, asset_id=null, code=null, upload_intent=null, upload_attempt=null
          where handoff_id in (select handoff_id from ouf_onboarding.managed_file_handoff
            where not legacy and not receipt_retired and completed_at<=?
            order by completed_at limit 64 for update skip locked)

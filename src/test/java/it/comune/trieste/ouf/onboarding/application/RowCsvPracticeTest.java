@@ -295,6 +295,39 @@ class RowCsvPracticeTest {
     assertThat(profile.columns().getLast().name()).isEqualTo(field);
   }
 
+  @Test void completeReadBeatsAConsistentPrefix() {
+    var adapter=new CsvFormatAdapter();
+    for(String sep:List.of(";",",")) {
+      var other=sep.equals(",")?";":",";
+      for(int n=1;n<=12;n++) {
+        String csv="a"+other+"b"+sep+"c\n"+("1"+other+"2"+sep+"x\n").repeat(n)
+            +"\"3\""+sep+"y\n\"4\""+sep+"z\n";
+        var bytes=csv.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(adapter.profile(bytes).metadata()).containsEntry("delimiter",sep).containsEntry("rows",n+2);
+        assertThat(adapter.previewHeader(bytes)).containsExactly("a"+other+"b","c");
+      }
+    }
+  }
+
+  @Test void generatedTablesAgreeOnEmptiesShortRowsAndEscapedText() {
+    var adapter=new CsvFormatAdapter();
+    for(String sep:List.of(";",",")) for(String eol:List.of("\n","\r\n","\r")) {
+      var other=sep.equals(",")?";":",";
+      for(int n=1;n<=8;n++) {
+        String cell="\"test"+other+sep+"\"\""+eol+"text\"";
+        var bytes=("a"+sep+"b"+eol+("1"+sep+cell+eol+sep+eol+eol+"2"+eol).repeat(n))
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var profile=adapter.profile(bytes);
+        assertThat(profile).isEqualTo(v2(bytes));
+        assertThat(profile.metadata()).containsEntry("delimiter",sep).containsEntry("rows",2*n).containsEntry("usableRows",n);
+        var source=RowCsv.source("fixture",vector.at("/pin/unitProfileRef"),"projection-1",sep,bytes);
+        assertThat(source.at("/observed/rowCount").asInt()).isEqualTo(2*n);
+        var one=("a"+eol+eol+(cell+eol).repeat(n)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(adapter.profile(one).metadata()).containsEntry("columns",1).containsEntry("rows",n);
+      }
+    }
+  }
+
   @Test void bothProjectionsSkipEmptyRecords() {
     ObjectNode basis=vector.at("/rounds/1/proposal/basis").deepCopy();
     var csv=vector.path("csv").asText().stripTrailing()+"\n\n";

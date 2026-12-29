@@ -51,7 +51,33 @@ class ManagedFileStagingApiTest {
     var api=new ManagedFileStagingApi(store,files,inspector,actors);
     if (outcome.equals("committed")) assertThat(api.upload(request,null).getBody()).containsEntry("asset_id",id);
     else assertThatThrownBy(()->api.upload(request,null)).hasMessage(outcome.equals("unknown")?"unknown":failure.getMessage());
-    verify(store,times(Set.of("absent","rollback").contains(outcome)?1:0)).delete("object://fixture/derived");
+    verify(store,times(Set.of("absent","rollback").contains(outcome)?1:0)).discard("object://fixture/derived");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"absent","committed","unknown"})
+  void csvChecksCommitBeforeReleasingItsReference(String outcome) throws Exception {
+    var request=new MockHttpServletRequest();
+    bind(request);
+    byte[] data="a,b\n1,2\n".getBytes(StandardCharsets.UTF_8);
+    request.setContent(data);
+    var store=mock(ManagedFileStagingStore.class);
+    var files=mock(ManagedFileService.class);
+    var actors=mock(TrustedActorResolver.class);
+    when(actors.requireHuman(any(),anyString())).thenReturn(new OnboardingService.Actor("human:operator","HUMAN_USER"));
+    var ref="object://fixture/"+UUID.randomUUID();
+    when(store.put(any(),anyLong(),anyString())).thenReturn(ref);
+    when(files.registerOwned(isNull(),eq(ref),any(),any(),anyLong(),any(),any(),any(),isNull()))
+        .thenThrow(new org.springframework.transaction.TransactionSystemException("uncertain"));
+    var recovery=when(files.reconcileUpload(eq(ref),any(),eq("text/csv"),eq("human:operator"),eq("tenant-a")));
+    var id=UUID.randomUUID();
+    if(outcome.equals("committed")) recovery.thenReturn(java.util.Optional.of(Map.of("asset_id",id)));
+    else if(outcome.equals("unknown")) recovery.thenThrow(new IllegalStateException("unknown"));
+    else recovery.thenReturn(java.util.Optional.empty());
+    var api=new ManagedFileStagingApi(store,files,new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),actors);
+    if(outcome.equals("committed")) assertThat(api.upload(request,null).getBody()).containsEntry("asset_id",id);
+    else assertThatThrownBy(()->api.upload(request,null)).hasMessage(outcome.equals("unknown")?"unknown":"uncertain");
+    verify(store,times(outcome.equals("absent")?1:0)).discard(ref);
   }
 
   @Test void occupiedReaderDoesNotConsumeStagingBody() throws Exception {

@@ -39,7 +39,8 @@ class ManagedProfileFailureRuntimeTest {
       assertThat((List<?>)profile.get("redacted_sample")).hasSize(2);
       var meta=(Map<?,?>)profile.get("metadata");
       assertThat(meta.get("usableRows")).isEqualTo(2);
-      assertThat(meta.get("isolatedRows")).isEqualTo(Map.of("2","COLUMN_COUNT"));
+      assertThat(meta.get("isolatedCount")).isEqualTo(1);
+      assertThat(meta.get("isolatedRows")).isNull();
       assertThat(files.quarantines("OPEN")).isEmpty();
     } finally {
       org.springframework.test.util.ReflectionTestUtils.setField(files,"rowV2",old);

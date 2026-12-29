@@ -28,26 +28,19 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
         .setSkipHeaderRecord(true).setDuplicateHeaderMode(DuplicateHeaderMode.ALLOW_ALL).get();
   }
 
-  // Commons CSV includes the complete first row in its missing-name exception.
-  private static CSVParser open(String text,char separator) throws IOException {
-    try {
-      return CSVParser.parse(text,format(String.valueOf(separator),'"'));
-    } catch (IllegalArgumentException invalidHeader) {
-      throw new IllegalArgumentException("headers must be non-empty and unique");
-    }
+  private static CsvRecords open(String text,char separator) throws IOException {
+    return new CsvRecords(text,format(String.valueOf(separator),'"'));
   }
 
   @Override public Profile profile(byte[] bytes) {
-    return profile(bytes,false);
+    return countedProfile(bytes,null);
   }
 
-  Profile profile(byte[] bytes,boolean v2) { return profile(bytes,v2,null); }
-
   /** The tally, if any, counts the same rows. It never changes the profile. */
-  Profile profile(byte[] bytes,boolean v2,RowCsvTally tally) {
+  Profile countedProfile(byte[] bytes,RowCsvTally tally) {
     String text=decode(bytes);
     char separator=delimiter(text);
-    try(CSVParser parser=open(text,separator)) {
+    try(var parser=open(text,separator)) {
       List<String> headers=parser.getHeaderNames();validateHeaders(headers);
       if(tally!=null)tally.attempt(()->tally.header(headers,String.valueOf(separator)));
       List<Set<String>> distinct=new ArrayList<>(headers.size());
@@ -55,16 +48,15 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
       String[] types=new String[headers.size()];boolean[] nullable=new boolean[headers.size()];
       int[] present=new int[headers.size()];
       List<Map<String,String>> sample=new ArrayList<>(5);int rows=0,out=0,maxCellChars=0;
-      var isolated=new LinkedHashMap<String,String>();
+      var isolated=new ArrayList<Isolation>();
       for(CSVRecord record:parser) {
-        // Ordinary ingestion counts full-width records even when all their cells are empty.
-        if((v2 || !record.isConsistent()) && RowCsv.empty(record,headers.size(),text))continue;
-        if(rows>=limits.maxRows()){rows++;continue;} // Only counted, to tell how many they are.
+        rows=parser.count();
+        if(rows>limits.maxRows())continue;
         var reason=RowCsvRows.unreadable(record,headers);
-        if(tally!=null)tally.attempt(()->tally.accept(record,reason==null));
+        if(tally!=null)tally.attempt(()->tally.accept(parser.count(),record,reason==null));
         if(reason!=null) {
-          isolated.put(Long.toString(record.getRecordNumber()),reason.name());
-          out++;rows++;continue;
+          isolated.add(new Isolation(record.getRecordNumber()+1,reason.name(),null,null));
+          out++;continue;
         }
         Map<String,String> example=sample.size()<5?new LinkedHashMap<>():null;
         for(int c=0;c<headers.size();c++) {
@@ -80,7 +72,6 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           if(example!=null)example.put(headers.get(c),redact(headers.get(c),raw));
         }
         if(example!=null)sample.add(example);
-        rows++;
       }
       limits.check(rows,0);
       List<ColumnProfile> columns=new ArrayList<>(headers.size());List<String> keys=new ArrayList<>();
@@ -103,10 +94,10 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           "headerRow",1,"rows",rows,"textKeys",textKeys,"columns",headers.size(),"maxCellChars",maxCellChars));
       if(!isolated.isEmpty()) {
         metadata.put("usableRows",rows-out);
-        metadata.put("isolatedRows",isolated);
+        metadata.put("isolatedCount",out);
       }
       return new Profile("CSV",Map.copyOf(metadata),List.copyOf(columns),List.copyOf(keys),List.copyOf(sample),
-          Map.of(FLAT_PROFILE,values));
+          Map.of(FLAT_PROFILE,values),List.copyOf(isolated));
     } catch(IOException e) {throw new IllegalArgumentException("invalid CSV",e);
     } catch(UncheckedIOException e) {throw broken(e);}
   }
@@ -130,7 +121,8 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     try {
       String text=decode(bytes);
       try(var parser=open(text,delimiter(text))) {
-        for(var row:parser)if(!RowCsv.empty(row,parser.getHeaderNames().size(),text))rows++;
+        for(var ignored:parser) { /* count all logical rows */ }
+        rows=parser.count();
       }
     } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return;} // The profile tells why.
     limits.check(rows,0);
@@ -150,53 +142,62 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
     } catch (IOException | UncheckedIOException e) { throw new IllegalArgumentException("invalid CSV"); }
   }
 
-  // Count only outside quoted fields of the first logical record.
-  private char delimiter(String text) {
-    int comma=0,semicolon=0;
+  // A delimiter must actually divide the header if either does. Otherwise both readings
+  // are candidates for a one-column table. Never hide a bad header or broken multi-column
+  // CSV behind a single opaque column. Stable final tie break: comma.
+  private static char delimiter(String text) {
+    var comma=fit(text,',');
+    var semicolon=fit(text,';');
+    return Fit.ORDER.compare(comma,semicolon)>=0?',':';';
+  }
+
+  // Commons accepts a quote in the middle of unquoted text literally. Such a
+  // reading can split a quoted header and still look perfectly rectangular.
+  private static boolean quotesAtBoundaries(String text,char separator) {
     boolean quoted=false;
     for(int i=0;i<text.length();i++) {
-      char c=text.charAt(i);
-      if(c=='"') quoted=!quoted;
-      else if(!quoted) {
-        if(c=='\r'||c=='\n')break;
-        if(c==',')comma++;
-        if(c==';')semicolon++;
+      if(text.charAt(i)!='"') continue;
+      if(quoted && i+1<text.length() && text.charAt(i+1)=='"') { i++; continue; }
+      if(!quoted && i>0) {
+        char before=text.charAt(i-1);
+        if(before!=separator && before!='\r' && before!='\n') return false;
       }
+      quoted=!quoted;
     }
-    char preferred=semicolon>comma?';':',';
-    // Preserve the usual tie break. Only a second real candidate can replace the first, when it reads the rows better.
-    // A wrong separator misreads most rows. A few of them are defects of those rows, not of the separator.
-    if(comma>0 && semicolon>0) {
-      char other=preferred==','?';':',';
-      var first=misread(text,preferred,Long.MAX_VALUE);
-      if(first.wrong()) {
-        var second=misread(text,other,first.broken()?Long.MAX_VALUE:first.misread());
-        if(!second.broken() && (first.broken() || second.misread()<first.misread()))return other;
-      }
-    }
-    return preferred;
+    return true;
   }
 
-  /**
-   * @param misread how many of the rows do not fit the table
-   * @param broken whether the reading stopped after these rows
-   */
-  private record Fit(long misread,long rows,boolean broken) {
-    boolean wrong() { return 2*misread>rows || broken && rows==0; }
+  private record Fit(int width,boolean valid,boolean aligned,boolean complete,int good,int bad) {
+    static final Comparator<Fit> ORDER=Comparator
+        .comparing((Fit f)->f.width>1)
+        .thenComparing(f->f.valid && f.complete && f.aligned)
+        .thenComparing(Fit::valid)
+        .thenComparing(Fit::aligned)
+        .thenComparing(Fit::complete)
+        // Prefer the most cells in full-width records. One short record cannot
+        // by itself promote punctuation repeated inside a text column.
+        .thenComparingLong(f->(long)f.good*f.width)
+        .thenComparingInt(f->-f.bad)
+        .thenComparingInt(Fit::good)
+        .thenComparingInt(Fit::width);
   }
 
-  /** How many rows do not fit the table with this separator. It stops at the limit. */
-  private Fit misread(String text,char delimiter,long limit) {
-    long misread=0,rows=0;
-    try(var parser=open(text,delimiter)) {
+  private static Fit fit(String text,char separator) {
+    int width=0,good=0,bad=0;
+    boolean valid=false,aligned=quotesAtBoundaries(text,separator);
+    var candidate=format(String.valueOf(separator),'"').builder().setAllowMissingColumnNames(true).get();
+    try(var parser=new CsvRecords(text,candidate)) {
       var header=parser.getHeaderNames();
+      width=header.size();
+      try { validateHeaders(header); valid=true; }
+      catch(IllegalArgumentException invalid) { /* The selected reading reports its own error. */ }
       for(var row:parser) {
-        if(RowCsv.empty(row,header.size(),text))continue;
-        // Enough to choose it: the profile then tells that the file has too many rows.
-        if(++rows>limits.maxRows())break;
-        if(RowCsvRows.unreadable(row,header)!=null && ++misread>=limit)break;
+        if(row.size()==width) good++;
+        else bad++;
       }
-      return new Fit(misread,rows,false);
-    } catch(IOException|UncheckedIOException|IllegalArgumentException malformed) {return new Fit(misread,rows,true);}
+      return new Fit(width,valid,aligned,true,good,bad);
+    } catch(IOException|UncheckedIOException|IllegalArgumentException broken) {
+      return new Fit(width,valid,aligned,false,good,bad);
+    }
   }
 }

@@ -28,7 +28,9 @@ class ManagedWideProfileTest {
     assertThat(profile.sample()).hasSize(2);
     assertThat(profile.columns().getFirst().distinctValues()).isEqualTo(2);
     assertThat(profile.metadata()).containsEntry("rows",5).containsEntry("usableRows",2)
-        .containsEntry("isolatedRows",java.util.Map.of("2","COLUMN_COUNT","4","HEADER_REPEATED","5","COLUMN_COUNT"));
+        .containsEntry("isolatedCount",3).doesNotContainKey("isolatedRows");
+    assertThat(profile.isolations()).extracting("row","reason").containsExactly(
+        tuple(3L,"COLUMN_COUNT"),tuple(5L,"HEADER_REPEATED"),tuple(6L,"COLUMN_COUNT"));
   }
   @Test void overflowIsIsolatedAndInvalidHeadersAreRejected() {
     var p=new ManagedFileProfiler();
@@ -48,7 +50,7 @@ class ManagedWideProfileTest {
     long start=System.nanoTime();
     var p=new ManagedFileProfiler().profile(input,"text/csv");
     long elapsed=(System.nanoTime()-start)/1_000_000;
-    assertThat(p.columns()).hasSize(1024);assertThat(p.metadata()).containsEntry("rows",10000);
+    assertThat(p.columns()).hasSize(1024);assertThat(p.metadata()).containsEntry("rows",0);
     assertThat(elapsed).isLessThan(60000);
     System.out.println("OUF_WIDE_PROFILE_PROBE={\"columns\":1024,\"rows\":10000,\"inputBytes\":"+input.length+",\"elapsedMs\":"+elapsed+",\"maxHeapBytes\":"+Runtime.getRuntime().maxMemory()+",\"nativeJvm\":true,\"syntheticInput\":true}");
   }

@@ -24,6 +24,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(properties={
+    "ouf.onboarding.preview.max-response-bytes=8192",
     "ouf.onboarding.row-model.csv-resume-initial-ms=3600000","ouf.onboarding.row-model.csv-environment=test",
     "ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true",
     "ouf.onboarding.row-control.csv-gateway-cert-sha256=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -57,7 +58,8 @@ class RowCsvPersistenceTest {
   @MockitoBean AuthorizationPolicyRegistry grants;
   // Its background refresh would call the registry while a test is stubbing it.
   @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
-  private final UUID asset=UUID.randomUUID(),profile=UUID.randomUUID();
+  private final UUID asset=UUID.randomUUID();
+  private UUID profile=UUID.randomUUID();
   private final String tenant=UUID.randomUUID().toString();
   private final PrincipalContext user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
       "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create",
@@ -73,12 +75,31 @@ class RowCsvPersistenceTest {
   private String id;
   private RowSemantic.Release release;
 
+  @Test @Tag("sharedJob") void humanProfileReusedByChatHasTheSamePinAndPagedIsolations() {
+    assertThat(source.at("/observed/rowCount").asInt()).isEqualTo(402);
+    assertThat(csv.pin(mcp(),()->user,profile,1)).isEqualTo(CodelistChatProjection.csvPin(pin,source,null,Map.of()));
+    int seen=0;
+    for(int page=0;page<8;page++) {
+      var slice=files.isolations(asset,profile,seen,tenant,"author");
+      for(var item:(List<?>)slice.get("items")) {
+        var row=(Map<?,?>)item;
+        assertThat(((Number)row.get("row")).intValue()).isEqualTo(4+seen++);
+        assertThat(row.get("reason")).isEqualTo("COLUMN_COUNT");
+      }
+      assertThat(slice.get("hasMore")).isEqualTo(page<7);
+    }
+    assertThat(seen).isEqualTo(400);
+    assertThatThrownBy(()->files.isolations(asset,profile,0,"other",user.subjectId())).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->files.isolations(asset,profile,0,tenant,"other")).isInstanceOf(DomainFailure.class);
+  }
+
   @BeforeEach void profileAndOpen(TestInfo info) throws Exception {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",info.getTags().contains("meanings"));
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
     boolean waiting=true;
-    if (info.getTags().contains("waitingRows")) vector.put("csv",vector.get("csv").asText()
+    if (info.getTags().contains("sharedJob")) vector.put("csv","sigla;titolo\nM01;Uno\n;\n"+"M03\n".repeat(400)+"M02;Due\n");
+    else if (info.getTags().contains("waitingRows")) vector.put("csv",vector.get("csv").asText()
         +";Vuota\nM03;Luce\nM04;Ombra\nM03;Ombra\nM05\nsigla;titolo\nTOTALE;3\nM06;Luce;in più\nM07;Tre\nM07;Tre\nM08;Luce\n");
     else if (info.getTags().contains("noRowEnters")) vector.put("csv","sigla;titolo\nM01\nM02;Luce;x\n");
     else if (info.getTags().contains("otherKey")) vector.put("csv","sigla;titolo\nM01;Uno\nM01;Due\nM01;Tre\nM02;Quattro\n");
@@ -103,14 +124,23 @@ class RowCsvPersistenceTest {
         .param("n",bytes.length).param("t",tenant).update();
     var columns=JSON.createArrayNode();
     template.at("/projection/header").forEach(f->columns.addObject().put("name",f.asText()).put("dataType","STRING").put("nullable",false));
-    var meta=JSON.createObjectNode().put("rows",vector.get("csv").asText().lines().count()-1);
+    var meta=JSON.createObjectNode().put("rows",(int)new CsvFormatAdapter().profile(bytes).metadata().get("rows"));
     meta.set("delimiter",template.at("/projection/delimiter"));
-    db.sql("""
+    if(info.getTags().contains("sharedJob")) {
+      var job=(UUID)files.requestProfile(asset,"human").get("job_id");
+      db.sql("update ouf_onboarding.file_profile_job set next_attempt_at=now()-interval '1 day' where job_id=:j").param("j",job).update();
+      new ManagedFileProfileWorker(files,(r,n)->bytes,"fixture",java.time.Duration.ofMinutes(2),java.time.Duration.ZERO).runOnce();
+      var reused=files.requestMcpProfile(asset,"mcp",null);
+      assertThat(reused).containsEntry("job_id",job).containsEntry("state","SUCCEEDED");
+      profile=(UUID)reused.get("profile_id");
+      ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
+      assertThat(files.previewProfile(asset,profile,tenant,"author",reused)).containsKey("columns");
+    } else db.sql("""
         insert into ouf_onboarding.file_profile
           (profile_id,asset_id,version,format,metadata,inferred_schema,candidate_keys,sample_ref,redacted_sample)
         values(:p,:a,1,'CSV',cast(:m as jsonb),cast(:columns as jsonb),'[]','object://sample/fixture','[]')
         """).param("p",profile).param("a",asset).param("m",canonical(meta)).param("columns",canonical(columns)).update();
-    ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
+    if(!info.getTags().contains("sharedJob")) ChatUnitFixture.confirmCsv(files,asset,profile,tenant,"author");
     var unit=ChatUnitFixture.reference(files,asset,profile,tenant,"author","table:0");
     open=vector.get("create").deepCopy();
     open.put("assetId",asset.toString()).put("commandKey",UUID.randomUUID().toString());

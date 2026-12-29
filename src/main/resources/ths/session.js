@@ -356,7 +356,7 @@ const ThsSession = (() => {
         if (!interrupted(error)) throw error;
         response=undefined;
       }
-      if (response && !temporary(response.status)) {
+      if (response && (!temporary(response.status) || response.headers?.get?.('X-OUF-Startup')==='invalid')) {
         readBudgets.delete(key);
         try { sessionStorage.removeItem(key); } catch { /* No storage. */ }
         return response;

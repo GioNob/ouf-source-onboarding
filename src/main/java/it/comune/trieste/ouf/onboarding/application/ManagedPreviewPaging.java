@@ -140,6 +140,9 @@ public final class ManagedPreviewPaging {
 
   Map<String,Object> chatProfile(Map<String,Object> retained,Map<String,Object> job,String tenant,String subject,boolean names) {
     var envelope=new LinkedHashMap<>(retained);
+    var summary=new LinkedHashMap<>(object(retained.get("metadata")));
+    summary.remove("isolatedRows");
+    envelope.put("metadata",summary);
     if (job!=null) for (String field:List.of("jobId","status","resultRef")) envelope.put(field,job.get(field));
     var page=profile(envelope,null,Map.of(),tenant,subject);
     page.put("schemaHash",chatSchemaHash(retained));

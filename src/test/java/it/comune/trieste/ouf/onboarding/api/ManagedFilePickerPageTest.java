@@ -84,15 +84,15 @@ class ManagedFilePickerPageTest {
     request.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL,principal);
     request.setAttribute(org.springframework.security.web.csrf.CsrfToken.class.getName(),
         new org.springframework.security.web.csrf.DefaultCsrfToken("X-CSRF","_csrf","fixture"));
-    when(receipts.result(id,principal.context().tenantId(),principal.context().subjectId()))
-        .thenReturn(java.util.Map.of("status","STAGED","assetId",java.util.UUID.randomUUID()));
+    when(receipts.picker(id,false,principal.context().tenantId(),principal.context().subjectId()))
+        .thenReturn(java.util.Map.of("uploadStatus","STAGED"));
     assertThat(picker.session(request).getBody()).containsEntry("uploadStatus","STAGED").doesNotContainKey("assetId");
     request.setParameter("receipt",id.toString());
     assertThatThrownBy(()->picker.session(request)).isInstanceOf(ResponseStatusException.class);
     request.removeParameter("handoff");
     var asset=java.util.UUID.randomUUID();
-    when(receipts.uploadResult(id,principal.context().tenantId(),principal.context().subjectId()))
-        .thenReturn(java.util.Map.of("status","STAGED","assetId",asset));
+    when(receipts.picker(id,true,principal.context().tenantId(),principal.context().subjectId()))
+        .thenReturn(java.util.Map.of("uploadStatus","STAGED","assetId",asset.toString()));
     assertThat(picker.session(request).getBody()).containsEntry("assetId",asset.toString());
   }
 
@@ -179,7 +179,9 @@ class ManagedFilePickerPageTest {
       when(clients.loadAuthorizedClient("ouf-ths","persona")).thenReturn(new OAuth2AuthorizedClient(registration,"persona",
           new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER,"human",Instant.now(),Instant.now().plusSeconds(60))));
       var handoffs=mock(it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.class);
-      when(handoffs.reserveUpload(any(),any(),any())).thenReturn(receipt);
+      when(handoffs.begin(any(),any(),anyLong(),any(),any(),any(),any(),any(),any(),any()))
+          .thenReturn(new it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.Upload(
+              java.util.UUID.randomUUID(),"tenant-a","persona","fixture",receipt));
       when(handoffs.registered(any())).thenReturn(java.util.Map.of("asset_id",asset));
       var page=spy(new ManagedFilePickerPage("https://gateway.example/api/managed-sources/v1/files",
           false,clients,mock(TrustedActorResolver.class),new ObjectMapper(),handoffs,inspector));

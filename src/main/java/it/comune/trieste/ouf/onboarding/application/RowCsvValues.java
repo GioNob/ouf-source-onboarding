@@ -36,7 +36,7 @@ final class RowCsvValues implements RowCsvReadings.Held {
     require("UTF-8".equals(projection.path("encoding").asText()) && bytes.length<=CsvLimits.BYTES,"CSV_DIALECT");
     require(RowCsv.digest(bytes).equals(observed.required("fileHash").asText()),"CSV_HASH");
     var text=CsvFormatAdapter.decode(bytes);
-    try (var parser=RowCsv.format(projection).parse(new StringReader(text))) {
+    try (var parser=new CsvRecords(text,RowCsv.format(projection))) {
       var header=parser.getHeaderNames();
       require(JSON.valueToTree(header).equals(projection.required("header")),"CSV_HEADER");
       int width=header.size(),count=0;
@@ -44,8 +44,8 @@ final class RowCsvValues implements RowCsvReadings.Held {
       for (int i=0;i<width;i++) seen.add(new LinkedHashMap<>());
       var empty=new int[width];
       for (var row:parser) {
-        if (RowCsv.empty(row,width,text)) continue;
-        require(CsvLimits.readable(++count,width),"CSV_COUNTS");
+        count=parser.count();
+        require(CsvLimits.readable(count,width),"CSV_COUNTS");
         boolean readable=RowCsvRows.unreadable(row,header)==null;
         for (int i=0;i<width;i++) {
           var cell=readable?row.get(i):"";

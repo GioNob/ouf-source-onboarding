@@ -259,7 +259,7 @@ class ExcelTablesTest {
       var preview = reader.preview(file,"xls",0,1);
       assertThat(preview.warnings()).contains("MISSING_NAMES");
       var table = reader.confirm(file,"xls",preview.choice());
-      var profile = new CsvFormatAdapter().profile(table.csv(),true);
+      var profile = new CsvFormatAdapter().profile(table.csv());
       assertThat(profile.metadata()).containsEntry("delimiter",",").containsEntry("columns",3);
     }
   }
@@ -545,7 +545,7 @@ class ExcelTablesTest {
       // Commons CSV quotes an empty first field. The independent reference leaves it unquoted.
       assertThat(new String(table.csv(),UTF_8)).isEqualTo(new String(expected,UTF_8).replace("\r\n,,","\r\n\"\",,"));
       var adapter = new CsvFormatAdapter();
-      assertThat(adapter.profile(table.csv(),true)).isEqualTo(adapter.profile(expected,true));
+      assertThat(adapter.profile(table.csv())).isEqualTo(adapter.profile(expected));
     }
   }
 }

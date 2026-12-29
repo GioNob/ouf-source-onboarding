@@ -168,7 +168,7 @@ class RowCsvRowsTest {
       }
       // The profile that opens the practice counts the same rows, with the same separator when the header can tell it.
       var tally=new RowCsvTally(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3),raw.length);
-      var profile=new CsvFormatAdapter().profile(bytes(csv),true,tally);
+      var profile=new CsvFormatAdapter().countedProfile(bytes(csv),tally);
       assertThat(profile.metadata()).containsEntry("rows",expected.size());
       var counted=RowCsv.count(sep,bytes(csv),RowCsvReaderProofs.contract(RowCsvReaderProofs.V3));
       assertThat(counted.rows()).isEqualTo(expected.size());

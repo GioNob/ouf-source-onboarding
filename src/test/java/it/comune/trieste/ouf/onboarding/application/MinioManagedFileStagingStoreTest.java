@@ -16,7 +16,7 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
 class MinioManagedFileStagingStoreTest {
   /** With the conversions that the application itself installs: durations are written as text. */
   private static ApplicationContextRunner runner() {
-    return new ApplicationContextRunner().withInitializer(ctx->ctx.getBeanFactory().setConversionService(
+    return new ApplicationContextRunner().withBean(StagingJournal.class,()->mock(StagingJournal.class)).withInitializer(ctx->ctx.getBeanFactory().setConversionService(
         org.springframework.boot.convert.ApplicationConversionService.getSharedInstance()));
   }
 
@@ -92,9 +92,24 @@ class MinioManagedFileStagingStoreTest {
           .run(ctx->assertThat(ctx).as(name).getFailure().rootCause().hasMessageContaining("must be positive"));
   }
 
+  @Test void reservationIsDurableBeforeTheFirstByteEvenOnLostPutReply() throws Exception {
+    var minio=mock(MinioClient.class);
+    var journal=mock(StagingJournal.class);
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",
+        new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),journal);
+    when(minio.putObject(any())).thenThrow(new java.io.EOFException());
+    assertThatThrownBy(()->storage.put(new ByteArrayInputStream(new byte[]{1}),1,"text/csv"))
+        .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
+    var ref=org.mockito.ArgumentCaptor.forClass(String.class);
+    var order=inOrder(journal,minio);
+    order.verify(journal).reserve(ref.capture(),any());
+    order.verify(minio).putObject(argThat(a->("object://"+a.object()).equals(ref.getValue())));
+    verify(minio,never()).removeObject(any());
+  }
+
   @Test void rejectsNonManagedReferencesBeforeMinioAccess(){
     var minio=mock(MinioClient.class);
-    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),mock(StagingJournal.class));
     assertThatThrownBy(()->storage.get("object://other-bucket/file.csv"))
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("reference");
     assertThatThrownBy(()->storage.get("object://managed-files/../../secret"))
@@ -104,7 +119,7 @@ class MinioManagedFileStagingStoreTest {
 
   @Test void deletesOnlyItsOwnObjectAndReportsAFailure() throws Exception {
     var minio=mock(MinioClient.class);
-    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),mock(StagingJournal.class));
     String id=java.util.UUID.randomUUID().toString();
     storage.delete("object://managed-files/"+id);
     verify(minio).removeObject(argThat(a->"ouf-managed-files".equals(a.bucket()) && ("managed-files/"+id).equals(a.object())));
@@ -117,7 +132,7 @@ class MinioManagedFileStagingStoreTest {
 
   @Test void onlyTheStoreItselfSaysThatAFileIsGone() throws Exception {
     var minio=mock(MinioClient.class);
-    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),mock(StagingJournal.class));
     String ref="object://managed-files/"+java.util.UUID.randomUUID();
     assertThat(storage.missing(ref)).isFalse();
     for (String code:java.util.List.of("NoSuchKey","AccessDenied","NoSuchBucket")) {
@@ -132,7 +147,7 @@ class MinioManagedFileStagingStoreTest {
 
   @Test void rejectsOversizedInputBeforeMinioAccess(){
     var minio=mock(MinioClient.class);
-    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()));
+    var storage=new MinioManagedFileStagingStore(minio,"ouf-managed-files",new ManagedFileContentInspector(new org.springframework.mock.env.MockEnvironment()),mock(StagingJournal.class));
     assertThatThrownBy(()->storage.put(new ByteArrayInputStream(new byte[1]),10*1024*1024+1L,"text/csv"))
         .isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class).hasMessageContaining("csv.max-bytes");
     verifyNoInteractions(minio);

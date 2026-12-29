@@ -75,7 +75,7 @@ public class ManagedFileDelegatedUploadApi {
           if(written[0]==null) throw failure;
           var committed=files.reconcileSpatial(written[0],table.origin(),principal.subjectId(),principal.tenantId());
           if(committed.isEmpty()){
-            storage.delete(written[0]);
+            storage.discard(written[0]);
             throw failure;
           }
           asset=Map.of("assetId",committed.get().get("asset_id"),"status","STAGED");

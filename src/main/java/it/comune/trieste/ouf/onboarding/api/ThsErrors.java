@@ -54,7 +54,9 @@ class ThsErrors {
   }
 
   static void page(HttpServletResponse response, int status) throws IOException {
-    var page = html(status);
+    String hint=response.getHeader("Retry-After");
+    int seconds=hint==null?0:it.comune.trieste.ouf.onboarding.application.RowRetry.hint(java.util.List.of(hint),java.time.Instant.now());
+    var page = html(status,!"invalid".equals(response.getHeader("X-OUF-Startup")),seconds);
     response.setStatus(status);
     page.getHeaders().forEach((name, values) -> response.setHeader(name, values.getFirst()));
     response.setContentType("text/html;charset=UTF-8");
@@ -62,22 +64,37 @@ class ThsErrors {
   }
 
   static ResponseEntity<String> html(int status) {
-    boolean waiting=it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(status);
+    return html(status,true,0);
+  }
+
+  static ResponseEntity<String> html(int status,boolean retryable,int after) {
+    boolean waiting=retryable && status!=501 && status!=505 && status!=511
+        && it.comune.trieste.ouf.onboarding.application.RowRetry.temporary(status);
     String title = waiting ? "In attesa del servizio" : "Errore " + status;
-    String guidance = waiting ? "La pagina si aggiornerà automaticamente. Prima di confermare una decisione, verifica lo stato."
+    String guidance = waiting ? "Il servizio non è disponibile. Rileggo automaticamente solo questa pagina, a intervalli crescenti fino a cinque minuti. Non invio decisioni. Prima di confermare una decisione, verifica lo stato."
         : switch (status) {
       case 403 -> "Accesso negato. Verifica con l’amministratore che il tuo account possa esaminare questa richiesta.";
       case 404 -> "Pagina non trovata. Riapri il collegamento alla richiesta dalla conversazione OUF.";
       default -> "La richiesta non è disponibile. Riapri la scheda e verifica lo stato prima di confermare una decisione.";
     };
     var reply = ResponseEntity.status(status);
-    if (waiting) reply.header("Refresh", Integer.toString(java.util.concurrent.ThreadLocalRandom.current().nextInt(10, 16)));
+    String nonce=java.util.UUID.randomUUID().toString();
+    String controls="";
+    if(waiting) {
+      try {
+        controls="""
+            <p id="delay" data-after="%d"></p><button id="again" type="button">Riprova subito</button>
+            <script nonce="%s">%s</script>
+            """.formatted(after,nonce,new String(ThsAssets.read("reload.js"),java.nio.charset.StandardCharsets.UTF_8));
+      } catch(IOException missing) { throw new java.io.UncheckedIOException(missing); }
+      if(after>0) reply.header("Retry-After",Integer.toString(after));
+    }
     return reply.header("Content-Type", "text/html;charset=UTF-8")
         .header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-"+nonce+"'")
         .body("""
         <!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>OUF · %s</title><main><h1>%s</h1><p>%s</p></main></html>
-        """.formatted(title, title, guidance));
+        <title>OUF · %s</title><main><h1>%s</h1><p>%s</p>%s</main></html>
+        """.formatted(title, title, guidance, controls));
   }
 }

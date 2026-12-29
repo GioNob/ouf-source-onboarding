@@ -11,25 +11,86 @@ const sendFile=document.getElementById('send');
 ThsSession.command?.(sendFile);
 const sessionUrl='/trusted-human/managed-files/session';
 const receiptKey='ouf-ths-upload-v1:'+handoff;
-let uncertain=false, completed=false, direct, retrying=false;
-try {
-  const saved=sessionStorage.getItem(receiptKey);
-  if (!handoff && /^[a-f0-9-]{36}$/.test(saved)) direct=saved;
-  uncertain=handoff ? saved==='pending' : !!direct;
-} catch { /* Tab only. */ }
-let follow;
-function receipt(pending) {
-  uncertain=pending;
-  if (!pending) direct=null;
+// Same phases as ManagedFileChatHandoff.UploadState. Only a confirmed refusal or
+// a fenced cancellation permits replacing a choice whose outcome was unknown.
+const phases=new Set(['NOT_STARTED','IN_PROGRESS','UNKNOWN','STAGED','REJECTED','EXPIRED']);
+let observation=0;
+let phase='NOT_STARTED', uncertain=false, completed=false, direct, retrying=false, follow;
+const field=id=>document.getElementById(id);
+function transition(next) {
+  if (!phases.has(next)) throw Error('UPLOAD_STATE');
+  observation++;
+  phase=next;
+  uncertain=phase==='IN_PROGRESS' || phase==='UNKNOWN';
+  completed=phase==='STAGED';
+  if (!uncertain) {
+    follow?.(false);
+    follow=undefined;
+    if (field('abandon')) field('abandon').hidden=true;
+    direct=null;
+  }
   try {
-    if (pending) sessionStorage.setItem(receiptKey,handoff?'pending':direct);
+    if (uncertain) sessionStorage.setItem(receiptKey,handoff?'pending':direct);
     else sessionStorage.removeItem(receiptKey);
   } catch { /* No file or credentials are stored. */ }
 }
+try {
+  const saved=sessionStorage.getItem(receiptKey);
+  if (!handoff && /^[a-f0-9-]{36}$/.test(saved)) direct=saved;
+  if (handoff ? saved==='pending' : direct) transition('UNKNOWN');
+} catch { /* Tab only. */ }
+
+function unlock(message) {
+  field('file').disabled=false;
+  if (excel) excel.disabled=false;
+  if (message) status.textContent=message;
+  ThsSession.turn('file',message);
+  if (ThsSession.limit) ThsSession.limit(sendFile,false);
+  else sendFile.disabled=false;
+}
+
+function showIsolations(selector) {
+  const panel=field('isolations');
+  if (!panel) return;
+  panel.hidden=false;
+  const previous=field('previousIssues'),next=field('nextIssues'),list=field('isolationList');
+  const label=field('isolationStatus');
+  const reasons={COLUMN_COUNT:'numero di colonne diverso dall’intestazione',
+    HEADER_REPEATED:'intestazione ripetuta',DBF_RECORD:'record DBF illeggibile',
+    DBF_CELL_ENCODING:'codifica della cella DBF non valida',GEOMETRY_SIZE:'geometria troppo grande'};
+  async function page(offset) {
+    previous.disabled=next.disabled=true;
+    list.replaceChildren();
+    try {
+      const response=await ThsSession.read(sessionUrl+'?isolations=1&'+selector+'&offset='+offset,{cache:'no-store'});
+      if (!response.ok) throw Error('PAGE');
+      const data=await response.json();
+      if (data.profileId) selector.set('pinned',data.profileId);
+      for (const item of data.items) {
+        const where=(item.layer?'Layer '+item.layer+', ':'')+'riga '+item.row+(item.column?', colonna '+item.column:'');
+        list.append(element('li',where+' — '+(reasons[item.reason] || item.reason)));
+      }
+      label.textContent=data.total ? 'Anomalie da '+(offset+1)+' a '+(offset+data.items.length)+' di '+data.total+'.'
+        : data.profileId?'Nessuna anomalia registrata.':'Il profilo non è ancora disponibile. Riprova dopo l’analisi.';
+      previous.hidden=offset===0;
+      previous.onclick=()=>page(offset-50);
+      next.hidden=!data.hasMore && !!data.profileId;
+      next.textContent=data.hasMore?'Successive':'Verifica di nuovo';
+      next.onclick=()=>page(data.hasMore?offset+data.items.length:0);
+    } catch {
+      label.textContent='Dettaglio non disponibile. Verifica la sessione e riprova.';
+      next.hidden=false;
+      next.textContent='Riprova';
+      next.onclick=()=>page(offset);
+    } finally { previous.disabled=next.disabled=false; }
+  }
+  next.onclick=()=>page(0);
+}
+
 function uploaded(assetId) {
   if (!handoff && !/^[0-9a-f-]{36}$/.test(assetId ?? '')) throw new Error('RESPONSE');
-  receipt(false);
-  completed=true;
+  transition('STAGED');
+  showIsolations(new URLSearchParams(handoff?{handoff}:{assetId}));
   result.textContent = handoff ? '' : 'File registrato. Asset ID: ' + assetId;
   result.hidden = !!handoff;
   ThsSession.turn?.('uploaded',handoff ? null : 'Aggiungi anche l’Asset ID mostrato qui sotto. L’agente avvierà l’analisi.');
@@ -37,42 +98,55 @@ function uploaded(assetId) {
 }
 async function checkUpload() {
   if (!handoffValid || completed || retrying) return;
+  const reading=++observation;
   ThsSession.turn('reading','Verifico lo stato del caricamento.');
   try {
     const query=handoff?'?handoff='+handoff:direct?'?receipt='+direct:'';
     const response=await ThsSession.read(sessionUrl+query,{cache:'no-store'});
+    if (reading!==observation) return;
     if (!response.ok) return ThsSession.turn('unknown');
-    const {uploadStatus,assetId}=await response.json();
-    if (uncertain) {
-      follow ??= ThsSession.observe(handoff || direct);
-      if (uploadStatus==='PENDING') return follow(true,'Attendo la ricevuta del file. Non ripeto il caricamento.');
-      follow(false);
-    }
+    const data=await response.json();
+    const {uploadStatus,assetId,uploadVersion}=data;
+    if (completed || reading!==observation) return;
     if (uploadStatus==='STAGED') return uploaded(assetId);
-    if ((handoff || direct) && uploadStatus!=='PENDING') {
-      if (uploadStatus==='EXPIRED' || uploadStatus==='REJECTED') receipt(false);
-      return ThsSession.turn(uploadStatus==='EXPIRED'?'expired':'blocked');
+    if (uploadStatus==='EXPIRED') {
+      transition('EXPIRED');
+      if (handoff) {
+        if(field('expiredChoice')) field('expiredChoice').hidden=false;
+        return ThsSession.turn('expired','Collegamento scaduto. Puoi caricare direttamente e proseguire nella stessa chat.');
+      }
+      return unlock('Ricevuta scaduta. Scegli il file da caricare.');
     }
-    if (uncertain) return ThsSession.turn('unknown','Manca la ricevuta del file. Verifica nella chat prima di caricare di nuovo.');
-    return ThsSession.turn('file');
-  } catch { ThsSession.turn('unknown'); }
+    if (uploadStatus==='REJECTED') {
+      transition('REJECTED');
+      return unlock('File non registrato. Puoi scegliere il file corretto.');
+    }
+    if (uncertain || uploadStatus==='IN_PROGRESS' || uploadStatus==='UNKNOWN') {
+      transition(uploadStatus==='IN_PROGRESS'?'IN_PROGRESS':'UNKNOWN');
+      const abandon=field('abandon');
+      if(abandon && uploadVersion!=null) {
+        abandon.hidden=false;
+        abandon.onclick=async()=>{
+          abandon.disabled=true;
+          try {
+            const response=await ThsSession.fetch('/trusted-human/managed-files/upload'+query+'&abandon=1&version='+uploadVersion,
+              {method:'POST',credentials:'same-origin',cache:'no-store',headers:{[data.csrfHeader]:data.csrfToken}});
+            if(response.status===204) {
+              transition('REJECTED');
+              return unlock('Invio annullato. Puoi scegliere un altro file.');
+            }
+          } catch { /* Reconcile cancellation too. */ }
+          finally { abandon.disabled=false; }
+          await checkUpload();
+        };
+      }
+      follow ??= ThsSession.observe(handoff || direct);
+      return follow(true,'Verifico la ricevuta senza ripetere l’invio. Puoi annullare il tentativo ancora aperto.');
+    }
+    return unlock();
+  } catch { if(reading===observation) ThsSession.turn('unknown'); }
 }
 
-async function reportRejection(code) {
-  if (!handoff || !handoffValid) return;
-  ThsSession.turn?.('blocked');
-  try {
-    const session = await ThsSession.fetch('/trusted-human/managed-files/session', {credentials: 'same-origin', cache: 'no-store'});
-    if (!session.ok) return;
-    const {csrfToken, csrfHeader} = await session.json();
-    if (!csrfToken || !/^X-[A-Za-z-]+$/.test(csrfHeader)) return;
-    await ThsSession.fetch('/trusted-human/managed-files/rejection?handoff=' + encodeURIComponent(handoff), {
-      method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: {'Content-Type': 'application/json', [csrfHeader]: csrfToken}, body: JSON.stringify({code})
-    });
-  } catch (_) { /* The local error remains visible if the handoff is unavailable. */ }
-}
-const field=id=>document.getElementById(id);
 const excel=field('excel'), sheet=field('sheet'), header=field('header');
 let proposal;
 function showNames(columns) {
@@ -82,6 +156,7 @@ function showNames(columns) {
 }
 
 if (attached) {
+  showIsolations(new URLSearchParams({assetId:query.get("assetId"),pinned:query.get("profileId")}));
   field('title').textContent='Controlla la prima riga del CSV allegato';
   field('instructions').textContent='Se vedi dati, non confermare. Aggiungi i nomi delle colonne e allega il file corretto.';
   field('fileLabel').hidden=field('file').hidden=field('file').disabled=true;
@@ -191,19 +266,24 @@ if (excel) {
   header.onchange=()=>form.requestSubmit();
 }
 // Preview is read-only. Only a proven refusal can repeat a submission.
-async function readerRequest(path,options,key) {
+async function readerRequest(path,options,key,confirming=!!options.headers['X-Excel-Choice']) {
   const slot='ouf-file-reader-v1:'+key;
   let job;
   try { job=JSON.parse(sessionStorage.getItem(slot)); } catch { /* Tab only. */ }
   job ??= {start:Date.now(),attempt:0,due:0};
   const end=job.start+86400000;
   const cancel=field('cancelRetry');
-  const directKey=direct;
-  const confirming=!!options.headers['X-Excel-Choice'];
+  // Reselecting the same bytes after a startup refusal resumes the command and deadline.
+  if (confirming && direct) {
+    job.receipt ??= direct;
+    options.headers['X-Upload-Receipt']=job.receipt;
+  }
+  const directKey=job.receipt || direct;
+  const selection=field('file').files;
   while (job.attempt<128 && Math.max(job.due,Date.now())<end) {
     if (job.due>Date.now()) {
       retrying=true;
-      status.textContent=confirming?'Lettore Excel occupato. Riprovo automaticamente.':'Lettore occupato o non disponibile. Riprovo automaticamente.';
+      status.textContent=confirming?'Servizio occupato o in avvio. Riprovo automaticamente lo stesso invio.':'Lettore occupato o non disponibile. Riprovo automaticamente.';
       ThsSession.turn('retry',status.textContent);
       const resume=await new Promise(resolve=>{
         const timer=setTimeout(()=>resolve(true),job.due-Date.now());
@@ -214,7 +294,7 @@ async function readerRequest(path,options,key) {
       });
       retrying=false;
       if (cancel) cancel.hidden=true;
-      if (!resume || field('file').files[0]!==options.body || completed) {
+      if (!resume || field('file').files!==selection || completed) {
         status.textContent='Tentativi interrotti.';
         ThsSession.turn('file',status.textContent);
         return null;
@@ -228,34 +308,45 @@ async function readerRequest(path,options,key) {
     }
     if (confirming) {
       direct=directKey;
-      receipt(true);
+      transition('IN_PROGRESS');
     }
     job.attempt++;
     try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
     let response, data;
     try {
       response=await ThsSession.fetch(path,{...options,
-        signal:globalThis.AbortSignal?.timeout(Math.max(1,Math.min(65000,end-Date.now())))});
+        signal:globalThis.AbortSignal?.timeout(Math.max(1,Math.min(65000,end-Date.now())))},true);
       if (!confirming && response.ok) data=await response.json();
     } catch (error) {
       if (confirming || !ThsSession.interrupted(error)) throw error;
       response=undefined;
     }
+    if (response?.status===503 && response.headers?.get?.('X-OUF-Startup')==='invalid') {
+      if(confirming) transition('NOT_STARTED');
+      status.textContent='Il servizio non è configurato correttamente. Contatta l’amministratore.';
+      ThsSession.turn('file',status.textContent);
+      return null;
+    }
+    const startup=response?.status===503 && response.headers?.get?.('X-OUF-Startup')==='waiting';
     const wait=confirming
-      ? response.status===429 && (await response.json().catch(()=>null))?.code==='ONB_EXCEL_BUSY'
+      ? startup || response.status===429 && ['ONB_EXCEL_BUSY','ONB_SHP_BUSY'].includes((await response.json().catch(()=>null))?.code)
       : !response || ThsSession.temporary(response.status);
     if (!wait) {
       try { sessionStorage.removeItem(slot); } catch { /* Tab only. */ }
       return confirming || !response.ok ? response : {ok:true,status:response.status,data};
     }
-    if (confirming) receipt(false);
+    if (confirming) {
+      transition('NOT_STARTED');
+      const version=response.headers?.get?.('X-Upload-Version');
+      if (handoff && version) options.headers['X-Upload-Version']=version;
+    }
     const hint=response?.headers?.get('Retry-After');
     const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
     job.due=Math.max(after,Date.now()+Math.ceil(ThsSession.backoff(job.attempt-1)));
     try { sessionStorage.setItem(slot,JSON.stringify(job)); } catch { /* Tab only. */ }
   }
   status.textContent='Lettore occupato. Tentativi automatici sospesi. Chiedi assistenza.';
-  ThsSession.turn('blocked',status.textContent);
+  ThsSession.turn('file',status.textContent);
   return null;
 }
 async function showPreview(file,format,csrfHeader,csrfToken,edits,hash) {
@@ -367,16 +458,15 @@ if (!attached) form.addEventListener('submit', async event => {
   const format = Object.hasOwn(formats, extension) && formats[extension];
   if (!format) {
     status.textContent = 'Formato non ancora gestito per il caricamento: ' + (file.name.split('.').pop() || 'sconosciuto').slice(0, 16) +
-      '. Formati ammessi: ' + Object.keys(formats).join(', ') + '.' + (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
-    await reportRejection('FORMAT_UNSUPPORTED');
-    if (handoff) document.getElementById('send').disabled = true;
+      '. Formati ammessi: ' + Object.keys(formats).join(', ') + '.';
+    transition('REJECTED');
+    unlock(status.textContent);
     return;
   }
   if (file.size < 1 || file.size > format.maxBytes) {
-    status.textContent = 'Il file deve essere non vuoto e non superare ' + format.maxBytes + ' byte.' +
-      (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
-    await reportRejection('SIZE_INVALID');
-    if (handoff) document.getElementById('send').disabled = true;
+    status.textContent = 'Il file deve essere non vuoto e non superare ' + format.maxBytes + ' byte.';
+    transition('REJECTED');
+    unlock(status.textContent);
     return;
   }
   sendFile.disabled=true;
@@ -390,9 +480,10 @@ if (!attached) form.addEventListener('submit', async event => {
   field('file').disabled=true;
   if (excel) excel.disabled=true;
   try {
-    const session = await (ThsSession.read || ThsSession.fetch)(sessionUrl,{credentials:'same-origin',cache:'no-store'});
+    const session = await (ThsSession.read || ThsSession.fetch)(sessionUrl+(handoff && ThsSession.read?'?handoff='+handoff:''),{credentials:'same-origin',cache:'no-store'});
     if (!session.ok) throw new Error('SESSION');
-    const { csrfToken, csrfHeader } = await session.json();
+    const { csrfToken, csrfHeader, uploadVersion, uploadStatus } = await session.json();
+    if (handoff && ['IN_PROGRESS','UNKNOWN','EXPIRED','STAGED'].includes(uploadStatus)) return await checkUpload();
     if (!csrfToken || !/^X-[A-Za-z-]+$/.test(csrfHeader)) throw new Error('SESSION');
     const edits=Object.keys(names).length?{'X-Excel-Names':encodeURIComponent(JSON.stringify(names))}:{};
     if (edits['X-Excel-Names']?.length>4096) {
@@ -422,25 +513,16 @@ if (!attached) form.addEventListener('submit', async event => {
     const uploadPath = '/trusted-human/managed-files/upload' + (handoff ? '?handoff=' + encodeURIComponent(handoff) : '');
     // The Gateway removes X-OUF-* from browser requests: the name chosen by the person is not one of its headers.
     if (!handoff) direct=crypto.randomUUID();
-    if (!workbook) receipt(true);
     const options = {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: { ...choice, ...(direct?{'X-Upload-Receipt':direct}:{}), 'Content-Type': format.mediaType, 'X-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
+      headers: { ...choice, ...(uploadVersion?{'X-Upload-Version':uploadVersion}:{}), ...(direct?{'X-Upload-Receipt':direct}:{}), 'Content-Type': format.mediaType, 'X-File-Name': encodeURIComponent(file.name), 'X-Content-SHA256': hash, [csrfHeader]: csrfToken }, body: file,
     };
-    const response=workbook?await readerRequest(uploadPath,options,'confirm:'+proposal.fingerprint):await ThsSession.fetch(uploadPath,options);
+    const response=await readerRequest(uploadPath,options,'confirm:'+(handoff || 'direct')+':'+hash+':'+(proposal?.fingerprint || ''),true);
     if (!response) return;
-    if (response.status===429 && (extension==='zip' || extension==='gpkg')) {
-      const problem=await response.json().catch(()=>null);
-      if (problem?.code==='ONB_SHP_BUSY') {
-        receipt(false);
-        status.textContent='Il lettore geografico è occupato. Riprova tra poco.';
-        return ThsSession.turn('file',status.textContent);
-      }
-    }
     if (response.status === 422) {
       const problem = await response.json().catch(() => null);
       if (/^ONB_SHP_[A-Z_]+$/.test(problem?.code) && typeof problem.detail==='string') {
-        receipt(false);
+        transition('REJECTED');
         const reasons={
           ZIP_INVALID:'Lo ZIP è danneggiato o incompleto. Crea un nuovo archivio con i componenti originali.',
           EXPANDED_SIZE:'Lo ZIP supera i limiti di espansione. Dividi i layer in più archivi.',
@@ -466,23 +548,22 @@ if (!attached) form.addEventListener('submit', async event => {
         return ThsSession.turn('file',status.textContent);
       }
       if (workbook && problem?.code?.startsWith('ONB_EXCEL_') && typeof problem.detail === 'string') {
-        receipt(false);
+        transition('REJECTED');
         changed();
         status.textContent=problem.detail;
         return ThsSession.turn('file');
       }
       if (problem?.limit === 'csv.counts' && typeof problem.detail === 'string') {
         if (workbook) changed();
-        status.textContent = problem.detail + (handoff ? ' Per riprovare, avvia un nuovo caricamento dalla chat.' : '');
-        await reportRejection('SIZE_INVALID');
-        receipt(false);
-        ThsSession.turn?.(handoff?'blocked':'file');
+        status.textContent = problem.detail;
+        transition('REJECTED');
+        ThsSession.turn?.('file');
         return;
       }
     }
     if (!response.ok) {
       if ([400,413,415,422].includes(response.status)) {
-        receipt(false);
+        transition('REJECTED');
         if (workbook) changed();
         status.textContent='File non accettato. Verifica il file prima di riprovare.';
         return ThsSession.turn('file');
@@ -494,10 +575,11 @@ if (!attached) form.addEventListener('submit', async event => {
     uploaded(assetId);
     if (spatialNotice) status.textContent+=' '+spatialNotice;
   } catch (error) {
+    if (uncertain) transition('UNKNOWN');
     ThsSession.turn?.('unknown');
     status.textContent=uncertain?'Caricamento da verificare. Non inviare di nuovo il file.':'Non ho inviato il file. Verifica la sessione.';
     if (uncertain && !['HTTP_401','HTTP_403'].includes(error.message)) return checkUpload();
-    if (!uncertain && !handoff) ThsSession.turn?.('file');
+    if (!uncertain) ThsSession.turn?.('file');
   } finally {
     if (!completed && !uncertain) {
       field('file').disabled=false;

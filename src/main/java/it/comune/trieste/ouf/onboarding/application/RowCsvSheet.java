@@ -273,13 +273,13 @@ final class RowCsvSheet implements RowCsvReadings.Held {
   }
 
   private void scan(JsonNode source,byte[] bytes,Visitor visitor) {
-    int width=source.at("/projection/header").size(),i=0;
+    int i=0;
     var text=CsvFormatAdapter.decode(bytes);
-    try (var parser=RowCsv.format(source.required("projection")).parse(new StringReader(text))) {
+    try (var parser=new CsvRecords(text,RowCsv.format(source.required("projection")))) {
       for (var row:parser) {
-        if (RowCsv.empty(row,width,text)) continue;
-        require(i<lines.length,"CSV_COUNTS");
-        visitor.row(i++,Math.toIntExact(row.getRecordNumber()+1),row);
+        i=parser.count();
+        require(i<=lines.length,"CSV_COUNTS");
+        visitor.row(i-1,Math.toIntExact(row.getRecordNumber()+1),row);
       }
     } catch (IOException|UncheckedIOException invalid) { throw new IllegalArgumentException("CSV_DIALECT"); }
     require(i==lines.length,"CSV_COUNTS");

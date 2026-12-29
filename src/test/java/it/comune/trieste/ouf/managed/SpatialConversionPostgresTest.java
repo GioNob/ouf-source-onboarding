@@ -49,6 +49,18 @@ class SpatialConversionPostgresTest {
     var profile=files.profile(id,table.bytes(),"object://samples/"+id);
     var metadata=db.sql("select metadata::text from ouf_onboarding.file_profile where asset_id=:id and profile_id=:p")
         .param("id",id).param("p",profile.get("profile_id")).query(String.class).single();
+    var page=files.isolations(id,(UUID)profile.get("profile_id"),0,"tenant-a","human:test");
+    var items=json.valueToTree(page.get("items"));
+    var layer=origin.layers().getFirst();
+    assertEquals(layer.issues().size(),json.readTree(metadata).path("isolatedCount").asInt());
+    assertEquals(layer.issues().size(),items.size());
+    for(int i=0;i<items.size();i++) {
+      var issue=layer.issues().get(i);
+      assertEquals(issue.row(),items.get(i).path("row").asLong());
+      assertEquals(issue.reason(),items.get(i).path("reason").asText());
+      assertEquals(layer.layer(),items.get(i).path("layer").asText());
+      if(issue.column()!=null) assertEquals(issue.column().intValue(),items.get(i).path("column").asInt());
+    }
     assertEquals(2,json.readTree(metadata).at("/layers/0/featureCount").asInt());
     try(var reader=new GeoPackageReader(table.bytes())){
       var rows=reader.features(reader.layers().getFirst(),2,32);
@@ -64,6 +76,33 @@ class SpatialConversionPostgresTest {
       }
     }
     return origin.layers().getFirst();
+  }
+
+  @Test void sameChatCanReplaceARejectedZip(@Autowired org.springframework.jdbc.core.JdbcTemplate jdbc,
+      @Autowired org.springframework.transaction.support.TransactionTemplate tx) throws Exception {
+    var receipts=new it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff(
+        files,jdbc,tx,"https://ths.example.invalid",3600,86400);
+    String tenant="tenant-a",person="human:test";
+    UUID id=(UUID)receipts.issue(UUID.randomUUID(),tenant,person).get("handoffId");
+    var components=SpatialTablesTest.points();
+    var good=ShapefileReaderTest.zip(components);
+    java.nio.ByteBuffer.wrap(components.get("t.ShX")).putInt(100,12);
+    var bad=ShapefileReaderTest.zip(components);
+    var failed=receipts.begin(id,null,0,tenant,person,it.comune.trieste.ouf.onboarding.application.ExcelTables.digest(bad),
+        "application/zip",null,null,null);
+    var refusal=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->SpatialTables.derive(bad,"zip"));
+    assertEquals("ONB_SHP_INDEX_MISMATCH",refusal.code());
+    receipts.refuse(failed);
+    var session=receipts.picker(id,false,tenant,person);
+    assertEquals("REJECTED",session.get("uploadStatus"));
+    String digest=it.comune.trieste.ouf.onboarding.application.ExcelTables.digest(good);
+    var corrected=receipts.begin(id,null,Long.parseLong(session.get("uploadVersion")),tenant,person,digest,
+        "application/zip",null,null,null);
+    var table=SpatialTables.derive(good,"zip");
+    var asset=receipts.register(corrected,digest,null,
+        ()->files.registerSpatial("object://staging/"+UUID.randomUUID(),good,table,person,tenant,"fixture.zip"));
+    assertEquals("STAGED",receipts.pickerState(id,tenant,person));
+    assertEquals(asset.get("asset_id"),receipts.result(id,tenant,person).get("assetId"));
   }
 
   @Test void dbfRecordAndCellRetainSeparateEvidence() throws Exception {

@@ -108,9 +108,9 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
         chain.doFilter(request, response);
       } else {
         var s = (HttpServletResponse) response;
-        // An invalid answer is checked again too: health names it, people see a wait.
-        s.setHeader("X-OUF-Startup", "waiting");
-        s.setHeader("Retry-After", "5");
+        boolean invalid=db.state()==StartupCheck.State.INVALID || iam!=null && !iamReady() && iam.check.state()==StartupCheck.State.INVALID;
+        s.setHeader("X-OUF-Startup",invalid?"invalid":"waiting");
+        if(!invalid) s.setHeader("Retry-After","5");
         ThsErrors.respond(r, s, 503);
       }
     };

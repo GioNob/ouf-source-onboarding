@@ -29,6 +29,24 @@ class ManagedPreviewPagingTest {
   private final ObjectMapper json = new ObjectMapper();
   private final byte[] testKey = new byte[32];
 
+  @Test void isolatedRowsDoNotConsumePreviewBudget() throws Exception {
+    var bytes=("a,b\n1,2\n"+"3\n".repeat(400)+"4,5\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var profile=new CsvFormatAdapter().profile(bytes);
+    var data=preview(List.of("a","b"));
+    data.put("metadata",profile.metadata());
+    var result=body(paging(8192,NOW).profile(data,null,Map.of(),TENANT,SUBJECT),8192);
+    assertThat(result.path("columns").size()).isEqualTo(2);
+    assertThat(profile.metadata()).containsEntry("isolatedCount",400).doesNotContainKey("isolatedRows");
+    var job=Map.<String,Object>of("jobId",UUID.randomUUID(),"status","SUCCEEDED","resultRef",data.get("profileId"));
+    assertThat(body(paging(8192,NOW).chatProfile(data,job,TENANT,SUBJECT,true),8192).path("columns").size()).isEqualTo(2);
+    var large=new CsvFormatAdapter(new CsvLimits(50000,1000000,200000));
+    var bigger=large.profile(("a,b\n1,2\n"+"3\n".repeat(40000)+"4,5\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(bigger.isolations()).hasSize(40000);
+    assertThat(bigger.isolations().getLast().row()).isEqualTo(40002L);
+    assertThat(json.writeValueAsBytes(bigger.metadata()).length).isLessThan(512);
+    assertThat(json.writeValueAsBytes(bigger).length).isLessThan(8192);
+  }
+
   @Test void mandateChecksTheEntirePublicSchemaEvenForASingleColumnPage() {
     var paging = paging(DEFAULT_BUDGET, NOW);
     var preview = preview(List.of("first","second"));

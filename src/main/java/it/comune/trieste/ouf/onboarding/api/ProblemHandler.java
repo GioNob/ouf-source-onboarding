@@ -12,7 +12,9 @@ import org.springframework.web.client.RestClientException;
 @RestControllerAdvice
 public class ProblemHandler {
   @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure e,HttpServletRequest request){
-    if (ThsErrors.isPage(request,request.getRequestURI())) return ThsErrors.html(e.status().value());
+    if (ThsErrors.isPage(request,request.getRequestURI())) return ThsErrors.html(e.status().value(),
+        !Boolean.FALSE.equals(e.properties().get("retryable")),
+        e.properties().get("retryAfter") instanceof Number seconds ? Math.max(0,seconds.intValue()) : 0);
     ProblemDetail p=ProblemDetail.forStatusAndDetail(e.status(),e.getMessage());p.setType(URI.create("urn:ouf:onboarding:error:"+e.code().toLowerCase().replace('_','-')));p.setTitle(e.code());e.properties().forEach(p::setProperty);p.setProperty("code",e.code());p.setProperty("correlationId",correlation(request));return waiting(ResponseEntity.status(e.status()),e).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(p);}
   /** A wait says for how long, in the header too. */
   static ResponseEntity.BodyBuilder waiting(ResponseEntity.BodyBuilder reply,DomainFailure e){

@@ -24,6 +24,15 @@
   </form>
   <p id="status" role="status" aria-live="polite"></p>
   <p id="result" hidden></p>
+  <button id="abandon" type="button" hidden>Annulla l’invio se non è registrato e scegli un altro file</button>
+  <p id="expiredChoice" hidden><a href="./">Carica direttamente e comunica l’Asset ID nella stessa chat</a></p>
+  <section id="isolations" hidden>
+    <h2>Righe e celle isolate</h2>
+    <p id="isolationStatus" role="status"></p>
+    <ul id="isolationList"></ul>
+    <button id="previousIssues" type="button" hidden>Precedenti</button>
+    <button id="nextIssues" type="button">Verifica le anomalie del file</button>
+  </section>
 </main>
 </body>
 </html>

@@ -49,7 +49,18 @@ public class ManagedCsvHeaderPage {
     return ManagedFilePickerPage.asset("managed-file-picker.js",MediaType.valueOf("text/javascript"),inspector,json);
   }
 
-  @GetMapping(path="/session",params="profileId")
+  @GetMapping(path="/session",params="isolations")
+  public ResponseEntity<?> isolations(@RequestParam(required=false) UUID assetId,
+      @RequestParam(required=false) UUID handoff,@RequestParam(required=false) UUID pinned,
+      @RequestParam int offset,HttpServletRequest request) {
+    var p=owner(request);
+    if((assetId==null)==(handoff==null)) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST);
+    var asset=assetId==null?files.stagedAsset(handoff,p.tenantId(),p.subjectId()):assetId;
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .body(files.isolations(asset,pinned,offset,p.tenantId(),p.subjectId()));
+  }
+
+  @GetMapping(path="/session",params={"profileId","!isolations"})
   public ResponseEntity<?> header(@RequestParam UUID assetId,@RequestParam UUID profileId,HttpServletRequest request) {
     var person=owner(request);
     var csrf=SourceApiThs.csrf(request);

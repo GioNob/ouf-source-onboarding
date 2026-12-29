@@ -18,8 +18,16 @@ public class ManagedFileProfiler {
       if (reader.dates() && values.stream().allMatch(v->reader.date(v)!=null)) return reader.name();
     return null;
   }
+  /** Source record numbers are one-based, including the header for CSV. */
+  public record Isolation(long row,String reason,String layer,Integer column) {}
   public record Profile(String format,Map<String,Object> metadata,List<ColumnProfile> columns,List<String> candidateKeys,
-      List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues) {}
+      List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues,
+      @com.fasterxml.jackson.annotation.JsonIgnore List<Isolation> isolations) {
+    public Profile(String format,Map<String,Object> metadata,List<ColumnProfile> columns,List<String> candidateKeys,
+        List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues) {
+      this(format,metadata,columns,candidateKeys,sample,distinctCellValues,List.of());
+    }
+  }
 
   /** Effective read options of one profiling operation (contract ouf.extraction-unit.v1 §8.1). */
   public record ReadOptions(java.time.ZoneId timeZone,Map<String,Integer> headerRows) {
@@ -51,7 +59,7 @@ public class ManagedFileProfiler {
 
   Profile csvV2(byte[] bytes,RowCsvTally tally) {
     if(bytes.length==0 || bytes.length>limits.maxBytes())throw new IllegalArgumentException("file size outside profiling limits");
-    return csv.profile(bytes,true,tally);
+    return csv.countedProfile(bytes,tally);
   }
 
   public Profile profile(byte[] bytes,String mediaType){return profile(bytes,mediaType,null);}

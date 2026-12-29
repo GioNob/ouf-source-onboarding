@@ -17,15 +17,15 @@ final class RowCsv {
     dialect(delimiter,bytes);
     try {
       var text=CsvFormatAdapter.decode(bytes);
-      try (var parser=CsvFormatAdapter.format(delimiter,'"').parse(new StringReader(text))) {
+      try (var parser=new CsvRecords(text,CsvFormatAdapter.format(delimiter,'"'))) {
         var header=parser.getHeaderNames();
         header(header);
         var counts=new LinkedHashMap<String,ObjectNode>();
         for (var field:header) counts.put(field,JSON.createObjectNode());
         int rows=0;
         for (var row:parser) {
-          if (empty(row,header.size(),text)) continue;
-          require(CsvLimits.readable(++rows,header.size()),"CSV_COUNTS");
+          rows=parser.count();
+          require(CsvLimits.readable(rows,header.size()),"CSV_COUNTS");
           if (RowCsvRows.unreadable(row,header)!=null) continue;
           for (var field:header) {
             var value=row.get(field);
@@ -58,11 +58,11 @@ final class RowCsv {
     dialect(delimiter,bytes);
     try {
       var text=CsvFormatAdapter.decode(bytes);
-      try (var parser=CsvFormatAdapter.format(delimiter,'"').parse(new StringReader(text))) {
+      try (var parser=new CsvRecords(text,CsvFormatAdapter.format(delimiter,'"'))) {
         var tally=new RowCsvTally(contract,bytes.length);
         tally.header(parser.getHeaderNames(),delimiter);
         var header=parser.getHeaderNames();
-        for (var row:parser) if (!empty(row,header.size(),text)) tally.accept(row,RowCsvRows.unreadable(row,header)==null);
+        for (var row:parser) tally.accept(parser.count(),row,RowCsvRows.unreadable(row,header)==null);
         return tally.finish(digest(bytes));
       }
     } catch (IOException|UncheckedIOException invalid) {
@@ -192,7 +192,7 @@ final class RowCsv {
       require(("sha256:"+HexFormat.of().formatHex(sha)).equals(observed.required("fileHash").asText()),"CSV_HASH");
       var text=CsvFormatAdapter.decode(bytes);
       var format=format(projection);
-      try (var parser=format.parse(new StringReader(text))) {
+      try (var parser=new CsvRecords(text,format)) {
         require(!columns.isEmpty() && parser.getHeaderNames().size()==cells.size()
             && JSON.valueToTree(parser.getHeaderNames()).equals(projection.required("header"))
             && cells.keySet().equals(new HashSet<>(parser.getHeaderNames())),"CSV_HEADER");
@@ -207,8 +207,8 @@ final class RowCsv {
         int rows=0;
         long expectedRows=observed.required("rowCount").asLong();
         for (var row:parser) {
-          if (empty(row,cells.size(),text)) continue;
-          require(++rows<=expectedRows && CsvLimits.readable(rows,cells.size()),"CSV_COUNTS");
+          rows=parser.count();
+          require(rows<=expectedRows && CsvLimits.readable(rows,cells.size()),"CSV_COUNTS");
           var reason=RowCsvRows.unreadable(row,header);
           unreadable.add(reason);
           var included=JSON.createObjectNode();

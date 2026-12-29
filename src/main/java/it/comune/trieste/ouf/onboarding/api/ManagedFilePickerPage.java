@@ -32,6 +32,7 @@ import java.util.UUID;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileStagingStore;
 import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff;
+import it.comune.trieste.ouf.onboarding.application.ManagedFileChatHandoff.UploadState;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.authorization.ServletAuthorization;
 
@@ -94,10 +95,7 @@ public class ManagedFilePickerPage {
     if (handoff != null && direct != null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
     if (handoff != null || direct != null) {
       UUID id = receiptId(handoff != null ? handoff : direct);
-      var receipt = handoff != null ? handoffs.result(id, principal.tenantId(), principal.subjectId())
-          : handoffs.uploadResult(id, principal.tenantId(), principal.subjectId());
-      if (direct != null && receipt.get("assetId") instanceof UUID asset) body.put("assetId", asset.toString());
-      body.put("uploadStatus", (String) receipt.get("status"));
+      body.putAll(handoffs.picker(id,direct!=null,principal.tenantId(),principal.subjectId()));
     }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
   }
@@ -105,6 +103,16 @@ public class ManagedFilePickerPage {
   private static UUID receiptId(String value) {
     try { return UUID.fromString(value); }
     catch (IllegalArgumentException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST); }
+  }
+
+  @PostMapping(path="/trusted-human/managed-files/upload",params="abandon")
+  public ResponseEntity<Void> abandon(@RequestParam(value="handoff",required=false) UUID handoff,
+      @RequestParam(value="receipt",required=false) UUID receipt,@RequestParam("version") long version,
+      HttpServletRequest request) {
+    var p=requireSession(request);
+    if((handoff==null)==(receipt==null)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    handoffs.abandon(receipt==null?handoff:receipt,receipt!=null,version,p.tenantId(),p.subjectId());
+    return ResponseEntity.noContent().build();
   }
 
   public record Rejection(String code) {}
@@ -147,7 +155,7 @@ public class ManagedFilePickerPage {
   }
 
   /** Browser session adapter; invokes the one existing Gateway upload API. */
-  @PostMapping(path="/trusted-human/managed-files/upload",params={"!preview","!profileId"})
+  @PostMapping(path="/trusted-human/managed-files/upload",params={"!preview","!profileId","!abandon"})
   public ResponseEntity<Map<String,String>> upload(HttpServletRequest request,
       @RequestHeader("X-Content-SHA256") String hash,
       @RequestParam(value="handoff",required=false) UUID handoff) throws IOException {
@@ -197,14 +205,17 @@ public class ManagedFilePickerPage {
     if (handoff!=null && direct!=null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
     if (handoff==null) {
       if(direct==null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"UPLOAD_RECEIPT_REQUIRED");
-      handoff=handoffs.reserveUpload(receiptId(direct),principal.tenantId(),principal.subjectId());
     }
     String fileName=request.getHeader(ManagedFileStagingApi.FILE_NAME);
     if(fileName!=null && !fileName.matches("[!-~]{1,3072}")) fileName=null;
-    var upload=handoffs.upload(handoff,principal.tenantId(),principal.subjectId(),hash,format.mediaType(),fileName,choice,names);
-    handoffs.prepare(upload);
-    var connection = openUpload();
+    String version=request.getHeader("X-Upload-Version");
+    long generation=version==null?0:Long.parseLong(version);
+    var upload=handoffs.begin(handoff,direct==null?null:receiptId(direct),generation,principal.tenantId(),
+        principal.subjectId(),hash,format.mediaType(),fileName,choice,names);
+    HttpURLConnection connection=null;
+    boolean decided=false;
     try {
+      connection=openUpload();
       connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(5000);
       connection.setReadTimeout(format.excel() || format.spatial() ? 60000 : 30000);
@@ -214,7 +225,7 @@ public class ManagedFilePickerPage {
       connection.setRequestProperty("Authorization", "Bearer " + client.getAccessToken().getTokenValue());
       connection.setRequestProperty("Content-Type", format.mediaType());
       connection.setRequestProperty("X-Content-SHA256", hash);
-      connection.setRequestProperty(ManagedFileStagingApi.RECEIPT,handoff.toString());
+      connection.setRequestProperty(ManagedFileStagingApi.RECEIPT,upload.attempt().toString());
       if (format.excel()) connection.setRequestProperty(ManagedFileStagingApi.CHOICE,choice);
       if (names!=null) connection.setRequestProperty(ManagedFileStagingApi.NAMES,names);
       if(fileName!=null)connection.setRequestProperty(ManagedFileStagingApi.FILE_NAME,fileName);
@@ -222,6 +233,22 @@ public class ManagedFilePickerPage {
         target.write(verified);
       }
       int code = connection.getResponseCode();
+      if(code!=201) {
+        boolean startup=code==503 && "waiting".equals(connection.getHeaderField("X-OUF-Startup"));
+        boolean busy=(format.excel() || format.spatial()) && code==429 && readerBusy(connection.getErrorStream());
+        var phase=startup || busy ? UploadState.NOT_STARTED :
+            java.util.Set.of(400,401,403,413,415,422).contains(code)?UploadState.REJECTED:UploadState.UNKNOWN;
+        decided=true;
+        handoffs.transition(upload,phase);
+        if(busy || startup) {
+          var after=connection.getHeaderField("Retry-After");
+          var reply=ResponseEntity.status(code).cacheControl(CacheControl.noStore())
+              .header("X-Upload-Version",Long.toString(generation+1))
+              .header("Retry-After",after==null?"5":after);
+          if(startup) return reply.header("X-OUF-Startup","waiting").build();
+          return reply.body(busy(after,format).getBody());
+        }
+      }
       if(format.spatial() && code==422){
         try(var body=connection.getErrorStream()){
           if(body!=null){
@@ -230,7 +257,6 @@ public class ManagedFilePickerPage {
               var problem=json.readTree(data);
               String reason=problem.path("code").asText();
               if(reason.matches("ONB_SHP_[A-Z_]{1,60}")){
-                if(direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
                 var error=it.comune.trieste.ouf.onboarding.application.SpatialTables.failure(reason.substring(8));
                 return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
                     .body(Map.of("code",reason,"detail",error.getMessage()));
@@ -238,10 +264,6 @@ public class ManagedFilePickerPage {
             }
           }
         }
-      }
-      if ((format.excel() || format.spatial()) && code==429 && readerBusy(connection.getErrorStream())) {
-        if (direct!=null) handoffs.releaseUpload(handoff,receiptId(direct),principal.tenantId(),principal.subjectId());
-        return busy(connection.getHeaderField("Retry-After"),format);
       }
       if (format.excel() && code==422) {
         var refusal=excelRefusal(connection.getErrorStream());
@@ -278,8 +300,15 @@ public class ManagedFilePickerPage {
           response.put("spatialNotice",result.path("spatialNotice").textValue());
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(response);
       }
+    } catch(IOException failure) {
+      if(!decided) {
+        // A successful commit may already have won the race with a lost reply.
+        try { handoffs.transition(upload,UploadState.UNKNOWN); }
+        catch(DomainFailure conflict) { /* Reconcile through the authenticated session. */ }
+      }
+      throw failure;
     } finally {
-      connection.disconnect();
+      if(connection!=null) connection.disconnect();
     }
   }
 

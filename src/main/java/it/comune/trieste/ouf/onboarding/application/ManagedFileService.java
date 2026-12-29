@@ -175,7 +175,6 @@ public class ManagedFileService {
     try { evidence=json.writeValueAsString(origin); }
     catch (JsonProcessingException e) { throw new IllegalStateException("ONB_EXCEL_ORIGIN_INVALID"); }
     return tx.execute(status->{
-      lockDerived(ref);
       var asset=registerOwned(null,ref,origin.tableHash(),ManagedFileContentInspector.CSV,csv.length,
           subject,"retention://managed-files/30d",tenant,displayName);
       db.sql("insert into ouf_onboarding.excel_table(asset_id,original,origin) values (:id,:bytes,cast(:origin as jsonb))")
@@ -194,9 +193,11 @@ public class ManagedFileService {
     try { evidence=json.writeValueAsString(origin); }
     catch(JsonProcessingException e){ throw new IllegalStateException("ONB_SPATIAL_ORIGIN_INVALID"); }
     return tx.execute(status->{
-      lockDerived(ref);
       var asset=registerOwned(null,ref,origin.tableHash(),ManagedFileContentInspector.GPKG,bytes.length,
           subject,"retention://managed-files/30d",tenant,displayName);
+      var issues=origin.layers().stream().flatMap(layer->layer.issues().stream().map(issue->
+          new ManagedFileProfiler.Isolation(issue.row(),issue.reason(),layer.layer(),issue.column()))).toList();
+      saveIsolations((UUID)asset.get("asset_id"),null,issues);
       if(table.changed()){
         db.sql("insert into ouf_onboarding.spatial_table(asset_id,original,origin) values (:id,:bytes,cast(:origin as jsonb))")
             .param("id",asset.get("asset_id")).param("bytes",original,Types.BINARY).param("origin",evidence).update();
@@ -205,12 +206,28 @@ public class ManagedFileService {
     });
   }
 
-  private void lockDerived(String ref) {
+  private void lockStaging(String ref) {
     db.sql("select 1 from pg_advisory_xact_lock(hashtextextended(:r,125))")
         .param("r",ref).query(Integer.class).single();
   }
 
   /** MinIO allocates a fresh reference per put. Never delete on an unavailable or conflicting record. */
+  public Optional<Map<String,Object>> reconcileUpload(String ref,String hash,String media,String subject,String tenant) {
+    return tx.execute(ignored->{
+      lockStaging(ref);
+      var matches=db.sql("""
+          select asset_id,media_type,content_hash,uploaded_by,tenant_id from ouf_onboarding.managed_file_asset
+          where staging_ref=:ref
+          """).param("ref",ref).query().listOfRows();
+      if(matches.isEmpty()) return Optional.empty();
+      var row=matches.getFirst();
+      if(matches.size()!=1 || !Objects.equals(row.get("uploaded_by"),subject) || !Objects.equals(row.get("tenant_id"),tenant)
+          || !hash.equals(row.get("content_hash")) || !media.equals(row.get("media_type")))
+        throw conflict("ONB_FILE_OWNER_BINDING_CONFLICT","Registration requires reconciliation");
+      return Optional.of(asset((UUID)row.get("asset_id")));
+    });
+  }
+
   public Optional<Map<String,Object>> reconcileExcel(String ref,ExcelTables.Origin origin,String subject,String tenant) {
     return reconcileDerived(ref,origin.originalHash(),origin.tableHash(),subject,tenant,false);
   }
@@ -222,7 +239,7 @@ public class ManagedFileService {
   private Optional<Map<String,Object>> reconcileDerived(String ref,String originalHash,String tableHash,String subject,
                                                         String tenant,boolean spatial) {
     return tx.execute(status->{
-      lockDerived(ref);
+      lockStaging(ref);
       var records=db.sql("""
           select a.asset_id,a.media_type,a.content_hash,a.uploaded_by,a.tenant_id,e.origin->>'originalHash' as original_hash
           from ouf_onboarding.managed_file_asset a left join ouf_onboarding.%s e using(asset_id)
@@ -247,6 +264,7 @@ public class ManagedFileService {
       throw invalid("ONB_SHP_CONTENT_REQUIRED","Carica i componenti dello Shapefile per verificarne il contenuto.");
     if(!stagingRef.startsWith("object://"))throw invalid("ONB_STAGING_REF_INVALID","stagingRef must use object://");if(size<1||size>ManagedFileContentInspector.ceiling(mediaType))throw invalid("ONB_FILE_SIZE_INVALID","File exceeds the deterministic profiling limit");UUID id=UUID.randomUUID();
     return tx.execute(status->{
+      lockStaging(stagingRef);
       db.sql("insert into ouf_onboarding.managed_file_asset(asset_id,source_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,tenant_id,display_name) values(:i,:s,:r,:h,:m,:z,:u,:x,:t,:name) on conflict(staging_ref,content_hash) do nothing")
         .param("i",id).param("s",new SqlParameterValue(Types.VARCHAR,sourceId)).param("r",stagingRef).param("h",contentHash).param("m",mediaType).param("z",size).param("u",uploadedBy).param("x",retentionRef).param("t",new SqlParameterValue(Types.VARCHAR,tenant)).param("name",displayName,Types.VARCHAR).update();
       var row=db.sql("select asset_id,source_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,status,created_at,tenant_id from ouf_onboarding.managed_file_asset where staging_ref=:r and content_hash=:h")
@@ -323,15 +341,16 @@ public class ManagedFileService {
       throw invalid("ONB_FILE_HASH_MISMATCH","Staged content hash does not match downloaded content");
     var media=String.valueOf(asset.get("media_type"));
     if(csvV2 && !"text/csv".equals(media))throw invalid("ONB_PROFILE_OPERATION_INVALID","CSV profile expected");
-    if(!csvV2 && ManagedFileContentInspector.CSV.equals(media))
-      csvV2=db.sql("select exists(select 1 from ouf_onboarding.excel_table where asset_id=:a)")
-          .param("a",assetId).query(Boolean.class).single();
-    // The practice opened on this file needs exact counts of the same rows. One scan gives both.
-    var tally=csvV2 && readerProofs
+    // Both entry points can reuse this one immutable job and its reader proofs.
+    boolean csv=ManagedFileContentInspector.CSV.equals(media);
+    var tally=csv && readerProofs
         ?new RowCsvTally(RowCsvReaderProofs.contract(RowCsvReaderProofs.V3),bytes.length):null;
+    int spatialIssues=ManagedFileContentInspector.GPKG.equals(media)
+        ? db.sql("select total from ouf_onboarding.file_isolation_page where asset_id=:a and profile_id is null and page_start=0")
+            .param("a",assetId).query(Integer.class).optional().orElse(0) : 0;
     var result=ManagedFileContentInspector.GPKG.equals(media)
-        ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget)))
-        :encodeProfile(csvV2 ? profiler.csvV2(bytes,tally) : profiler.profile(bytes,media,options),this::write);
+        ?profiler.geoPackageProfile(bytes,(profile,budget)->encodeProfile(profile,value->writeBounded(value,budget),spatialIssues))
+        :encodeProfile(csv ? profiler.csvV2(bytes,tally) : profiler.profile(bytes,media,options),this::write,0);
     if(tally!=null)tally.result(String.valueOf(asset.get("content_hash"))).ifPresent(counted->readings.keep(
         new RowCsvTally.Key(assetId,String.valueOf(asset.get("staging_ref")),counted.fileHash(),counted.delimiter(),counted.contract().id()),counted));
     return tx.execute(status->{
@@ -354,16 +373,70 @@ public class ManagedFileService {
           .param("m",result.metadata()).param("s",result.columns()).param("k",result.candidateKeys())
           .param("r",sampleRef).param("q",result.sample()).param("d",result.distinct())
           .param("enabled",codelistEnabled).update();
+      saveIsolations(assetId,profileId,result.isolations());
       db.sql("update ouf_onboarding.managed_file_asset set status='PROFILED' where asset_id=:a and status in ('STAGED','PROFILED')")
           .param("a",assetId).update();
       return fileProfile(assetId,profileId);
     });
   }
-  private record EncodedProfile(String format,String metadata,String columns,String candidateKeys,String sample,String distinct) {}
+  private record EncodedProfile(String format,String metadata,String columns,String candidateKeys,String sample,String distinct,
+                                List<ManagedFileProfiler.Isolation> isolations) {}
 
-  private EncodedProfile encodeProfile(ManagedFileProfiler.Profile profile,Function<Object,String> encode){
-    return new EncodedProfile(profile.format(),encode.apply(profile.metadata()),encode.apply(profile.columns()),
-        encode.apply(profile.candidateKeys()),encode.apply(profile.sample()),encode.apply(profile.distinctCellValues()));
+  private EncodedProfile encodeProfile(ManagedFileProfiler.Profile profile,Function<Object,String> encode,int spatialIssues){
+    var metadata=new LinkedHashMap<>(profile.metadata());
+    if(spatialIssues>0) metadata.put("isolatedCount",spatialIssues);
+    return new EncodedProfile(profile.format(),encode.apply(metadata),encode.apply(profile.columns()),
+        encode.apply(profile.candidateKeys()),encode.apply(profile.sample()),encode.apply(profile.distinctCellValues()),profile.isolations());
+  }
+
+  public UUID stagedAsset(UUID handoff,String tenant,String subject) {
+    return db.sql("""
+        select asset_id from ouf_onboarding.managed_file_handoff
+        where handoff_id=:h and tenant_id=:t and subject_id=:s and state='STAGED' and not receipt_retired
+        """).param("h",handoff).param("t",tenant).param("s",subject).query(UUID.class).optional()
+        .orElseThrow(()->invalid("ONB_HANDOFF_UNAVAILABLE","Unavailable receipt"));
+  }
+
+  private static final int PAGE_ROWS=50;
+  private void saveIsolations(UUID asset,UUID profile,List<ManagedFileProfiler.Isolation> rows) {
+    // Batch the pages so even a mostly malformed file does not need one round trip per record.
+    for(int start=0;start<rows.size();start+=PAGE_ROWS*100) {
+      var pages=new ArrayList<List<ManagedFileProfiler.Isolation>>();
+      for(int i=start;i<Math.min(rows.size(),start+PAGE_ROWS*100);i+=PAGE_ROWS)
+        pages.add(rows.subList(i,Math.min(rows.size(),i+PAGE_ROWS)));
+      db.sql("""
+          insert into ouf_onboarding.file_isolation_page(asset_id,profile_id,page_start,total,items)
+          select :a,:p,:start+50*(ordinality-1),:total,value
+          from jsonb_array_elements(cast(:pages as jsonb)) with ordinality
+          """).param("a",asset).param("p",profile,Types.OTHER).param("start",start)
+          .param("total",rows.size()).param("pages",write(pages)).update();
+    }
+  }
+
+  public Map<String,Object> isolations(UUID asset,UUID profile,int offset,String tenant,String subject) {
+    requireTenantOwner(asset,tenant,subject);
+    UploadedFileExpiry.requireAvailable(db,asset);
+    if(offset<0 || offset%PAGE_ROWS!=0) throw invalid("ONB_PROFILE_PAGE_INVALID","Invalid page offset");
+    var selected=db.sql("""
+        select profile_id from ouf_onboarding.file_profile where asset_id=:a
+          and (cast(:p as uuid) is null or profile_id=:p) order by version desc limit 1
+        """).param("a",asset).param("p",profile,Types.OTHER).query(UUID.class).optional();
+    if(profile!=null && selected.isEmpty()) throw invalid("ONB_PROFILE_PAGE_INVALID","Unknown profile");
+    var page=db.sql("""
+        select items::text as items,total from ouf_onboarding.file_isolation_page
+        where asset_id=:a and (profile_id=:p or profile_id is null) and page_start=:n
+        """).param("a",asset).param("p",selected.orElse(null),Types.OTHER).param("n",offset).query().listOfRows().stream().findFirst();
+    var out=new LinkedHashMap<String,Object>();
+    if(page.isPresent()) out.putAll(jsonRow(page.get(),"items"));
+    else {
+      if(offset!=0) throw invalid("ONB_PROFILE_PAGE_INVALID","Unknown page");
+      out.put("items",List.of());
+      out.put("total",0);
+    }
+    selected.ifPresent(id->out.put("profileId",id));
+    out.put("offset",offset);
+    out.put("hasMore",offset+PAGE_ROWS<(int)out.get("total"));
+    return out;
   }
 
   String writeBounded(Object value,LongConsumer budget){
@@ -553,7 +626,7 @@ public class ManagedFileService {
   private void quarantine(UUID asset,UUID job,String code,String detail,String correlation){UUID id=UUID.randomUUID();db.sql("insert into ouf_onboarding.managed_file_quarantine(quarantine_id,asset_id,profile_job_id,reason_code,evidence_ref,safe_detail,correlation_id) values(:i,:a,:j,:c,:e,:d,:r) on conflict do nothing").param("i",id).param("a",asset).param("j",job).param("c",code).param("e","quarantine://managed-files/"+asset+"/"+id).param("d",detail).param("r",correlation).update();db.sql("update ouf_onboarding.managed_file_asset set status='QUARANTINED' where asset_id=:a and status<>'EXPIRED'").param("a",asset).update();}
   private static String safe(String value){if(value==null)return null;String redacted=value.replaceAll("(?i)(password|token|secret|authorization)\\s*[=:]\\s*[^\\s,;]+","$1=[REDACTED]");return redacted.length()>512?redacted.substring(0,512):redacted;}
   public Map<String,Object> asset(UUID id){return db.sql("select asset_id,display_name,source_id,staging_ref,content_hash,media_type,size_bytes,uploaded_by,retention_ref,status,created_at from ouf_onboarding.managed_file_asset where asset_id=:i").param("i",id).query().listOfRows().stream().findFirst().orElseThrow(()->new DomainFailure(HttpStatus.NOT_FOUND,"ONB_FILE_ASSET_NOT_FOUND","Managed file asset not found"));}
-  public Map<String,Object> fileProfile(UUID asset,UUID profile){return jsonRow(db.sql("select profile_id,asset_id,version,format,metadata::text metadata,inferred_schema::text inferred_schema,candidate_keys::text candidate_keys,sample_ref,redacted_sample::text redacted_sample,created_at from ouf_onboarding.file_profile where asset_id=:a and profile_id=:p").param("a",asset).param("p",profile).query().listOfRows().stream().findFirst().orElseThrow(()->new DomainFailure(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND","File profile not found")),"metadata","inferred_schema","candidate_keys","redacted_sample");}
+  public Map<String,Object> fileProfile(UUID asset,UUID profile){return jsonRow(db.sql("select profile_id,asset_id,version,format,(metadata-'isolatedRows')::text metadata,inferred_schema::text inferred_schema,candidate_keys::text candidate_keys,sample_ref,redacted_sample::text redacted_sample,created_at from ouf_onboarding.file_profile where asset_id=:a and profile_id=:p").param("a",asset).param("p",profile).query().listOfRows().stream().findFirst().orElseThrow(()->new DomainFailure(HttpStatus.NOT_FOUND,"ONB_FILE_PROFILE_NOT_FOUND","File profile not found")),"metadata","inferred_schema","candidate_keys","redacted_sample");}
 
   private Map<String,Map<String,List<String>>> distinctCellValues(UUID assetId,UUID profileId){
     var retained=db.sql("select distinct_cell_values from ouf_onboarding.file_profile where asset_id=:a and profile_id=:p and distinct_cell_values is not null")
