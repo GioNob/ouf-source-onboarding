@@ -137,7 +137,7 @@
     facts(col, 'Esempi ammessi', item.examples?.map(value => value === null ? 'Valore nullo' : JSON.stringify(value)));
     const use = add(row, 'td');
     add(use, 'strong', dispositions[proposed.kind] || proposed.kind);
-    const selected = proposed.preferred || proposed.publicationRef || proposed.proposalRef ||
+    const selected = proposed.preferred || proposed.publicationRef || proposed.proposal ||
       proposed.groupRef || proposed.keyRef || proposed.codelistRef;
     if (selected) add(use, 'p', summary(selected));
     const grouped = proposed.kind === 'GROUP';
@@ -234,7 +234,7 @@
       return;
     }
     const current = () => card.phase === 'SUBMITTED' && batch.status === 'OPEN' &&
-      semantic.allowedActions?.includes('DECIDE') && Date.parse(batch.expires_at) > Date.now();
+      semantic.state === 'UNDER_REVIEW' && semantic.allowedActions?.includes('WAIT_HUMAN_DECISION') && Date.parse(batch.expires_at) > Date.now();
     const editable = current();
     if (editable) add(root, 'p', 'Scegli una decisione per ogni termine. I termini approvati vengono pubblicati al momento dell’invio. Per chiedere modifiche, usa almeno 10 caratteri non spaziali nel commento.');
     else if (batch.status !== 'DECIDED') add(root, 'p', 'Stato del lotto · ' + batch.status + '. Le decisioni non sono disponibili.');
@@ -293,7 +293,7 @@
         return note ? {...result, comment: note} : result;
       });
       const request = {expectedContentHash: batch.target_content_hash, items};
-      const decisionLimit = Math.min(semantic.limits?.decisionBytes || decisionBytes, decisionBytes);
+      const decisionLimit = decisionBytes;
       if (commentBytes > 32 * 1024 || new Blob([JSON.stringify(request)]).size > decisionLimit)
         problem ||= 'Riduci i commenti. La decisione supera il limite del lotto.';
       guidance.textContent = problem;
@@ -340,6 +340,7 @@
     const response = await (options?.method ? ThsSession.fetch : ThsSession.read)(url, {credentials: 'same-origin', cache: 'no-store', ...options});
     const data = await response.json().catch(() => null);
     if (response.ok && data) return data;
+    if (response.ok) throw new Error('Risposta incompleta.');
     const code = data?.code || data?.detail;
     let message = conflictMessages[code] || 'Operazione non completata (HTTP ' + response.status + ').';
     if (code === disabledCode) message = disabledMessage;
@@ -348,12 +349,13 @@
     else if ([401, 403].includes(response.status)) message = 'Accesso alla scheda o all’azione negato.';
     const retryAfter = response.headers.get('Retry-After');
     if (retryAfter) message += ' Tempo di attesa indicato dal servizio · ' + retryAfter + '.';
-    throw Object.assign(new Error(message), {code, httpStatus: response.status, retryAfter});
+    throw Object.assign(new Error(message), {code, httpStatus: response.status, retryAfter,
+      permanent:data?.retryable===false || response.headers.get('X-OUF-Startup')==='invalid'});
   }
 
-  async function load(index) {
+  async function load(index, options, refreshSemantic = index === 0) {
     const cursor = cursors[index];
-    const payload = await request(api + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+    const payload = await request(api + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), options);
     const fresh = payload.card;
     if (!Number.isSafeInteger(fresh.revision)) throw new Error('Il numero di revisione della scheda non è valido.');
     if (index && fresh.revision !== card.revision) {
@@ -362,7 +364,7 @@
       status(message, true);
       return;
     }
-    const refreshSemantic = index === 0;
+    refreshSemantic ||= card?.semanticReviewRequired !== fresh.semanticReviewRequired;
     card = fresh;
     csrf = {[payload.csrfHeader]: payload.csrfToken};
     page = index;
@@ -376,8 +378,8 @@
     $('columns').replaceChildren();
     renderClass();
     for (const item of card.items) renderColumn(item);
+    let error;
     if (refreshSemantic) {
-      let error;
       semantic = null;
       if (card.semanticReviewRequired === true) {
         try {
@@ -393,7 +395,9 @@
     renderMapping();
     $('view').hidden = false;
     const action=[$('confirm'),$('submit')].find(field=>!field.hidden && !ThsSession.limited(field));
-    const waiting=card.next?.action==='POLL';
+    const waiting=error ? error.code==='SEM_REVIEW_BATCH_CHANGED' :
+      card.next?.action==='POLL' || (card.phase==='SUBMITTED' && !action &&
+        card.next?.action!=='BLOCKED' && ['NONE','COLLECTING'].includes(semantic?.state));
     follow(waiting,'Il servizio sta preparando la mappatura.');
     if (waiting) { reloadRequired=false; return; }
     if (card.phase==='CONFIRMED') ThsSession.turn('approved');
@@ -422,9 +426,9 @@
     finally { busy = false; $('view').disabled = reloadRequired; }
   }
 
-  function read(index) {
+  function read(index, refreshSemantic) {
     return run(async () => {
-      try { await load(index); }
+      try { await load(index, undefined, refreshSemantic); }
       catch (error) {
         if (!index || ![409, 410, 412].includes(error.httpStatus) || error.retryAfter) throw error;
         await load(0);
@@ -434,7 +438,7 @@
   }
 
   function write(action, body) {
-    if (reloadRequired) return;
+    if (busy || reloadRequired) return;
     return run(async () => {
       $('receipt').hidden = true;
       let result;
@@ -445,10 +449,11 @@
       } catch (error) {
         if (error.code === disabledCode) throw error;
         const conflict = [409, 412].includes(error.httpStatus);
-        const ambiguous = !error.httpStatus || ThsSession.temporary(error.httpStatus);
-        if (error.retryAfter || (!conflict && !ambiguous)) throw error;
+        const ambiguous = !error.permanent && (!error.httpStatus || ThsSession.temporary(error.httpStatus));
+        if (!conflict && !ambiguous) throw error;
         const message = ambiguous ? 'Esito non confermato. Controlla la scheda aggiornata prima di decidere ancora.' : error.message;
-        try { await load(0); }
+        status(message);
+        try { await load(0, {afterWrite:true, reconcileAfter:error.retryAfter || undefined}); }
         catch { throw new Error(message + ' Aggiorna la scheda per verificare lo stato.'); }
         status(message + ' Scheda riletta.', true);
         return;
@@ -464,7 +469,7 @@
         }
         section.hidden = false;
       }
-      try { await load(0); }
+      try { await load(0, {afterWrite:true}); }
       catch { throw new Error('Il servizio ha ricevuto la decisione. Aggiorna la scheda per verificarne lo stato.'); }
       const rejected = result.outcomes?.filter(item => item.status === 'REJECTED') || [];
       if (action === 'patch' && rejected.length) {
@@ -476,7 +481,7 @@
     },true);
   }
 
-  ThsSession.monitor(()=>read(page || 0));
+  ThsSession.monitor(()=>read(page, true));
   $('refresh').onclick = () => read(0);
   $('previous').onclick = () => read(page - 1);
   $('next').onclick = () => read(page + 1);

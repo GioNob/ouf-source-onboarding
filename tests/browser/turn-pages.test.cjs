@@ -85,6 +85,7 @@ async function surface(name,search,initialAnswer) {
       calls.push({path,csvPreview,method:options.method||'GET',receipt:options.headers?.['X-Upload-Receipt']});
       const result=csvPreview?{columns:['id']}:path.startsWith('api/rows')?404:path.endsWith('/preview')&&name==='open-data'?{draftHash:'draft',header:['id','nome'],items:[{id:'one',values:['Parco'],valueHash:'value'}]}:
         path.startsWith('api/visibility')&&name==='open-data'?visibility:await answer(path,options);
+      if (result instanceof Response) return result;
       return Response.json(result,{status:typeof result==='number'?result:200,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
     }};
   const script=name==='open-data'?asset('published-data.js')+'\n;'+asset('open-data.js'):asset(name+'.js');
@@ -413,4 +414,75 @@ test('la rilettura dei certificati non trasforma valori non toccati in modifiche
   p.answer(()=>({...csrf,page:{...page,changes:[{from,to,version:1}]}}));
   await p.session.refresh();
   assert.equal(p.get('general').querySelector('input').value,'30');
+});
+
+test('Excel · dopo una decisione incerta attende Retry-After e riconcilia soltanto con letture',async()=>{
+  const vector=JSON.parse(require('node:fs').readFileSync('src/test/resources/review-batch/human-commands.json'));
+  const entry=name=>vector.cases.find(c=>c.case.startsWith(name)).response;
+  const draft=card({revision:4,phase:'SUBMITTED',items:[],semanticReviewRequired:true,
+    mappingHash:'sha256:'+'1'.repeat(64),allowedActions:['confirm']});
+  let sent=false, remaining=130, command;
+  const p=await surface('table-review',undefined,(path,options)=>{
+    if (options.method==='POST') {
+      command=JSON.parse(options.body);
+      sent=true;
+      return Response.json({code:'WAITING'},{status:503,headers:{'Retry-After':'70'}});
+    }
+    if (path.endsWith('/semantic')) {
+      if(sent && remaining-->0) return 503;
+      return {tableRevision:4,decisionBytes:61440,semantic:{...entry('read-under-review'),
+        state:sent?'DECIDED':'UNDER_REVIEW',card:entry(sent?'card-DECIDED-APPROVED':'card-OPEN-')}};
+    }
+    return draft;
+  });
+  const button=p.find('Invia le decisioni Semantic');
+  assert.ok(button);
+  for(const field of p.get('semantic-content').querySelectorAll('select')) {
+    field.value='APPROVED';
+    field.onchange();
+  }
+  assert.equal(button.disabled,false);
+  button.onclick();
+  button.onclick();
+  await tick();
+  assert.equal(p.calls.length,3);
+  assert.deepEqual(command,vector.cases.find(c=>c.case==='decision-APPROVED').body);
+  for(let i=0;i<131;i++){
+    const timer=[...p.timers].find(([,delay])=>delay>=5000);
+    assert.ok(timer,'manca la rilettura '+i);
+    const [fn,ms]=timer;
+    if(!i) assert.ok(ms>=70000);
+    if(i>=128) assert.equal(ms,900000);
+    p.timers.delete(fn);
+    p.advance(ms);
+    fn();
+    await tick();
+  }
+  assert.equal(p.calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(p.get('confirm').disabled,false);
+});
+
+test('Excel · il gruppo in raccolta riparte da solo e la revoca ferma le letture',async()=>{
+  const draft=card({revision:2,phase:'SUBMITTED',items:[],semanticReviewRequired:true,
+    next:{action:'WAIT_FOR_HUMAN'},allowedActions:['confirm']});
+  let waiting=true;
+  const p=await surface('table-review',undefined,path=>{
+    if(!path.endsWith('/semantic')) return draft;
+    return waiting ? {tableRevision:2,semantic:{state:'COLLECTING'}} : 403;
+  });
+  assert.equal(p.get('confirm').disabled,true);
+  waiting=false;
+  await p.retry();
+  assert.equal(p.calls.filter(c=>c.path.endsWith('/semantic')).length,2);
+  assert.equal(p.get('confirm').disabled,true);
+  assert.equal(p.calls.some(c=>c.method==='POST'),false);
+  assert.ok(![...p.timers.values()].some(delay=>delay>=5000));
+});
+
+test('Excel · una risposta incoerente non scatena un ciclo di attesa',async()=>{
+  const p=await surface('table-review',undefined,()=>Response.json({code:'THS_TABLE_REVIEW_OWNER_INVALID'},
+    {status:502,headers:{'X-OUF-Retryable':'false'}}));
+  assert.equal(p.session.state,'verify');
+  assert.equal(p.calls.length,1);
+  assert.ok(![...p.timers.values()].some(delay=>delay>=5000));
 });

@@ -3,12 +3,16 @@ package it.comune.trieste.ouf.onboarding.api;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -24,23 +28,21 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 /** Transport for the table review. Owner routes and resource budgets are installation settings. */
 final class TableReviewOwner {
+  // MCP sizes command receipts independently from the 8 KiB table page.
+  private static final int MCP_RECEIPT_BYTES = 128 * 1024;
   static final String MCP_PATH = "/api/internal/v1/mcp/table-review";
 
   @ConfigurationProperties("ouf.workflow.table-review")
-  public record Settings(URI mcpUrl, URI semanticContextUrl, URI semanticChallengeUrl,
+  public record Settings(URI mcpUrl,
       @DefaultValue("PT3S") Duration connectTimeout, @DefaultValue("PT15S") Duration requestTimeout,
       @DefaultValue("8") int pageColumns, @DefaultValue("8192") int pageBytes,
       @DefaultValue("8192") int commandBytes, @DefaultValue("8388608") int semanticReadBytes,
       @DefaultValue("61440") int semanticDecisionBytes) {
     public Settings {
-      for (URI uri : new URI[]{mcpUrl, semanticContextUrl, semanticChallengeUrl}) {
-        if (uri == null || uri.getHost() == null || uri.getRawUserInfo() != null
-            || uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getPath().length() < 2
-            || !("https".equals(uri.getScheme()) || "http".equals(uri.getScheme())
-                && Set.of("localhost", "127.0.0.1").contains(uri.getHost())))
-          throw new IllegalArgumentException("THS_TABLE_REVIEW_OWNER_URL_INVALID");
-      }
-      if (!Set.of(MCP_PATH, MCP_PATH + "/").contains(mcpUrl.getRawPath()))
+      if (mcpUrl == null || mcpUrl.getHost() == null || !Set.of(MCP_PATH, MCP_PATH + "/").contains(mcpUrl.getRawPath()))
+        throw new IllegalArgumentException("THS_TABLE_REVIEW_OWNER_URL_INVALID");
+      WorkflowThsApi.gatewayOrigin(mcpUrl.resolve("/").toString());
+      if (mcpUrl.getRawQuery() != null || mcpUrl.getRawFragment() != null)
         throw new IllegalArgumentException("THS_TABLE_REVIEW_OWNER_URL_INVALID");
       if (connectTimeout.isNegative() || connectTimeout.isZero()
           || requestTimeout.compareTo(connectTimeout) < 0 || requestTimeout.compareTo(Duration.ofMinutes(1)) > 0
@@ -58,13 +60,20 @@ final class TableReviewOwner {
     final int status;
     final String code;
     final String retryAfter;
+    final boolean retryable;
 
     Failure(int status, String code) {
       this(status, code, "");
     }
 
     Failure(int status, String code, String retryAfter) {
+      this(status, code, retryAfter, RowRetry.temporary(status) && !code.endsWith("_INVALID")
+          && !code.endsWith("_TOO_LARGE"));
+    }
+
+    Failure(int status, String code, String retryAfter, boolean retryable) {
       super(code);
+      this.retryable = retryable;
       this.status = status;
       this.code = code;
       this.retryAfter = retryAfter;
@@ -76,10 +85,14 @@ final class TableReviewOwner {
   private final HttpClient http;
 
   TableReviewOwner(Settings settings, ObjectMapper json) {
+    this(settings, json, HttpClient.newBuilder().connectTimeout(settings.connectTimeout())
+        .followRedirects(HttpClient.Redirect.NEVER).build());
+  }
+
+  TableReviewOwner(Settings settings, ObjectMapper json, HttpClient http) {
     this.settings = settings;
     this.json = json;
-    http = HttpClient.newBuilder().connectTimeout(settings.connectTimeout())
-        .followRedirects(HttpClient.Redirect.NEVER).build();
+    this.http = http;
   }
 
   JsonNode page(String id, String cursor, String bearer) {
@@ -92,19 +105,12 @@ final class TableReviewOwner {
 
   JsonNode command(String id, String action, byte[] body, String bearer) {
     var uri = collection(settings.mcpUrl()).pathSegment("{id}", action).encode().buildAndExpand(id).toUri();
-    return send(uri, bearer, body, settings.pageBytes());
+    return send(uri, bearer, body, MCP_RECEIPT_BYTES);
   }
 
-  JsonNode semanticContext(String analysisId, String bearer) {
-    var uri = collection(settings.semanticContextUrl()).queryParam("reviewContextRef", "{id}")
-        .encode().buildAndExpand(analysisId).toUri();
-    return send(uri, bearer, null, settings.semanticReadBytes());
-  }
-
-  JsonNode semanticDecision(String challenge, byte[] body, String bearer) {
-    var uri = collection(settings.semanticChallengeUrl()).pathSegment("{id}", "decision")
-        .encode().buildAndExpand(challenge).toUri();
-    return send(uri, bearer, body, settings.semanticReadBytes());
+  RowCsvTermGateway semantic(String bearer) {
+    return new RowCsvTermGateway(json, settings.mcpUrl().resolve("/"),
+        request -> exchange(request, bearer, settings.semanticReadBytes()));
   }
 
   private static UriComponentsBuilder collection(URI uri) {
@@ -112,9 +118,22 @@ final class TableReviewOwner {
   }
 
   private JsonNode send(URI uri, String bearer, byte[] body, int maximumBytes) {
-    var builder = HttpRequest.newBuilder(uri).timeout(settings.requestTimeout())
-        .header("Accept", "application/json").header("Authorization", "Bearer " + bearer);
+    var builder = HttpRequest.newBuilder(uri);
     if (body != null) builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body));
+    var response = exchange(builder, bearer, maximumBytes);
+    int status = response.statusCode();
+    JsonNode result = readJson(response.body());
+    if (status == 200 && result != null && result.isObject()) return result;
+    if (status < 400 || status > 599) throw new Failure(502, "THS_TABLE_REVIEW_OWNER_INVALID");
+    String code = result == null ? "" : result.path("code").asText("");
+    if (!code.matches("[A-Z][A-Z0-9_]{1,159}")) code = "THS_TABLE_REVIEW_OWNER_ERROR";
+    if (status >= 500 && result != null && result.path("retryable").isBoolean() && !result.get("retryable").asBoolean())
+      throw new Failure(502, code, "", false);
+    throw new Failure(status, code, response.retryAfter());
+  }
+
+  private WorkflowThsApi.OwnerResponse exchange(HttpRequest.Builder builder, String bearer, int maximumBytes) {
+    builder.timeout(settings.requestTimeout()).header("Accept", "application/json").header("Authorization", "Bearer " + bearer);
     var received = new ByteArrayOutputStream();
     var exchange = http.sendAsync(builder.build(), info -> HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk ->
         chunk.ifPresent(bytes -> {
@@ -139,18 +158,18 @@ final class TableReviewOwner {
         if (cause instanceof java.net.http.HttpTimeoutException)
           throw new Failure(504, "THS_TABLE_REVIEW_OWNER_TIMEOUT");
       }
-      throw new Failure(502, "THS_TABLE_REVIEW_OWNER_UNAVAILABLE");
+      if (RowRetry.interruptedTransport(failed)) throw new Failure(503, "THS_TABLE_REVIEW_OWNER_UNAVAILABLE");
+      throw new Failure(502, "THS_TABLE_REVIEW_OWNER_INVALID");
     }
-    int status = response.statusCode();
-    boolean success = status >= 200 && status < 300;
-    JsonNode result = readJson(received.toByteArray());
-    if (success && result != null && result.isObject()) return result;
-    if (success) throw new Failure(502, "THS_TABLE_REVIEW_OWNER_INVALID");
-    String code = result == null ? "" : result.path("code").asText(result.path("detail").asText());
-    if (!code.matches("[A-Z][A-Z0-9_]{1,159}")) code = "THS_TABLE_REVIEW_OWNER_ERROR";
-    if (!((status >= 400 && status < 500) || status == 503)) status = 502;
     String retryAfter = response.headers().firstValue("Retry-After").orElse("");
-    throw new Failure(status, code, validRetryAfter(retryAfter) ? retryAfter : "");
+    String body;
+    try {
+      body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(received.toByteArray())).toString();
+    } catch (CharacterCodingException invalid) {
+      if (response.statusCode() == 200) throw new Failure(502, "THS_TABLE_REVIEW_OWNER_INVALID");
+      body = "";
+    }
+    return new WorkflowThsApi.OwnerResponse(response.statusCode(), body, validRetryAfter(retryAfter) ? retryAfter : "");
   }
 
   private static boolean validRetryAfter(String value) {
@@ -164,7 +183,7 @@ final class TableReviewOwner {
     }
   }
 
-  private JsonNode readJson(byte[] body) {
+  private JsonNode readJson(String body) {
     try {
       return json.readerFor(JsonNode.class)
           .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)

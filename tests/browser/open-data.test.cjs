@@ -563,8 +563,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const transport=raw('transport.js'),session=raw('session.js'),page=raw('published-data.js');
   same(transport,'357e77503dd4c8f39ebcaff0c9bb472658c526c989cfb5bf3725c113f176f0b7',
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
-  same(session,'fb3fcf83c8abec17ab4d7d6e8dd399113cd65ed8ae0ebb1a39250643936b678a',
-    'a16eadd6dcef1fad24e45586b17253903a29623213f082070ca050dd5e50329b');
+  same(session,'69d9e96f3ad95b16d067aa64bddc9140aa73d08de78eb159a7a8573e7961bca0',
+    'ff3abf3799afab70de3f1686ec094d199927c39ee5526bfa5628a97f2099267d');
   same(page,'16a21209d2d0c03e4ebf0f9fa55ea316be1962620078ebd41bb79e28d21073d0',
     '1754db9ce5ad76b0c2a99eb5df2fd5001b27eea69342aac545d998f90e9f7b9c');
   const separator=Buffer.from('\n;\n');

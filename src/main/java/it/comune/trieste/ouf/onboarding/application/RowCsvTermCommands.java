@@ -168,8 +168,19 @@ public final class RowCsvTermCommands {
   }
 
   private static void group(ObjectNode p,JsonNode reply) {
-    require("REVIEW_BATCH".equals(reply.path("kind").textValue())
-        && p.required("reviewContextRef").equals(reply.path("reviewContextRef")),INTEGRITY);
+    group(p.required("reviewContextRef").textValue(),reply);
+  }
+
+  private static void group(String context,JsonNode reply) {
+    require(reply!=null && "REVIEW_BATCH".equals(reply.path("kind").textValue())
+        && context.equals(reply.path("reviewContextRef").textValue()),INTEGRITY);
+  }
+
+  public static JsonNode readContext(Gateway remote,String key,String context) {
+    require(context!=null && context.matches("[a-f0-9]{64}"),INTEGRITY);
+    var reply=remote.command("read",key,JSON.createObjectNode().put("reviewContextRef",context));
+    group(context,reply);
+    return reply;
   }
 
   private static void add(ObjectNode p,ObjectNode item,Gateway g,Consumer<ObjectNode> save) {
@@ -194,15 +205,15 @@ public final class RowCsvTermCommands {
   private static final String BATCH_CHANGED="SEM_REVIEW_BATCH_CHANGED";
   private static Refusal changed() { return new Refusal(BATCH_CHANGED,Duration.ZERO); }
 
-  static String inspect(ObjectNode p,Gateway g,String expected) {
-    var batch=uuid(p.path("batch"));
+  // Context reads already contain page zero. Following pages take the batch ID, never the context.
+  public static JsonNode readPages(Gateway g,String context,String batch,String expected,String keyPrefix,
+      JsonNode first,Consumer<JsonNode> consume) {
     String generation=null;
-    var missing=manifest(p);
     int offset=0;
     while(true) {
-      var body=JSON.createObjectNode().put("reviewBatchId",batch).put("itemsOffset",offset);
-      var page=g.command("read",key(p,p,expected+offset),body);
-      group(p,page);
+      var page=offset==0 && first!=null ? first : g.command("read",keyPrefix+offset,
+          JSON.createObjectNode().put("reviewBatchId",batch).put("itemsOffset",offset));
+      group(context,page);
       require(batch.equals(page.path("reviewBatchId").textValue()) && page.path("items").isArray()
           && page.get("items").size()<=10 && offset==version(page.path("itemsOffset")),INTEGRITY);
       String next=page.path("version").asText();
@@ -216,25 +227,30 @@ public final class RowCsvTermCommands {
           throw new Refusal("SEM_REVIEW_BATCH_NOT_COLLECTING",Duration.ZERO);
         throw changed();
       }
-      checkRows(p,page,expected,missing);
-      if(!page.hasNonNull("nextItemsOffset")) {
-        if(!missing.isEmpty() || version(page.path("itemCount"))!=p.get("items").size()) {
-          if("COLLECTING".equals(expected) && !missing.isEmpty()
-              && version(page.path("itemCount"))==p.get("items").size()-missing.size()) {
-            for(var item:missing.values()) {
-              item.remove("added");
-              item.put("addAttempt",item.path("addAttempt").asInt(1)+1);
-            }
-            p.put("repair",true);
-          }
-          throw changed();
-        }
-        return generation;
-      }
+      consume.accept(page);
+      if(!page.hasNonNull("nextItemsOffset")) return page;
       long more=version(page.get("nextItemsOffset"));
-      require(more>offset && more<=100 && more==offset+page.get("items").size(),INTEGRITY);
+      require(more>offset && more<100 && more==offset+page.get("items").size(),INTEGRITY);
       offset=(int)more;
     }
+  }
+
+  static String inspect(ObjectNode p,Gateway g,String expected) {
+    var missing=manifest(p);
+    var page=readPages(g,p.required("reviewContextRef").textValue(),uuid(p.path("batch")),expected,
+        key(p,p,expected),null,part->checkRows(p,part,expected,missing));
+    if(!missing.isEmpty() || version(page.path("itemCount"))!=p.get("items").size()) {
+      if("COLLECTING".equals(expected) && !missing.isEmpty()
+          && version(page.path("itemCount"))==p.get("items").size()-missing.size()) {
+        for(var item:missing.values()) {
+          item.remove("added");
+          item.put("addAttempt",item.path("addAttempt").asInt(1)+1);
+        }
+        p.put("repair",true);
+      }
+      throw changed();
+    }
+    return page.get("version").asText();
   }
 
   private static void checkRows(ObjectNode p,JsonNode page,String expected,Map<String,ObjectNode> missing) {
@@ -352,9 +368,7 @@ public final class RowCsvTermCommands {
 
   private static void prepareNext(ObjectNode p,Gateway remote,Consumer<ObjectNode> save,Clock clock) {
     if(p.has("recoverContext")) {
-      ObjectNode body=JSON.createObjectNode().set("reviewContextRef",p.required("reviewContextRef"));
-      var reply=remote.command("read",key(p,p,"context"),body);
-      group(p,reply);
+      var reply=readContext(remote,key(p,p,"context"),p.required("reviewContextRef").textValue());
       String actual=reply.path("state").asText();
       if(!Set.of("COLLECTING","UNDER_REVIEW","EXPIRED").contains(actual)) throw changed();
       String batch=uuid(reply.path("reviewBatchId"));
@@ -366,9 +380,7 @@ public final class RowCsvTermCommands {
       return;
     }
     if(!p.has("maxItems")) {
-      var context=JSON.createObjectNode().put("reviewContextRef",p.get("reviewContextRef").textValue());
-      var reply=remote.command("read",key(p,p,"context"),context);
-      group(p,reply);
+      var reply=readContext(remote,key(p,p,"context"),p.required("reviewContextRef").textValue());
       require("NONE".equals(reply.path("state").textValue()),INTEGRITY);
       var max=version(reply.path("maxItems"));
       require(max>=2 && max<=100 && max>=p.get("items").size(),LIMIT);

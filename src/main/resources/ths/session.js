@@ -340,13 +340,23 @@ const ThsSession = (() => {
     try { return await task; }
     finally { readersInFlight.delete(url); }
   }
-  async function readWithBackoff(url,{onPause,...options}) {
+  function retryTime(hint) {
+    const after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
+    return after>Date.now()+31*86400000 ? Date.now()+86400000 : after;
+  }
+  async function readWithBackoff(url,{onPause,reconcileAfter,...options}) {
     const key='ouf-ths-read-v1:'+location.pathname+':'+url;
     let job=readBudgets.get(key);
     try { job ??= JSON.parse(sessionStorage.getItem(key)); } catch { /* Tab storage can be disabled. */ }
     job ??= {start:Date.now(),attempt:0,due:0,after:0};
     readBudgets.set(key,job);
     const save=()=>{ try { sessionStorage.setItem(key,JSON.stringify(job)); } catch { /* In-memory budget. */ } };
+    // After an ambiguous command, apply its minimum wait to the GET, including on reload.
+    if (reconcileAfter!==undefined) {
+      job.after=Math.max(job.after,retryTime(reconcileAfter));
+      job.due=Math.max(job.due,job.after,Date.now()+Math.ceil(backoff(0)));
+      save();
+    }
     while (!expired) {
       if (job.due>Date.now()) {
         const description=turns[current[0]]?.[1];
@@ -379,14 +389,13 @@ const ThsSession = (() => {
         if (!interrupted(error)) throw error;
         response=undefined;
       }
-      if (response && (!temporary(response.status) || response.headers?.get?.('X-OUF-Startup')==='invalid')) {
+      if (response && (!temporary(response.status) || response.headers?.get?.('X-OUF-Startup')==='invalid'
+          || response.headers?.get?.('X-OUF-Retryable')==='false')) {
         readBudgets.delete(key);
         try { sessionStorage.removeItem(key); } catch { /* No storage. */ }
         return response;
       }
-      const hint=response?.headers.get('Retry-After');
-      job.after=/^\d+$/.test(hint)?Date.now()+1000*Number(hint):Date.parse(hint)||0;
-      if (job.after>Date.now()+31*86400000) job.after=Date.now()+86400000;
+      job.after=retryTime(response?.headers.get('Retry-After'));
       job.alertOpen=job.attempt>=128 || Date.now()>=job.start+86400000;
       job.due=Math.max(job.after,Date.now()+(job.alertOpen?900000:Math.ceil(backoff(job.attempt-1))));
       save();

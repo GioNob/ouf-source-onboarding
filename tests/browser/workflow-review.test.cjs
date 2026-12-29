@@ -84,7 +84,7 @@ test('table review reconciles MCP edits and records per-item Semantic decisions 
         const card = {challenge_id: challenge, status: receipt ? 'DECIDED' : 'OPEN',
           target_content_hash: hash, expires_at: '2999-01-01T00:00:00Z', items};
         return route.fulfill({json: {tableRevision: revision, decisionBytes: 61440,
-          semantic: {allowedActions: ['DECIDE'], card}}});
+          semantic: {state: receipt ? 'DECIDED' : 'UNDER_REVIEW', allowedActions: [receipt ? 'REVISE_ITEMS' : 'WAIT_HUMAN_DECISION'], card}}});
       }
       const cursor = url.searchParams.get('cursor');
       reads.push(cursor);
