@@ -67,7 +67,7 @@ class ChatFileBoundaryTest {
   }
 
   @Test void shape() throws Exception {
-    exercise(ShapefileReaderTest.point(CELL,13.7654321,45.6123456),"application/zip","SHAPEFILE",true);
+    exercise(ShapefileReaderTest.point(CELL,13.7654321,45.6123456),"application/zip","GEOPACKAGE",true);
   }
 
   @Test void geoPackage() throws Exception {

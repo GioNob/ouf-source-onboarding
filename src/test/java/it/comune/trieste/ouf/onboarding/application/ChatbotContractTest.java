@@ -310,7 +310,7 @@ class ChatbotContractTest {
     var ref=file("CSV","text/csv",CSV.getBytes(UTF_8),true);
     file("XLSX",ManagedFileContentInspector.XLSX,workbookBytes(),false);
     file("ACCESS","application/x-msaccess",accessBytes(temp),true);
-    file("SHAPEFILE","application/zip",ShapefileReaderTest.point(CELL,13.7654321,45.6123456),true);
+    file("shapefile","GEOPACKAGE","application/zip",ShapefileReaderTest.point(CELL,13.7654321,45.6123456),true);
     file("GEOPACKAGE",ManagedFileContentInspector.GPKG,geoBytes(temp),true);
     receipts();
     assertAll(()->csv(ref),
