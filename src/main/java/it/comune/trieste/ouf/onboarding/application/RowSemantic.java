@@ -459,6 +459,10 @@ class RowSemantic {
 
   static void exchangeStatus(int status,HttpHeaders headers) {
     if (status==200) return;
+    // The end of the mandate has its own proof. A route that denies the technical call may be rotating its permissions.
+    if (status==401 || status==403)
+      throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",Duration.ofSeconds(RowRetry.hint(headers.allValues("Retry-After"))),
+          null,null,null,status);
     if (status!=202 && !RowRetry.temporary(status))
       throw new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null);
     var values=headers.allValues("Retry-After");
