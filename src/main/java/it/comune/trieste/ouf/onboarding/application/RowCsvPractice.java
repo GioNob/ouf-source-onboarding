@@ -1256,6 +1256,8 @@ public class RowCsvPractice {
     else require(!args.has("expectedRevision"),"ROW_ARGUMENTS");
     boolean controlled=RowV2.columnPolicy(args.path("basis"));
     if (!controlled || !h.eligible()) throw new SecurityException();
+    // Reject an attempted opening before any vocabulary lookup, including joint proposals.
+    RowV2.csvAccess(args.required("basis"),true);
     live(h);
     var existing=db.sql("""
         select request_hash from ouf_onboarding.csv_revision
@@ -1918,16 +1920,12 @@ public class RowCsvPractice {
     }
   }
 
-  private static final String CHANGED="Durante la verifica il vocabolario condiviso è cambiato. Il file e le tue scelte non "
-      +"sono stati modificati. L’agente deve rileggere il vocabolario e proporre una nuova revisione della stessa tabella.";
   // The previous version closed the revision with these two texts after any refusal, explained or not.
   // They are no longer written. They only identify what can be verified again, see reviveRefused.
   private static final String CONFLICT="Il servizio di verifica chiede una nuova revisione. Il file e le tue scelte non sono "
       +"stati modificati. L’agente deve proporre di nuovo la stessa tabella.";
   private static final String UNUSABLE="Il servizio di verifica non accetta questa proposta. Il file non è stato modificato. "
       +"L’agente deve correggere la proposta e presentare una nuova revisione.";
-  private static final String WITHDRAWN="La verifica si è fermata: l’autorizzazione all’analisi è stata revocata o annullata. "
-      +"Ricarica il file per aprire una nuova pratica.";
 
   /**
    * A verification stays VERIFYING until its receipt, or becomes STALE with a message, from which a new revision starts:
@@ -1939,8 +1937,8 @@ public class RowCsvPractice {
   private boolean revise(SourceApiRecovery.Assessment work,Head h,RuntimeException error) {
     if (h.revision()!=work.revision() || h.phase()!=Phase.VERIFYING) throw stale();
     var verdict=RowRefusal.of(error,archive.withdrawn(h.tenant(),h.subject(),h.batch()));
-    if (verdict.outcome()==RowRefusal.Outcome.CLOSED) return revise(work.lease(),h,null,WITHDRAWN);
-    if (error instanceof CatalogChanged changed) return revise(work.lease(),h,changed,CHANGED);
+    if (verdict.outcome()==RowRefusal.Outcome.CLOSED) return revise(work.lease(),h,null,RowCsvCorrection.WITHDRAWN.message);
+    if (error instanceof CatalogChanged changed) return revise(work.lease(),h,changed,RowCsvCorrection.CATALOG.message);
     if (h.meaning()!=null && error instanceof DomainFailure failure && "ROW_STALE_VERSION".equals(failure.code())) {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
@@ -1951,7 +1949,7 @@ public class RowCsvPractice {
     if (error instanceof SourceApiFetchPort.Failure f && "SOURCE_REQUEST_REJECTED".equals(f.code())) {
       long epoch=catalogEpoch(h.tenant(),false);
       var release=catalog(h);
-      if (!release.matches(h.pin())) return revise(work.lease(),h,new CatalogChanged(release,epoch),CHANGED);
+      if (!release.matches(h.pin())) return revise(work.lease(),h,new CatalogChanged(release,epoch),RowCsvCorrection.CATALOG.message);
       return !reverify && giveBack(work,h,CONFLICT,new CsvMeaningHistory.Refusal("REFUSED",Set.of())) || correct(work,h,verdict);
     }
     var refusal=h.meaning()==null?null:refusal(error);
@@ -2751,8 +2749,8 @@ public class RowCsvPractice {
     if (h.opening()!=null && versions!=null && h.phase()==Phase.PASS)
       comparison(h,out,versions.status(h.id(),h.revision()).orElse(null));
     if(h.correction()!=null) {
-      String message="Rivedi la configurazione e richiedi una nuova verifica.";
-      String code="CSV_REVISION_REQUIRED", instruction=null;
+      String message=RowCsvCorrection.fromStored(h.correction()).message;
+      String code=RowCsvCorrection.REQUIRED, instruction=null;
       if (h.refusal()!=null) {
         code=h.refusal();
         message=RowRefusal.message(code);
@@ -2897,20 +2895,19 @@ public class RowCsvPractice {
       return null;
     } catch(DomainFailure failure) {
       if(!RuntimePublicationEnvelope.TOO_LARGE.equals(failure.code())) throw failure;
-      return failure.getMessage();
+      return RowCsvCorrection.ENVELOPE.message;
     } catch(IllegalArgumentException invalid) {
       return switch(String.valueOf(invalid.getMessage())) {
         case "CSV_PREFLIGHT","CSV_PREFLIGHT_EXPIRED","CSV_PREFLIGHT_SIZE" ->
             throw SourceApiService.failure(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"ROW_COMPATIBILITY",false);
         case "CSV_HASH","CSV_HEADER","CSV_FREQUENCIES","VALUE_EVIDENCE_MISSING" -> throw stale();
-        case "CSV_INSTALL_SIZE","CSV_CHECK_SIZE","ROW_SIZE" ->
-            "La configurazione del lotto supera il limite di 2 MiB. Chiedi all’agente di ridurre il piano o di dividere il file.";
-        case "CSV_MULTIPLE_POINTS" -> "Il caricamento accetta un solo punto geografico. Chiedi all’agente di sceglierne uno.";
-        case "CSV_NATIVE_PROPERTY" -> "Più colonne usano la stessa proprietà sullo stesso oggetto. Chiedi all’agente di distinguerle o unire i valori.";
-        case "CSV_PROPERTY_DATATYPE_CONFLICT" -> "La stessa proprietà su oggetti diversi richiede lo stesso tipo di dato.";
-        case "CSV_PROPERTY_RULE_CONFLICT" -> "La stessa proprietà su oggetti diversi richiede la stessa regola di materializzazione.";
-        case RowCsvAccess.CONFLICT -> "Le colonne con la stessa proprietà devono avere lo stesso livello di accesso.";
-        default -> "Il piano non è eseguibile. Chiedi all’agente di rivedere le chiavi, le proprietà e le colonne usate nei calcoli.";
+        case "CSV_INSTALL_SIZE","CSV_CHECK_SIZE","ROW_SIZE" -> RowCsvCorrection.SIZE.message;
+        case "CSV_MULTIPLE_POINTS" -> RowCsvCorrection.POINT.message;
+        case "CSV_NATIVE_PROPERTY" -> RowCsvCorrection.PROPERTY.message;
+        case "CSV_PROPERTY_DATATYPE_CONFLICT" -> RowCsvCorrection.TYPE.message;
+        case "CSV_PROPERTY_RULE_CONFLICT" -> RowCsvCorrection.RULE.message;
+        case RowCsvAccess.CONFLICT -> RowCsvCorrection.ACCESS.message;
+        default -> RowCsvCorrection.PLAN.message;
       };
     }
   }
@@ -2934,8 +2931,8 @@ public class RowCsvPractice {
     } catch(IllegalArgumentException invalid) {
       // Only local selection errors are correctable. A bad catalog reply must stop the review.
       return switch(String.valueOf(invalid.getMessage())) {
-        case "ROW_TERMS_LIMIT" -> new Preview(null,"Chiedi all’agente di selezionare da 1 a 512 termini per questa tabella.");
-        case "ROW_TERM_KIND" -> new Preview(null,"Un termine è usato con ruoli diversi. Chiedi all’agente di distinguere classi e proprietà.");
+        case "ROW_TERMS_LIMIT" -> new Preview(null,RowCsvCorrection.TERMS.message);
+        case "ROW_TERM_KIND" -> new Preview(null,RowCsvCorrection.KIND.message);
         default -> throw invalid;
       };
     }

@@ -120,6 +120,8 @@ public final class CodelistChatProjection {
       case "WAIT_FOR_HUMAN" -> "Apri la scheda in ouf e controlla la richiesta.";
       case "CALL_TOOL" -> "Prosegui con la verifica della fonte.";
       case "DONE" -> "Operazione conclusa. I dettagli sono disponibili in ouf.";
+      case "BLOCKED" -> RowCsvCorrection.instruction(next.path("reasonCode").asText(),next.path("userMessage").asText(),
+          "Controlla lo stato in ouf prima di proseguire.");
       default -> "Controlla lo stato in ouf prima di proseguire.";
     };
     out.put("userMessage",message);
