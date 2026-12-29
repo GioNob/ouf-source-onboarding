@@ -38,10 +38,10 @@ class SourceApiRecoveryTest {
     assertThat(lease.failure()).isNull();
     assertThat(lease.generation()).isOne();
     assertThat(lease.dispatchUntil()-System.nanoTime()).isPositive();
-    for (long seconds:List.of(0L,7200L)) {
+    for (long seconds:List.of(0L,7200L,2764800L)) {
       org.springframework.test.util.ReflectionTestUtils.invokeMethod(recovery,"finish",lease,"SOURCE_UNAVAILABLE",
           java.time.Duration.ofSeconds(seconds),false);
-      verify(statement).param("delay",Math.max(900L,seconds));
+      verify(statement).param("delay",Math.clamp(seconds,900L,2678400L));
     }
     verify(statement,never()).param("outcome","EXHAUSTED");
     verify(db,never()).sql(contains("generation=generation+1"));

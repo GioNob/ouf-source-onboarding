@@ -102,10 +102,43 @@ class RowCsvRowsTest {
     String csv="id,a\n1,"+huge+"\n"+huge+",x\n3,z\n";
     var frozen=RowCsv.freeze(basis(csv,",","id"),bytes(csv),RowCsvChoices.NONE);
     assertThat(frozen.columns().at("/a/0").isNull()).isTrue();
+    var marker=JSON.createObjectNode().put("cellType","OVERSIZED_TEXT");
+    var first=JSON.createObjectNode().put("id","1");
+    first.set("a",marker);
+    var second=JSON.createObjectNode().put("a","x");
+    second.set("id",marker);
+    assertThat(frozen.asset().get("rowHashes")).isEqualTo(JSON.createArrayNode().add(hash(first))
+        .add(hash(second)).add(hash(JSON.createObjectNode().put("id","3").put("a","z"))));
     assertThat(RowCsvFiles.outcome(frozen)).containsExactly("all","!KEY_MISSING","all");
     var excluded=basis(csv,",","id");
     excluded.withObject("/plan/leaves/1").put("action","EXCLUDE");
     assertThat(rows(excluded,csv)).containsExactly("all","!KEY_MISSING","all");
+  }
+
+  @Test void markerIsDistinctFromAnEmptyCellAndLiteralJson() {
+    var literal="{\"cellType\":\"OVERSIZED_TEXT\"}";
+    String csv="id,a\n1,\n1,\""+literal.replace("\"","\"\"")+"\"\n1,"+"x".repeat(1_000_001)+"\n";
+    var frozen=RowCsv.freeze(basis(csv,",","id"),bytes(csv),RowCsvChoices.NONE);
+    var row=JSON.createObjectNode().put("id","1");
+    var expected=JSON.createArrayNode().add(hash(row.putNull("a"))).add(hash(row.put("a",literal)));
+    row.putObject("a").put("cellType","OVERSIZED_TEXT");
+    assertThat(frozen.asset().path("rowHashes")).isEqualTo(expected.add(hash(row)));
+  }
+
+  @Test void sameApprovalAsIngestionOversizedKeyKeepsBothNeighbours() throws Exception {
+    var huge="x".repeat(1_000_001);
+    var csv="id_sede;titolo;nome1;nome2;nome3\nS0;"+huge+";Luogo 0;Luogo 0;Luogo 0\n"
+        +huge+";Modulo 1;Luogo 1;Luogo 1;Luogo 1\nS2;Modulo 2;Luogo 2;Luogo 2;Luogo 2\n";
+    var frozen=RowCsv.freeze(basis(csv,";","id_sede"),bytes(csv),RowCsvChoices.NONE);
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("all","!KEY_MISSING","all");
+    var sha=java.security.MessageDigest.getInstance("SHA-256");
+    assertThat(frozen.asset().path("fileHash").asText()).isEqualTo("sha256:"+HexFormat.of().formatHex(sha.digest(bytes(csv))));
+    for(int i=0;i<3;i++) {
+      var row=JSON.createObjectNode().put("id_sede","S"+i).put("titolo","Modulo "+i);
+      for(int n=1;n<=3;n++) row.put("nome"+n,"Luogo "+i);
+      if(i<2) row.putObject(i==0?"titolo":"id_sede").put("cellType","OVERSIZED_TEXT");
+      assertThat(frozen.asset().at("/rowHashes/"+i).asText()).isEqualTo(hash(row));
+    }
   }
   // Shared with Ingestion, which reads the same bytes: a change here is a change there.
   static final String CASES="d159eabe61234eb1ef3e7d17229549ac2a5333cee127d3bba4cf44b5433a6dda";

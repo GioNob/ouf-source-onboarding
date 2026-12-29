@@ -11,6 +11,7 @@ import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,6 +39,8 @@ public class RowCsvPractice {
   private final SourceApiRecovery recovery;
   @Value("${ouf.onboarding.row-model.workload-tenant:}") private String workloadTenant;
   private final java.util.concurrent.atomic.AtomicBoolean busy=new java.util.concurrent.atomic.AtomicBoolean();
+  // Bound foreground dispatches to Semantic independently of the durable recovery worker.
+  private final Semaphore immediateAssessments=new Semaphore(4);
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvPractice.class);
   private final RowModelArchive archive;
   private final AuthorizationPolicyRegistry grants;
@@ -1002,6 +1005,7 @@ public class RowCsvPractice {
   private void proposalAuthority(PrincipalContext actor,Head h,String batch) { proposalAuthority(actor,h,batch,false); }
 
   private void proposalAuthority(PrincipalContext actor,Head h,String batch,boolean continuing) {
+    CsvResponseTime.check();
     delegated(actor);
     h.owner(actor);
     authorize(actor,PREPARE,h.sourceId(),"COMMAND");
@@ -1485,7 +1489,34 @@ public class RowCsvPractice {
       return recovery.enqueue(h.tenant(),h.id(),h.revision()+1);
     });
     readings.keep(readingKey(h,h.revision()+1,h.version()+1,hash(basis),evidence),reading);
-    return assess(caller,pending);
+    // The fallback belongs to the revision just committed. A callback can already have advanced the head.
+    var verifying=CsvContinuation.of(h.id(),h.source(),h.version()+1,pending.revision(),
+        hash(args.required("basis")),null,null).result(Phase.VERIFYING.name());
+    if (!immediateAssessments.tryAcquire()) {
+      recovery.missedDispatch(pending.lease());
+      return verifying;
+    }
+    return awaitAssessment(()->{
+      try { return assess(caller,pending); }
+      finally { immediateAssessments.release(); }
+    },verifying);
+  }
+
+  static Map<String,Object> awaitAssessment(Supplier<Map<String,Object>> assessment,Map<String,Object> verifying) {
+    var work=new FutureTask<>(assessment::get);
+    long until=System.nanoTime()+CsvResponseTime.assessmentWait();
+    Thread.ofVirtual().name("csv-assessment").start(work);
+    try {
+      return work.get(until-System.nanoTime(),TimeUnit.NANOSECONDS);
+    } catch (ExecutionException failed) {
+      throw CsvResponseTime.propagate(failed);
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt();
+      return verifying;
+    } catch (TimeoutException pending) {
+      // Only the wait expires. The original lease owns dispatch, callback reconciliation and retry.
+      return verifying;
+    }
   }
 
   // DRAFT, CHANGES_REQUESTED, BLOCKED or STALE stay where they are: nothing is recorded but why the proposal went back.
@@ -2713,6 +2744,9 @@ public class RowCsvPractice {
     });
     if (h.meaning()==null) return out;
     out.put("meaningReview",snapshot(h).summary(h.meaning().offers()));
+    if (h.phase()==Phase.IN_REVIEW && out.containsKey("challengeId") && h.receipt()!=null)
+      CsvReviewRenewal.find(db,h.id(),h.revision(),h.version(),h.challenge())
+          .ifPresent(origin->out.put("reviewRenewal",origin));
     var targets=requestedTargets(h);
     if(targets.isPresent()) {
       out.put("meaningTargets",targets.get());

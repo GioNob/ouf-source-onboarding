@@ -939,6 +939,25 @@ class RowCsvPersistenceTest {
     var view=termPlans().handle(termActor(),replacement,"get",null,remote);
     assertThat(view.path("canEdit").asBoolean()).isTrue();
     assertThat(view.path("targetStop").asText()).isEqualTo(outcome);
+    var original=CodelistChatProjection.workflow(csv.read(user,id,scope.practiceRef()));
+    assertThat(original.has("reviewRenewal")).isFalse();
+    var current=replacement;
+    for(int count=1;count<=2;count++) {
+      db.sql("update ouf_onboarding.approval_challenge set expires_at=clock_timestamp() where challenge_id=:c")
+          .param("c",current).update();
+      var renewed=CodelistChatProjection.workflow(csv.read(user,id,scope.practiceRef()));
+      for(var same:List.of("practiceRef","sourceId","profileHash","revision","basisHash","receiptRef"))
+        assertThat(renewed.required(same)).isEqualTo(original.required(same));
+      assertThat(renewed.required("version").asInt()).isEqualTo(version+1+count);
+      assertThat(renewed.required("lockVersion")).isEqualTo(renewed.required("version"));
+      assertThat(renewed.required("reviewRenewal")).isEqualTo(JSON.valueToTree(Map.of(
+          "requestId",targets.required("requestId").asText(),"replacementChallengeId",replacement,"replacementVersion",version+1)));
+      var renewedId=UUID.fromString(renewed.required("challengeId").asText());
+      assertThat(renewedId).isNotIn(current,replacement);
+      assertThat(renewed.required("reviewUrl").asText()).endsWith("?challenge="+renewedId);
+      assertThat(csv.propose(()->user,scope,version,stop)).isEqualTo(receipt);
+      current=renewedId;
+    }
   }
 
   @Test @Tag("columnAccess") @Tag("meanings")
@@ -1590,6 +1609,40 @@ class RowCsvPersistenceTest {
         .put("operation","PROPOSE").put("commandKey",proposal.get("commandKey").asText())
         .put("requestHash",RowIntent.original("PROPOSE",proposal).digest());
     return csv.reconcile(user,query);
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @Test void slowAssessmentKeepsItsReservationAfterTheReply() throws Exception {
+    var proposal=firstMeaning();
+    var sent=new CountDownLatch(1);
+    var releaseAnswer=new CountDownLatch(1);
+    var ended=new CountDownLatch(1);
+    doAnswer(call->{
+      call.<Runnable>getArgument(2).run();
+      sent.countDown();
+      try {
+        assertThat(releaseAnswer.await(12,TimeUnit.SECONDS)).isTrue();
+        throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofDays(32));
+      } finally { ended.countDown(); }
+    }).when(semantic).assessCsv(eq(tenant),any(),any());
+    try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      var response=pool.submit(()->csv.propose(()->user,scope,1,proposal));
+      try {
+        assertThat(sent.await(10,TimeUnit.SECONDS)).isTrue();
+        assertThat(response.get(6,TimeUnit.SECONDS)).containsEntry("state","VERIFYING").containsEntry("version",2)
+            .containsEntry("revision",1).containsEntry("basisHash",hash(proposal.get("basis"))).doesNotContainKey("receiptRef");
+        assertThat(receipt(proposal).path("state").asText()).isEqualTo("VERIFYING");
+        csv.resumeOne(tenant);
+        assertThat(ended.getCount()).isOne();
+      } finally { releaseAnswer.countDown(); }
+      assertThat(ended.await(5,TimeUnit.SECONDS)).isTrue();
+    }
+    org.awaitility.Awaitility.await().atMost(5,TimeUnit.SECONDS).until(()->db.sql(
+        "select fence is null and retry_at between clock_timestamp()+interval '30 days 23 hours' and clock_timestamp()+interval '31 days'"+WORK)
+        .param("t",tenant).query(Boolean.class).single());
+    restart();
+    csv.resumeOne(tenant);
+    verify(semantic,times(1)).assessCsv(eq(tenant),any(),any());
+    assertThat(count("csv_revision")).isOne();
   }
 
   // D-155: a defect between the services answered 400 to the first proposal and the practice stayed closed for ever.

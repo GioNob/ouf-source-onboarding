@@ -224,7 +224,11 @@ final class RowCsv {
             if (verifyReaders) readers.get(column.getKey()).accept(value);
             JsonNode cell=value.isEmpty()?NullNode.instance:TextNode.valueOf(value);
             column.getValue().add(cell);
-            if (columns.has(column.getKey())) included.set(column.getKey(),cell);
+            if (columns.has(column.getKey())) {
+              // Ingestion hashes a typed marker. Neither a missing cell nor literal JSON is that marker.
+              if (value.length()>MAX_CELL_CHARS) included.putObject(column.getKey()).put("cellType","OVERSIZED_TEXT");
+              else included.set(column.getKey(),cell);
+            }
           }
           hashes.add(hash(included));
         }
@@ -247,7 +251,7 @@ final class RowCsv {
               && expected.path("distinctCount").isInt() && expected.get("distinctCount").intValue()==freq.size()
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
-        // Keep the source frequencies and row hashes above intact. Only the projected cells are bounded.
+        // The profile counts original values. Classification and conversion see oversized cells as absent.
         long overhead=256+size(projection.required("header"))+8L*columns.size();
         for (int i=0;i<rows;i++) {
           long upper=overhead;

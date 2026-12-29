@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.type.LogicalType;
 import it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService;
+import it.comune.trieste.ouf.onboarding.application.CsvResponseTime;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.*;
@@ -126,6 +127,7 @@ public class ManagedOnboardingReviewApi {
   }
 
   @PostMapping("/review-read") public Map<String,Object> read(@RequestBody(required=false) byte[] raw,HttpServletRequest request){
+    var window=new CsvResponseTime();
     byte[] body=raw==null?new byte[0]:raw;
     return invoke("read",CorrelationFilter.get(request),()->{
       var caller=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),ManagedOnboardingReviewService.READ,body);
@@ -147,8 +149,8 @@ public class ManagedOnboardingReviewApi {
       }
       requireText(args,"onboardingVersionId");
       var command=decode(args,Read.class);
-      return command.ifObservationVersion()==null?reviews.read(caller.principal(),command.sourceId(),command.onboardingVersionId())
-          :reviews.read(caller.principal(),command.sourceId(),command.onboardingVersionId(),command.ifObservationVersion());
+      return window.call(()->command.ifObservationVersion()==null?reviews.read(caller.principal(),command.sourceId(),command.onboardingVersionId())
+          :reviews.read(caller.principal(),command.sourceId(),command.onboardingVersionId(),command.ifObservationVersion()));
     });
   }
   @ExceptionHandler(InvalidArguments.class) ResponseEntity<?> invalid(){return ResponseEntity.unprocessableEntity().body(Map.of("code",INVALID));}

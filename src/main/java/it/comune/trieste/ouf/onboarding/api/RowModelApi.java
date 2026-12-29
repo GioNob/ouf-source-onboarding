@@ -169,6 +169,7 @@ public class RowModelApi {
   }
 
   private ResponseEntity<?> frozen(HttpServletRequest request,boolean source) {
+    var window=new CsvResponseTime();
     if (csv==null || request.getContentLengthLong()>0 || request.getHeader("Transfer-Encoding")!=null)
       throw new SecurityException();
     privateHeaders(request,true);
@@ -202,17 +203,18 @@ public class RowModelApi {
     if (source && !delegated || delegated!=(proof!=null)) throw new SecurityException();
     if (delegated && !(source?SOURCE_PATH:PIN_PATH).equals(request.getRequestURI())) throw new SecurityException();
     String target=request.getRequestURI()+"?"+selectors;
-    java.util.function.Supplier<PrincipalContext> owner=()->{
-      csvActor(request,RowCsvPractice.PIN);
-      return delegated?receipts.verifyCsvGet(proof,target):null;
-    };
+    java.util.function.Supplier<PrincipalContext> owner=()->delegated?receipts.verifyCsvGet(proof,target):null;
     owner.get();
-    if (typed) return csvResponse(csv.pin(actor,owner,id,version,context));
-    if (!delegated && preliminary!=null) {
-      var apiPin=preliminary.pin(actor,id,version);
-      if (apiPin.isPresent()) return csvResponse(apiPin.get());
-    }
-    return csvResponse(source?csv.source(actor,owner,id,version):csv.pin(actor,owner,id,version));
+    var response=window.call(()->{
+      if (typed) return csvResponse(csv.pin(actor,owner,id,version,context));
+      if (!delegated && preliminary!=null) {
+        var apiPin=preliminary.pin(actor,id,version);
+        if (apiPin.isPresent()) return csvResponse(apiPin.get());
+      }
+      return csvResponse(source?csv.source(actor,owner,id,version):csv.pin(actor,owner,id,version));
+    });
+    if (!actor.equals(csvActor(request,RowCsvPractice.PIN))) throw new SecurityException();
+    return response;
   }
 
   private static ResponseEntity<?> csvResponse(com.fasterxml.jackson.databind.node.ObjectNode body) {
@@ -248,6 +250,7 @@ public class RowModelApi {
 
   @PostMapping(value="/read", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> read(HttpServletRequest request) throws IOException {
+    var window=new CsvResponseTime();
     var raw = read(request,65536);
     String capability=readCapability(raw);
     var p = verify(request,raw,capability);
@@ -255,7 +258,7 @@ public class RowModelApi {
     if (ManagedOnboardingReviewService.READ.equals(capability)) {
       fields(args,"analysisId","practiceRef","batchId","unitProfileRef","contract","view");
       var scope=scope(args,"batchId","unitProfileRef","contract","view");
-      var response=csvResponse(csv.row(p,scope,args));
+      var response=window.call(()->csvResponse(csv.row(p,scope,args)));
       verify(request,raw,capability);
       return response;
     }
@@ -289,8 +292,18 @@ public class RowModelApi {
     return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(bytes);
   }
 
+  // The committed attempt may still need its last authority check after the servlet has returned.
+  private ResponseEntity<?> proposeCsv(CsvResponseTime window,HttpServletRequest request,byte[] raw,
+                                       String capability,Scope target,JsonNode args) {
+    var proof=request.getHeader(SourceApiMcpApi.HEADER);
+    var path=request.getRequestURI();
+    return window.call(()->ok(csv.propose(()->receipts.verifySourceApi(proof,path,capability,raw).principal(),
+        target,integer(args,"expectedVersion",-1),args)));
+  }
+
   @PostMapping(value="/propose", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> propose(HttpServletRequest request) throws IOException {
+    var window=new CsvResponseTime();
     var raw=read(request,csv==null?65536:2*1024*1024);
     if (csv==null) verify(request,raw,RowModelService.PREPARE);
     var args=RowModelService.request(raw).required("Arguments");
@@ -303,7 +316,7 @@ public class RowModelApi {
       id(args.get("commandKey"));
       integer(args,"originRevision",-1);
       var target=scope(args,"batchId","expectedVersion","commandKey","originRevision","originBasisHash","targetStop");
-      return ok(csv.propose(()->verify(request,raw,capability),target,integer(args,"expectedVersion",-1),args));
+      return proposeCsv(window,request,raw,capability,target,args);
     }
     if (args.has("basis")) {
       if (csv==null) throw new SecurityException();
@@ -315,7 +328,7 @@ public class RowModelApi {
         fields(required,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis","expectedRevision");
       else fields(required,"practiceRef","analysisId","batchId","expectedVersion","commandKey","basis");
       var target=scope(required,"batchId","expectedVersion","commandKey","basis","expectedRevision");
-      return ok(csv.propose(()->verify(request,raw,capability),target,integer(args,"expectedVersion",-1),args));
+      return proposeCsv(window,request,raw,capability,target,args);
     }
     if (raw.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
     if (csv!=null) verify(request,raw,RowModelService.PREPARE);
@@ -358,6 +371,7 @@ public class RowModelApi {
 
   @PostMapping(value="/reconcile", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> reconcile(HttpServletRequest request) throws IOException {
+    var window=new CsvResponseTime();
     var raw=read(request,65536);
     String capability=readCapability(raw);
     var p=verify(request,raw,capability);
@@ -369,7 +383,7 @@ public class RowModelApi {
     id(args.get("analysisId"));
     id(args.get("commandKey"));
     if (ManagedOnboardingReviewService.READ.equals(capability)) {
-      var response=csvResponse(csv.reconcile(p,args));
+      var response=window.call(()->csvResponse(csv.reconcile(p,args)));
       verify(request,raw,capability);
       return response;
     }

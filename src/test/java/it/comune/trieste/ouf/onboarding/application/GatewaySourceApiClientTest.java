@@ -147,9 +147,9 @@ class GatewaySourceApiClientTest {
 
   @Test void aDelayInTheBodyFollowsTheRuleOfTheHeader() throws Exception {
     status = 503;
-    int day = 86400;
-    var expected = Map.of("172800", 172800, "2678400", 2678400, "2678401", day, "9000000000", day, "99999999999999999999", day,
-        "9".repeat(5000), day, "1e400", day, "-5", 0, "-99999999999999999999", 0, "\"later\"", 0);
+    int cap = 2678400;
+    var expected = Map.of("172800", 172800, "2678400", 2678400, "2678401", cap, "9000000000", cap, "99999999999999999999", cap,
+        "9".repeat(5000), cap, "1e400", cap, "-5", 0, "-99999999999999999999", 0, "\"later\"", 0);
     expected.forEach((asked, seconds) -> {
       response = ("{\"code\":\"SOURCE_UNAVAILABLE\",\"retryAfter\":" + asked + "}").getBytes(StandardCharsets.UTF_8);
       assertThatThrownBy(() -> client(1000).fetch("gateway://sources/test", Map.of("resource","COLLECTIONS"), "c"))

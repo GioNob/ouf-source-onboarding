@@ -12,6 +12,30 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CodelistChatProjectionTest {
+  @Test void unknownOwnerReasonIsAlsoRedactedInTheContinuation() {
+    var pending=new CsvContinuation(UUID.randomUUID(),"source","sha256:"+"b".repeat(64),1,0,null,null,"NONE");
+    var basis=JSON.createObjectNode();
+    basis.withObject("/source/projection").putArray("header").add("id");
+    var counts=JSON.createObjectNode().put("held",0).put("excluded",0).put("questionCount",0);
+    var decision=new RowCsvRowOutcome.Decision(basis,counts,null,pending);
+    var result=CodelistChatProjection.error(Map.of("code","PRIVATE_CODE","rowOutcome",decision));
+    assertEquals("ONB_REQUEST_FAILED",result.get("code"));
+    assertFalse(JSON.valueToTree(result).toString().contains("PRIVATE_CODE"));
+  }
+
+  @Test void onlyTheVerifiedOriginOfAnExpiredReplacementCrossesTheWire() {
+    var origin=new CsvReviewRenewal(UUID.randomUUID(),UUID.randomUUID(),6);
+    var card=new HashMap<String,Object>();
+    card.put("reviewRenewal",origin);
+    card.put("challengeId",UUID.randomUUID());
+    card.put("version",8);
+    var projected=CodelistChatProjection.workflow(card);
+    assertEquals(JSON.valueToTree(Map.of("requestId",origin.requestId(),"replacementChallengeId",origin.replacementChallengeId(),
+        "replacementVersion",6)),projected.get("reviewRenewal"));
+    card.put("reviewRenewal",Map.of("requestId",SECRET,"replacementChallengeId",SECRET,"replacementVersion",6));
+    assertFalse(CodelistChatProjection.workflow(card).has("reviewRenewal"));
+  }
+
   @Test void notesStayInThsEvenWithLegacyChatNotice() {
     for (String section:List.of("FIELD","IDENTITY","SEMANTIC")) {
       var notes=JSON.createArrayNode();

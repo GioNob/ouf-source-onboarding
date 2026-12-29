@@ -33,7 +33,7 @@ class GatewayManagedFileObjectStoreTest {
     Instant now=Instant.parse("2026-10-27T00:00:00Z");
     for(int status:new int[]{408,425,429,500,502,503,504,507,599})assertThat(ManagedFileObjectReadFailure.http(status,"120",now).retryAfter()).isEqualTo(Duration.ofSeconds(120));
     assertThat(ManagedFileObjectReadFailure.http(503,"Tue, 27 Oct 2026 00:03:00 GMT",now).retryAfter()).isEqualTo(Duration.ofMinutes(3));
-    for(var asked:java.util.Map.of("PRIVATE_TOKEN_CANARY",0,"999999",999999,"2678401",86400,"99999999999999999999",86400,"-5",0,
+    for(var asked:java.util.Map.of("PRIVATE_TOKEN_CANARY",0,"999999",999999,"2678401",2678400,"99999999999999999999",2678400,"-5",0,
         "Mon, 26 Oct 2026 00:00:00 GMT",0).entrySet()){
       var failure=ManagedFileObjectReadFailure.http(503,asked.getKey(),now);
       assertThat(failure.retryable()).as(asked.getKey()).isTrue();

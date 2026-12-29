@@ -617,6 +617,19 @@ class RowCsvPracticeTest {
     assertThat(RowSemantic.matches(jwt,"https://issuer.invalid","gateway","worker","tenant",RowSemantic.READ,null)).isFalse();
   }
 
+  @Test void catalogAndLargeAssessmentHaveSeparateDeadlines() {
+    var url=java.net.URI.create("https://example.invalid");
+    var third=JSON.createObjectNode();
+    third.putArray("extensions").add(CodelistProfiles.V3);
+    for(var body:java.util.Arrays.asList(null,RowSemantic.jointCatalogRequest(),third)) {
+      assertThat(RowSemantic.request(url,"synthetic",body,"semantic",true).timeout())
+          .contains(java.time.Duration.ofSeconds(20));
+    }
+    var proposal=JSON.createObjectNode();
+    proposal.withObject("/basis/source/observed").put("rowCount",100_000);
+    assertThat(RowSemantic.request(url,"synthetic",proposal,"semantic",true).timeout()).contains(java.time.Duration.ofSeconds(45));
+  }
+
   @Test void serviceHeadersAndSourceFence() {
     var request=RowSemantic.request(java.net.URI.create("https://example.invalid"),"synthetic",vector,"semantic",true);
     assertThat(request.headers().firstValue("Idempotency-Key")).isEmpty();

@@ -340,7 +340,9 @@ class RowSemantic {
 
   // Semantic reads every page of the file before it answers. With the body the call stays within SourceApiRecovery.MAX_CALL.
   static Duration patience(ObjectNode body) {
-    long rows=body==null?0:body.at("/basis/source/observed/rowCount").asLong();
+    // A catalog read is either empty or carries only the negotiated vocabulary profile.
+    if (body==null || body.size()==1 && body.has("extensions")) return Duration.ofSeconds(20);
+    long rows=body.at("/basis/source/observed/rowCount").asLong();
     return Duration.ofSeconds(25+Math.min(20,Math.max(0,rows-10_000)/4_500));
   }
 
@@ -508,40 +510,47 @@ class RowSemantic {
   }
 
   private ObjectNode send(HttpClient transport,HttpRequest request,boolean mtls,boolean terms,boolean jointRequest,boolean thirdRequest) {
+    long started=System.nanoTime();
+    var timeout=request.timeout().orElse(Duration.ofSeconds(25));
+    var expired=new java.util.concurrent.atomic.AtomicBoolean();
     try {
       var response = transport.send(request,HttpResponse.BodyHandlers.ofInputStream());
       try (var in = response.body()) {
-        if (mtls && response.sslSession().map(session->session.getLocalCertificates())
-            .filter(chain->chain.length>0).isEmpty()) throw invalid();
-        int status = response.statusCode();
-        // The code of the owner, when there is one. RowRefusal decides which codes a person can correct.
-        if (Set.of(400,409,413,422).contains(status) && !(terms && status==422))
-          throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",
-              asked(response),refusalCode(status,in),null,null,status);
-        if(status>=400 && status<500 && status!=401 && status!=403 && status!=422 && !RowRetry.temporary(status))
-          throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",asked(response),null,null,null,status);
-        boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
-        if (thirdRequest) thirdStatus(status,response.headers());
-        else if (jointRequest) jointStatus(status,response.headers());
-        else if (preliminary || (codesEnabled() || jointEnabled() || thirdEnabled()) && request.uri().toString().equals(codelistUrl)) {
-          if (!preliminary && status==202) throw invalid();
-          exchangeStatus(status,response.headers());
-        }
-        else if (RowRetry.temporary(status)) exchangeStatus(status,response.headers());
-        // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
-        if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
-            denialReason(in),null,null,status);
-        boolean missingTerm=terms && status==422;
-        if (!missingTerm) {
-          if (mtls && status!=200 || status<200 || status>=300) throw invalid();
-        }
-        // Closing the stream also bounds a stalled body, beyond the JDK header timeout.
-        var timer = java.util.concurrent.CompletableFuture.runAsync(() -> {
-          try { in.close(); } catch (IOException ignored) {}
+        // ofInputStream completes on headers. Include stalled bodies (even denials)
+        // in the same deadline, retaining the existing 25 s maximum for a body.
+        long remaining=timeout.toNanos()-(System.nanoTime()-started);
+        var timer=java.util.concurrent.CompletableFuture.runAsync(()->{
+          expired.set(true);
+          try { in.close(); } catch(IOException ignored) {}
         },java.util.concurrent.CompletableFuture.delayedExecutor(
-            Math.min(25,55-request.timeout().map(Duration::toSeconds).orElse(25L)),java.util.concurrent.TimeUnit.SECONDS));
+            Math.clamp(remaining,0L,Duration.ofSeconds(25).toNanos()),java.util.concurrent.TimeUnit.NANOSECONDS));
         try {
+          if (mtls && response.sslSession().map(session->session.getLocalCertificates())
+              .filter(chain->chain.length>0).isEmpty()) throw invalid();
+          int status = response.statusCode();
+          // The code of the owner, when there is one. RowRefusal decides which codes a person can correct.
+          if (Set.of(400,409,413,422).contains(status) && !(terms && status==422))
+            throw new SourceApiFetchPort.Failure(status==409?"SOURCE_REQUEST_REJECTED":"SOURCE_REQUEST_INVALID",
+                asked(response),refusalCode(status,in),null,null,status);
+          if(status>=400 && status<500 && status!=401 && status!=403 && status!=422 && !RowRetry.temporary(status))
+            throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",asked(response),null,null,null,status);
+          boolean preliminary=codesEnabled() && request.uri().toString().equals(firstLotUrl);
+          if (thirdRequest) thirdStatus(status,response.headers());
+          else if (jointRequest) jointStatus(status,response.headers());
+          else if (preliminary || (codesEnabled() || jointEnabled() || thirdEnabled()) && request.uri().toString().equals(codelistUrl)) {
+            if (!preliminary && status==202) throw invalid();
+            exchangeStatus(status,response.headers());
+          }
+          else if (RowRetry.temporary(status)) exchangeStatus(status,response.headers());
+          // Semantic names the next check when it knows it. None of these codes proves that a person has refused.
+          if (status==401 || status==403) throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",asked(response),
+              denialReason(in),null,null,status);
+          boolean missingTerm=terms && status==422;
+          if (!missingTerm) {
+            if (mtls && status!=200 || status<200 || status>=300) throw invalid();
+          }
           byte[] bytes = in.readNBytes(MAX_BYTES+1);
+          if (expired.get() || System.nanoTime()-started>=timeout.toNanos()) throw new HttpTimeoutException("ROW_TIMEOUT");
           if (jointRequest && bytes.length==0) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
           var reply=bytes.length==0 && request.method().equals("POST") ? JSON.createObjectNode() : parse(bytes);
           if (missingTerm) {
@@ -558,7 +567,7 @@ class RowSemantic {
       Thread.currentThread().interrupt();
       throw invalid();
     } catch (IOException | IllegalArgumentException malformed) {
-      if (jointRequest) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
+      if (expired.get() || jointRequest) throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);
       throw invalid();
     }
   }

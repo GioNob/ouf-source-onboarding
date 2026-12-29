@@ -49,12 +49,12 @@ class RowRetryTest {
   }
 
   @Test void aWrongHintNeverFreezesAPractice() {
-    int day=86400;
+    int cap=31*86400;
     var date=java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.withZone(java.time.ZoneOffset.UTC);
-    // Further than a month is a day: ignoring it would ask too often, obeying it would freeze the practice.
-    for(String later:List.of("2678401","99999999999","99999999999999999999999",
+    // A larger request saturates at the same cap across queues and wire formats.
+    for(String later:List.of("2764800","2678401","99999999999","99999999999999999999999",
         date.format(java.time.Instant.now().plus(Duration.ofDays(40))),date.format(java.time.Instant.parse("2199-01-01T00:00:00Z"))))
-      assertThat(RowRetry.hint(List.of(later))).as(later).isEqualTo(day);
+      assertThat(RowRetry.hint(List.of(later))).as(later).isEqualTo(cap);
     assertThat(RowRetry.hint(List.of(" 7200 "))).isEqualTo(7200);
     assertThat(RowRetry.hint(List.of("172800"))).isEqualTo(172800);
     assertThat(RowRetry.hint(List.of("2678400"))).isEqualTo(2678400);
@@ -63,8 +63,8 @@ class RowRetryTest {
       assertThat(RowRetry.seconds(0,new RowDelivery.Transient(asked,425))).isEqualTo(asked);
       assertThat(RowRetry.seconds(0,new RowDelivery.Transient(asked,425),Duration.ZERO)).isEqualTo(asked);
     }
-    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(2678401,503))).isEqualTo(day);
-    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(2678401,503),Duration.ZERO)).isEqualTo(day);
+    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(2678401,503))).isEqualTo(cap);
+    assertThat(RowRetry.seconds(0,new RowDelivery.Transient(2678401,503),Duration.ZERO)).isEqualTo(cap);
     assertThat(RowRetry.hint(List.of(date.format(java.time.Instant.now().plusSeconds(100))))).isBetween(95,100);
     for(String none:List.of("","later","-5","1.5",date.format(java.time.Instant.now().minusSeconds(100))))
       assertThat(RowRetry.hint(List.of(none))).as(none).isZero();

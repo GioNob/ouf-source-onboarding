@@ -197,8 +197,9 @@ function internetNotice(parent,kind,count) {
         const hint=response.headers?.get('Retry-After')?.trim() || '';
         const delay=/^\d+$/.test(hint)?Number(hint)*1000:
           /^[A-Za-z]{3}, .* GMT$/.test(hint)?Date.parse(hint)-Date.now():0;
-        if (!action) readAfter=Date.now()+Math.max(0,delay || 0);
-        else if (delay>0 && delay<=31*86400000) retryHint=delay;
+        const bounded=Math.min(31*86400000,Math.max(0,delay || 0));
+        if (!action) readAfter=Date.now()+bounded;
+        else retryHint=bounded;
       }
       throw response.status;
     }
@@ -986,6 +987,12 @@ function internetNotice(parent,kind,count) {
   async function refresh(editing=false,force=false,replace=null,afterWrite=false) {
     if (removing || posting || closed) return;
     clearTimeout(timer);
+    // A browser timer cannot span the full Retry-After window.
+    const remaining=readAfter-Date.now();
+    if (remaining>0) {
+      timer=setTimeout(()=>refresh(editing,force,replace,afterWrite),Math.min(remaining,2147483647));
+      return;
+    }
     const turn=++generation;
     checking=true;
     reviewCurrent=false;
@@ -1118,7 +1125,7 @@ function internetNotice(parent,kind,count) {
           guide('retry');
           const delay=Math.max(readAfter-Date.now(),ThsSession.backoff?.(polls) || 5000);
           polls++;
-          timer=setTimeout(()=>refresh(editing,force,replace),delay);
+          timer=setTimeout(()=>refresh(editing,force,replace),Math.min(delay,2147483647));
         } else guide('unknown');
       }
     }

@@ -60,7 +60,7 @@ public final class CodelistChatProjection {
 
   // No exception text, paths, rejected field values, or extensible problem properties.
   public static Map<String,Object> error(Map<?,?> body) {
-    var code=String.valueOf(body==null?null:body.get("code"));
+    var code=body!=null && body.get("code") instanceof String value?value:"";
     var out=new LinkedHashMap<String,Object>();
     out.put("code",switch(code) {
       case "ONB_HEADER_NOT_CONFIRMED","ONB_BAD_REQUEST","ONB_REVIEW_ARGUMENTS_INVALID","ONB_MANAGED_FILE_RECEIPT_INVALID",
@@ -72,6 +72,8 @@ public final class CodelistChatProjection {
            "ONB_UNIT_SCHEMA_CHANGED","ONB_UNIT_PROFILE_CHANGED","ONB_PROFILE_UNIT_NOT_FOUND","ONB_UNIT_ALREADY_BOUND",
            "ONB_UNIT_ASSET_ALREADY_BOUND","ONB_UNIT_FORMAT_UNSUPPORTED","ONB_FILE_MEDIA_TYPE_MISMATCH",
            "ONB_FILE_MEDIA_TYPE_UNSUPPORTED","ONB_READ_OPTIONS_UNSUPPORTED","ONB_PROFILE_PAGE_FORMAT_UNSUPPORTED",
+           "ROW_STALE_VERSION","ONB_COMMAND_KEY_CONFLICT","SERVICE_CREDENTIAL_REJECTED","INVALID_TOKEN",
+           "CSV_BASE_CHANGED","CSV_CONFLICT","CSV_KEY_CHANGE","CSV_RENAME","ROW_REFUSED","UDP_STORE_FULL",
            "ROW_PIN_PENDING","ROW_AUTHORITY_REQUIRED","ROW_EXECUTION_PINS","SEM_ASSESS_BINDING_STALE",
            "CSV_LOCAL_KEY_INVALID","CSV_LOCAL_KEY_USAGE","CSV_RECORD_PROPERTY_REQUIRED","IDENTICAL_ROWS",
            "KEY_INCOMPLETE","KEY_UNIQUENESS_OR_MINIMALITY","CSV_ROW_NUMBER_MIXED","CSV_ROW_NUMBER_USAGE",
@@ -108,7 +110,7 @@ public final class CodelistChatProjection {
     }
     if (body!=null && body.get("rowOutcome") instanceof RowCsvRowOutcome.Decision decision) {
       out.put("rowOutcome",decision.summary);
-      if (decision.csv!=null) out.putAll(decision.csv.refusal(code,decision.reviewUrl));
+      if (decision.csv!=null) out.putAll(decision.csv.refusal((String)out.get("code"),decision.reviewUrl));
       else if (RowCsvRows.ALL.equals(code) && decision.reviewUrl!=null) {
         out.put("reviewUrl",decision.reviewUrl);
         out.put("next",SourceApiNext.blocked(code,"HUMAN",List.of(),"Controlla nella scheda THS le righe in quarantena."));
@@ -182,6 +184,9 @@ public final class CodelistChatProjection {
       for (var index:input.path("publicColumnOrdinals")) if (index.isInt() && index.intValue()>=0) ordinals.add(index);
     }
     if (input.has("meaningReview")) out.set("meaningReview",select(input.path("meaningReview"),"total","confirmed","settled"));
+    if (body.get("reviewRenewal") instanceof CsvReviewRenewal origin && body.get("challengeId") instanceof UUID current
+        && !current.equals(origin.replacementChallengeId()) && origin.replacementVersion()<input.path("version").asInt())
+      out.set("reviewRenewal",JSON.valueToTree(origin));
     if (input.has("meaningTargets")) {
       var targets=select(input.path("meaningTargets"),"contract","requestId","originRevision","originBasisHash","publicationSetId");
       var columns=targets.putArray("columns");

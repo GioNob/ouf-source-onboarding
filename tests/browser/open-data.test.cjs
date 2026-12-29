@@ -29,6 +29,7 @@ function start(data,preview={},io={}) {
   const document={dispatchEvent:e=>io.notify?.(e.type,e.detail),createElement:element,getElementById:id=>nodes[id]??=element(id),
     addEventListener(name,fn){if(io.events) io.events[name]=fn;}};
   const fetch=async(url,request)=>{
+    if (request.method==='GET' && io.get) return io.get();
     if (request.method==='GET') return {ok:true,headers:{get:()=>io.actor || 'a'.repeat(64)},json:async()=>io.read?io.read(url):data};
     const sent=JSON.parse(request.body);
     calls.push({url,sent,headers:request.headers});
@@ -568,8 +569,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
     '4d2585178105881b0076c8992382e981be1f547e707930b395f7a02a0238a2db');
   same(page,'8248d0928436678a0db7d627d9bfcc4eb726ae2e130d6443155ad4c8bf5f038c',
     'dc3dd585270197fd1a7d658e0678e3f8766afe404055353b3498f571612df92a');
-  same(raw('open-data.js'),'599fe19497c9476846f45062e5d835810e92a0a325d63730f6ee539a76b93ca2',
-    'f4770532990e200e3a0cb39c065b23e870cc02ff61cb2fd3863a0f3a4f06ff6e');
+  same(raw('open-data.js'),'8085ba9e2578e4e2176370e5c444e0818e12fec5c77af105279d0567da411f69',
+    'adf8e6aa6e836b1325092f900c2a840a200d9df6dfc066730c4df974f431a265');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
@@ -685,6 +686,33 @@ test('Cambia conserva le singole scelte viste e mostra la conseguenza di toglier
   p.items().find(i=>i.tag==='form').onsubmit({preventDefault(){}});
   await wait();
   assert.deepEqual(p.calls.find(c=>c.url.endsWith('prepare')).sent.input.rows,[]);
+});
+
+test('Retry-After oltre 31 giorni resta limitato anche dopo ricarica e timer intermedi',async()=>{
+  let now=1000;
+  const saved=new Map(), clock={now:()=>now}, timers=[];
+  const io={saved,clock,setTimeout:(fn,delay)=>timers.push({fn,delay})};
+  const wait32={ok:false,status:503,headers:{get:()=>'2764800'}};
+  const data={...view,pending:true,publishing:true};
+  const p=start(data,{}, {...io,stop:async()=>wait32});
+  await wait();
+  await p.click('Togli da internet');
+  const due=now+31*86400000;
+  assert.equal(JSON.parse([...saved.values()][0]).due,due);
+  now+=86400000;
+  const next=start(data,{},io);
+  await wait();
+  assert.ok(!next.find('Conferma di nuovo la rimozione'));
+  timers.length=0;
+  let reads=0;
+  start(data,{}, {...io,get:async()=>{reads++;return wait32;}});
+  await wait();
+  const first=timers.shift();
+  assert.equal(first.delay,2147483647);
+  now+=first.delay;
+  await first.fn();
+  assert.equal(reads,1);
+  assert.equal(timers.shift().delay,31*86400000-first.delay);
 });
 
 test('la consegna al server rispetta Retry-After anche dopo una ricarica',async()=>{

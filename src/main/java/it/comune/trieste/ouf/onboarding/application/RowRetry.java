@@ -37,8 +37,8 @@ public final class RowRetry {
 
   static final int DAY=86400;
 
-  /** A month is the longest delay that a service can ask for. Further than that it is a mistake: look again in a day. */
-  static long credible(long seconds) { return seconds>Duration.ofDays(31).toSeconds()?DAY:Math.max(0,seconds); }
+  /** One monotone cap for response headers, JSON and the durable retry queues. */
+  static long credible(long seconds) { return Math.clamp(seconds,0L,31L*DAY); }
 
   static int hint(List<String> values) { return hint(values,java.time.Instant.now()); }
 
