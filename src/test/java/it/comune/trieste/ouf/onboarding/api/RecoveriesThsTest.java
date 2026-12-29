@@ -90,6 +90,15 @@ class RecoveriesThsTest {
     assertThat(json.valueToTree(api.job(id,r).getBody()).path("items").size()).isZero();
     review.put("contractReady",true);
     assertThat(json.valueToTree(api.job(id,r).getBody()).at("/items/0/snapshotHash").asText()).isEqualTo(hash);
+    var collection="/api/udp/v1/governance/materialization/jobs?limit=20";
+    var result=json.createObjectNode().put("nextCursor","a+b/=");
+    result.putArray("items");
+    when(gateway.get("fixture",collection)).thenReturn(result);
+    assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("nextCursor").asText()).isEqualTo("a+b/=");
+    r.setParameter("cursor","a+b/=");
+    result.putNull("nextCursor").withArray("items").add(review.put("sourceId","roads"));
+    when(gateway.get("fixture",collection+"&cursor=a%2Bb%2F%3D")).thenReturn(result);
+    assertThat(json.valueToTree(api.list("materialization",r).getBody()).at("/items/0/sourceId").asText()).isEqualTo("roads");
     var command = Map.of("operationId",UUID.randomUUID().toString(),"expectedSnapshotHash",hash,
         "expectedVersion",4L,"reason","verificato");
     var receipt=json.createObjectNode().put("jobId",id.toString()).put("acceptedVersion",5)

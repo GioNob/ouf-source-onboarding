@@ -220,6 +220,7 @@ test('solo il rifiuto certo permette di ripetere la conferma, con limiti e inter
     },
     ThsSession:{temporary,interrupted,turn(){},backoff:()=>5000,fetch:async()=>{
       attempts++;
+      if (attempts===130) return {ok:true,status:200};
       return {status:429,json:async()=>({code}),headers:{get:()=>null}};
     }},setTimeout(fn,delay){queueMicrotask(()=>{now+=delay;if(cancel) nodes.cancelRetry.onclick();else fn();});},clearTimeout(){}};
   runInNewContext(script,context);
@@ -233,11 +234,9 @@ test('solo il rifiuto certo permette di ripetere la conferma, con limiti e inter
   assert.equal(attempts,2);
   assert.equal(runInNewContext('uncertain',context),false);
   cancel=false;
-  await send();
-  assert.equal(attempts,129);
-  await send();
-  assert.equal(attempts,129);
-  assert.match(nodes.status.textContent,/sospesi/);
+  now+=48*3600000;
+  assert.equal((await send()).status,200);
+  assert.equal(attempts,130);
 });
 
 test('anteprima occupata, riapertura, scadenza e revoca durante la pausa', async () => {
@@ -252,7 +251,7 @@ test('anteprima occupata, riapertura, scadenza e revoca durante la pausa', async
       },
       ThsSession:{temporary,interrupted,turn(){},get state(){return revoked?'stale':'working';},backoff:()=>5000,fetch:async()=>{
         attempts++;
-        if (attempts===2) return {ok:true,status:200,json:async()=>({})};
+        if ([2,4].includes(attempts)) return {ok:true,status:200,json:async()=>({})};
         return {status:429,json:async()=>({code:'ONB_EXCEL_BUSY'}),headers:{get:()=> '14400'}};
       }},setTimeout(fn,delay){pause={fn,delay};}};
     runInNewContext(script,context);
@@ -274,9 +273,9 @@ test('anteprima occupata, riapertura, scadenza e revoca durante la pausa', async
   pause.fn();
   assert.equal(await waiting,null);
   revoked=false;
-  now+=86400000;
-  assert.equal(await open()(),null);
-  assert.equal(attempts,3);
+  now+=48*3600000;
+  assert.equal((await open()()).status,200);
+  assert.equal(attempts,4);
 });
 
 test('dopo il caricamento dalla chat indica cosa scrivere', async () => {

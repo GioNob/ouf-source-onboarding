@@ -20,8 +20,10 @@ class RecoveriesContract(unittest.TestCase):
         for excluded in ("innerHTML", "Bearer ", "catalog-changed", "localStorage"):
             self.assertNotIn(excluded, script)
 
-    def test_no_remote_list_or_retry_invention(self):
+    def test_udp_list_uses_owner_pagination(self):
         controller = (API / "RecoveriesThs.java").read_text(encoding="utf-8")
-        self.assertIn("/api/udp/v1/governance/materialization/jobs/", controller)
+        self.assertIn("/api/udp/v1/governance/materialization/jobs", controller)
+        self.assertIn("?limit=", controller)
+        self.assertIn("nextCursor", controller)
         self.assertNotIn("catalog-changed", controller)
         self.assertNotIn("/api/internal", controller)

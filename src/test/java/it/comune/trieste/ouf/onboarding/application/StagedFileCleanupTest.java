@@ -431,10 +431,10 @@ class StagedFileCleanupTest extends RowCsvPracticeFixture {
         .run(context->assertThat(context).hasSingleBean(StagedFileCleanup.class));
   }
 
-  @Test void aNegativeAnswerIsAskedAgainFromMinutesToADay() {
+  @Test void aNegativeAnswerIsAskedAgainWithinFifteenMinutes() {
     assertThat(StagedFileCleanup.pause(0)).isEqualTo(300);
     assertThat(StagedFileCleanup.pause(1)).isEqualTo(600);
-    assertThat(StagedFileCleanup.pause(1000)).isEqualTo(86400);
+    assertThat(StagedFileCleanup.pause(1000)).isEqualTo(900);
     assertThatThrownBy(()->new StagedFileCleanup(db,tx,channel,store,"t",Duration.ofSeconds(-1)))
         .isInstanceOf(IllegalArgumentException.class);
   }

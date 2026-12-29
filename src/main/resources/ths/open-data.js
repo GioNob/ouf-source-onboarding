@@ -243,7 +243,7 @@ function internetNotice(parent,kind,count) {
     area.hidden=false;
     const saved=persistStop();
     const warning=saved?'':' Tieni aperta questa scheda perché il browser non salva la richiesta.';
-    if (removal.halted || removal.attempts>waits.length) {
+    if (removal.halted) {
       guide('internet','Premi «Verifica la richiesta».',()=>actions.querySelector('button'));
       message('Non ho ricevuto conferma del salvataggio della rimozione.'+warning,true);
       button(actions,'Verifica la richiesta',()=>sendStop());
@@ -266,7 +266,7 @@ function internetNotice(parent,kind,count) {
     actions.replaceChildren();
     body.replaceChildren();
     const seconds=waits[Math.min(removal.attempts++,waits.length-1)];
-    const wait=Math.ceil(seconds*1000*(1+Math.random()/5));
+    const wait=Math.min(900000,Math.ceil(seconds*1000*(1+Math.random()/5)));
     removal.due=Date.now()+wait;
     const saved=persistStop();
     message('Sto chiedendo di togliere il file.'+(saved?'':' Tieni aperta questa scheda.'),true);
@@ -811,9 +811,9 @@ function internetNotice(parent,kind,count) {
   }
 
   function follow() {
-    if (polls>=128) return guide('unknown');
     guide('publishing',page?.stopping?'Verifico la rimozione da internet.':'Verifico la pubblicazione su internet.');
-    timer=setTimeout(()=>refresh(),Math.min(30000,2000+polls++*1000));
+    const normal=Math.min(30000,2000+polls++*1000);
+    timer=setTimeout(()=>refresh(),ThsSession.pollDelay?.('internet:'+slot,normal) ?? normal);
   }
   // Refresh the protective action and the edition link independently of unsaved choices.
   let shownFile;
@@ -885,6 +885,7 @@ function internetNotice(parent,kind,count) {
       return;
     }
     polls=0;
+    ThsSession.pollDelay?.('internet:'+slot,null);
     message(page.result==='REFUSED'?'La richiesta non è stata applicata. Il file già su internet non è cambiato. Rivedi le scelte.':
       behind || (active?(publicFile?'Il file è su internet.':'Il file è in aggiornamento.'):
       state.status==='STOPPED'?'Il file è stato tolto da internet.':'Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».'));
@@ -1020,11 +1021,10 @@ function internetNotice(parent,kind,count) {
       } else {
         area.hidden=false;
         failure(e,()=>refresh(editing,force));
-        if ((ThsSession.temporary(e) || ['TypeError','TimeoutError'].includes(e?.name)) && polls<128) {
+        if ((ThsSession.temporary(e) || ['TypeError','TimeoutError'].includes(e?.name))) {
           guide('retry');
           const delay=Math.max(readAfter-Date.now(),ThsSession.backoff?.(polls) || 5000);
           polls++;
-          if (delay>=86400000) return guide('unknown');
           timer=setTimeout(()=>refresh(editing,force,replace),delay);
         } else guide('unknown');
       }

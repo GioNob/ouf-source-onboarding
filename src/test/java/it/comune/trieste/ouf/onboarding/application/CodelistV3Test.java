@@ -144,7 +144,7 @@ class CodelistV3Test {
         .invokeMethod(gateway,"send",request,false,false,true,true)).transientFailure());
   }
 
-  @Test void restartKeepsRetryAfterAndAutomaticallyReopensAfterThreshold() {
+  @Test void restartKeepsRetryAfterAndOnlyReopensLegacyPauses() {
     var db=mock(org.springframework.jdbc.core.simple.JdbcClient.class);
     var statement=mock(org.springframework.jdbc.core.simple.JdbcClient.StatementSpec.class,RETURNS_SELF);
     when(db.sql(anyString())).thenReturn(statement);
@@ -178,16 +178,16 @@ class CodelistV3Test {
     var result=mock(org.springframework.jdbc.core.simple.JdbcClient.ResultQuerySpec.class);
     when(statement.query()).thenReturn(result);
     when(result.singleRow()).thenReturn(next);
-    assertNull(restart.apply(86401).failure());
+    assertEquals(1L,restart.apply(48*3600).generation());
     row.put("attempts",128);
-    assertNull(restart.apply(7300).failure());
+    assertNull(restart.apply(48*3600+900).failure());
     row.put("paused",true);
     row.put("last_code","SOURCE_RATE_LIMITED");
     row.put("retry_at",java.sql.Timestamp.from(start.plusSeconds(90000)));
     assertEquals(3000L,restart.apply(87000).failure().properties().get("retryAfter"));
     assertNull(restart.apply(90001).failure());
-    verify(db,times(3)).sql(contains("generation=generation+1"));
-    verify(db,times(2)).sql(contains("insert into ouf_onboarding.api_fetch_incident"));
+    verify(db).sql(contains("generation=generation+1"));
+    verify(db,never()).sql(contains("insert into ouf_onboarding.api_fetch_incident"));
   }
 
   @Test void exchangeSummary() throws Exception {

@@ -103,12 +103,12 @@ class SourceApiRecoveryTest {
         "incident_id",UUID.randomUUID(),"deadline",java.sql.Timestamp.from(now.plusSeconds(86400)),
         "retry_at",java.sql.Timestamp.from(now),"paused",false,"attempts",0,"maximum_attempts",128));
     new SourceApiRecovery(db,null,null).enqueue("tenant",UUID.randomUUID(),1);
-    verify(db).sql(argThat(sql->sql.contains("attempts=attempts+1") && sql.contains("SOURCE_OUTCOME_UNKNOWN")));
+    verify(db).sql(argThat(sql->sql.contains("attempts=least(attempts::bigint+1") && sql.contains("SOURCE_OUTCOME_UNKNOWN")));
     verify(statement).param("probed",true);
     verify(statement).update();
   }
 
-  @Test void positiveProbeOpensOneFencedWindowAfterHourlyReservation() {
+  @Test void positiveProbeOpensOneFencedWindowAfterQuarterHourReservation() {
     String binding="codelist-v1:semantic:test";
     var db=mock(JdbcClient.class);
     var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
@@ -125,7 +125,7 @@ class SourceApiRecoveryTest {
     verify(db).sql(argThat(sql->sql.contains("generation=generation+1") && sql.contains("paused=false")
         && sql.contains("generation=:g") && sql.contains("fence=:f") && sql.contains("retry_at>clock_timestamp()")));
     verify(db).sql(argThat(sql->sql.contains("next_probe_at=statement_timestamp()+make_interval(secs=>:cadence)")));
-    verify(statement).param("cadence",3600);
+    verify(statement).param("cadence",900);
     verify(statement).update();
   }
 

@@ -44,10 +44,9 @@ public class ManagedProfileJobs {
       j.get("recovery_session_id")==null?null:j.get("recovery_session_id").toString(),j.get("error_code"),hashes.of(j.get("last_error")),
       binding(a),a.get("status"),q.get("quarantine_id")==null?null:q.get("quarantine_id").toString(),q.get("state")));}
   private long base(Map<String,Object> s){return s.isEmpty()?0:number(s,"base_attempts");}
-  private int maximum(Map<String,Object> s){return s.isEmpty()?5:3;}
-  private Instant deadline(Map<String,Object> j,Map<String,Object> s){return s.isEmpty()?instant(j.get("created_at")).plusSeconds(900):instant(s.get("expires_at"));}
-  private boolean budgetAvailable(Map<String,Object> j,Map<String,Object> s,Instant n){return number(j,"attempts")-base(s)<maximum(s)
-      &&n.plusSeconds(90).isBefore(deadline(j,s))&&(s.isEmpty()||"ACTIVE".equals(s.get("state"))&&s.get("activated_at")!=null);}
+  private static boolean activeSession(Map<String,Object> j,Map<String,Object> s){
+    return j.get("recovery_session_id")==null || "ACTIVE".equals(s.get("state")) && s.get("activated_at")!=null;
+  }
   private void event(UUID job,String type,String code,String subject,String tenant,String key,String requestHash,UUID decision){event(job,type,code,subject,tenant,key,requestHash,decision,null);}
   private void event(UUID job,String type,String code,String subject,String tenant,String key,String requestHash,UUID decision,String reason){
     db.sql("""
@@ -88,14 +87,14 @@ public class ManagedProfileJobs {
         terminal(j,"ONB_PROFILE_INPUT_RECONCILIATION_REQUIRED","Retained input binding requires reconciliation","CUSTODY_CHANGED",quarantine);continue;}
       if(s.isEmpty()&&!"managed-profile-initial.v1".equals(j.get("budget_profile"))){terminal(j,"ONB_PROFILE_LEGACY_RECONCILIATION_REQUIRED","Legacy admission profile requires reconciliation","UNKNOWN",quarantine);continue;}
       if(!s.isEmpty()&&!binding(input).equals(s.get("input_binding_hash"))){terminal(j,"ONB_PROFILE_INPUT_RECONCILIATION_REQUIRED","Recovery input binding requires reconciliation","CUSTODY_CHANGED",quarantine);continue;}
-      if(!budgetAvailable(j,s,n)){terminal(j,"ONB_PROFILE_BUDGET_EXHAUSTED","Finite profiling budget exhausted","EXHAUSTED",quarantine);continue;}
-      Instant end=n.plus(lease);if(end.isAfter(deadline(j,s)))end=deadline(j,s);
+      if(!activeSession(j,s)) continue;
+      Instant end=n.plus(lease);
       var claimed=db.sql("""
           update ouf_onboarding.file_profile_job set state='RUNNING',claimed_by=:w,lease_until=:end,
             attempts=attempts+1,generation=generation+1,lock_version=lock_version+1,input_binding_hash=:binding,
             error_code=null,last_error=null,failure_class=null,completed_at=null,updated_at=clock_timestamp()
-          where job_id=:j and clock_timestamp()+interval '90 seconds'<:deadline and attempts<:maximum returning *
-          """).param("w",worker).param("end",OffsetDateTime.ofInstant(end,ZoneOffset.UTC)).param("binding",binding(input)).param("j",id).param("deadline",OffsetDateTime.ofInstant(deadline(j,s),ZoneOffset.UTC)).param("maximum",base(s)+maximum(s)).query().singleRow();
+          where job_id=:j returning *
+          """).param("w",worker).param("end",OffsetDateTime.ofInstant(end,ZoneOffset.UTC)).param("binding",binding(input)).param("j",id).query().singleRow();
       event(id,"CLAIMED","ONB_PROFILE_ATTEMPT_RESERVED");return Optional.of(claimed);
     }
     return Optional.empty();
@@ -105,7 +104,7 @@ public class ManagedProfileJobs {
     require("RUNNING".equals(j.get("state"))&&Objects.equals(worker,j.get("claimed_by"))&&number(j,"generation")==generation
         &&j.get("lease_until")!=null&&now().isBefore(instant(j.get("lease_until"))),"ONB_PROFILE_CLAIM_FENCED");
     var input=asset((UUID)j.get("asset_id"));require(Set.of("STAGED","PROFILED").contains(input.get("status"))&&binding(input).equals(j.get("input_binding_hash")),"ONB_PROFILE_INPUT_RECONCILIATION_REQUIRED");
-    var s=session(j);require(now().isBefore(deadline(j,s))&&(s.isEmpty()||"ACTIVE".equals(s.get("state"))),"ONB_PROFILE_BUDGET_EXHAUSTED");return j;
+    require(activeSession(j,session(j)),"ONB_PROFILE_CLAIM_FENCED");return j;
   }
   public Map<String,Object> complete(UUID job,String worker,long generation,Supplier<Map<String,Object>> create){return tx.execute(status->{
     var j=ownedClaim(job,worker,generation);var profile=create.get();
@@ -126,8 +125,8 @@ public class ManagedProfileJobs {
       return;
     }
     int base=switch((int)used){case 1->5;case 2->15;case 3->60;case 4->300;default->900;};
-    long delay=Math.max(retryAfter.toSeconds(),ThreadLocalRandom.current().nextInt(base*4/5,base*6/5+1));
-    if(used>=maximum(s)||!n.plusSeconds(delay).isBefore(deadline(j,s))){terminal(j,"ONB_PROFILE_BUDGET_EXHAUSTED",detail,"EXHAUSTED",quarantine);return;}
+    boolean slow=used>=5 || !n.isBefore(instant(j.get("created_at")).plus(Duration.ofHours(24)));
+    long delay=Math.max(retryAfter.toSeconds(),slow?900:ThreadLocalRandom.current().nextInt(base,base*6/5+1));
     db.sql("update ouf_onboarding.file_profile_job set state='RETRY_WAIT',claimed_by=null,lease_until=null,next_attempt_at=:next,error_code='ONB_FILE_PROFILE_FAILED',last_error=:d,failure_class='TRANSIENT',updated_at=clock_timestamp(),lock_version=lock_version+1 where job_id=:j")
         .param("next",OffsetDateTime.ofInstant(n.plusSeconds(delay),ZoneOffset.UTC)).param("d",detail).param("j",job).update();event(job,"RETRY_WAIT","ONB_PROFILE_TRANSIENT_READ");
   });}

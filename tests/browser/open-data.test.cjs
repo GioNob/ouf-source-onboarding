@@ -563,10 +563,10 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   const transport=raw('transport.js'),session=raw('session.js'),page=raw('published-data.js');
   same(transport,'357e77503dd4c8f39ebcaff0c9bb472658c526c989cfb5bf3725c113f176f0b7',
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
-  same(session,'c89d8252c63e1371c7a14ff3cd9f7ffa04ac9554d4d6db48fba438ae20c926db',
-    '52108e44ad389d134d06e4cbbea7563334788caeace3c5bf0c9f48eaff3e07c5');
-  same(page,'9c0e974d952b2f00ec710b35d3e372cd0ce6d8e3ea49057de26776d20b66f9bb',
-    '4da7eaf6463f17be6dca36c829a7b550f4423e6736b3673a73ff072983bc5f3a');
+  same(session,'fb3fcf83c8abec17ab4d7d6e8dd399113cd65ed8ae0ebb1a39250643936b678a',
+    'a16eadd6dcef1fad24e45586b17253903a29623213f082070ca050dd5e50329b');
+  same(page,'16a21209d2d0c03e4ebf0f9fa55ea316be1962620078ebd41bb79e28d21073d0',
+    '1754db9ce5ad76b0c2a99eb5df2fd5001b27eea69342aac545d998f90e9f7b9c');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',
@@ -602,15 +602,15 @@ for (const lost of ['prima','dopo']) test('ricarica '+lost+' del salvataggio, st
   assert.equal(saved.size,0);
 });
 
-test('la pagina limita gli invii anche ricaricando e conserva la richiesta senza conferma',async()=>{
+test('la pagina continua dopo 48 ore anche ricaricando e conserva la richiesta senza conferma',async()=>{
   let now=1000, attempts=0;
   const io={saved:new Map(),clock:{now:()=>now},stop:async()=>{attempts++;throw new Error();}};
   const data={...view,pending:true,publishing:true};
   const p=start(data,{},io);
   await wait();
   await p.click('Togli da internet');
-  for(let i=0;i<10;i++) { now+=1200000; start(data,{},io); await wait(); }
-  assert.ok(attempts>1 && attempts<10);
+  for(let i=0;i<10;i++) { now+=5*3600000; start(data,{},io); await wait(); }
+  assert.equal(attempts,11);
   assert.equal(io.saved.size,1);
 });
 

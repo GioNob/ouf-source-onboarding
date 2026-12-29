@@ -1195,7 +1195,7 @@ test('meanings recover after eight hours with identical bytes and fresh reads',a
   assert.match(ui.fields.status.textContent,/salvate/);
   assert.equal(ui.timers.size,0);
 });
-for (const limit of ['time','attempts']) test('il limite '+limit+' resta dopo la riapertura',async()=>{
+for (const limit of ['time','attempts']) test('ripresa dopo 48 ore e soglia '+limit,async()=>{
   const ui=await page((path,o)=>o.method?response(503,{},limit==='time'?'86400':'5'):response(200,meaningData()));
   choose(ui,'exclude-4');
   await ui.tick();
@@ -1203,12 +1203,10 @@ for (const limit of ['time','attempts']) test('il limite '+limit+' resta dopo la
     const key='ouf-csv-meanings-v1:'+firstId, job=JSON.parse(ui.storage.get(key));
     job.attempts=128;
     ui.storage.set(key,JSON.stringify(job));
-  } else assert.equal(ui.timers.size,0);
-  const reopened=await page(()=>assert.fail('budget esaurito'),ui.storage,ui.time());
-  assert.equal(reopened.calls.length,0);
-  assert.equal(reopened.timers.size,0);
-  assert.match(reopened.fields.status.textContent,/sospesa/);
-  assert.ok(ui.storage.has('ouf-csv-meanings-v1:'+firstId));
+  } else assert.equal([...ui.timers.values()][0],86400000);
+  const reopened=await page((path,o)=>o.method?savedDraft(5,1,5):response(200,meaningData()),ui.storage,ui.time()+48*3600000);
+  assert.equal(posts(reopened).length,1);
+  assert.equal(posts(reopened)[0].options.body,posts(ui)[0].options.body);
 });
 for(const [name,bad] of [['non-JSON',{...response(200),async json(){throw new SyntaxError();}}],
   ['unexpected state',response(200,{state:'UNKNOWN',version:5})]])
@@ -2003,19 +2001,17 @@ test('503 after acceptance, reload with stale challenge and fresh CSRF, same com
   assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
   assert.equal(resumed.storage.size,0);
 });
-test('access exhaustion survives reload, refusal stops retries',async()=>{
+test('access wait survives reload, refusal stops retries',async()=>{
   for(const status of [503,403]){
     const fetch=path=>path.endsWith('access')?response(status,{},'5'):response(200,reviewData());
     const ui=await page(fetch);await ui.edit();
     if(status===503){
-      while(ui.timers.size && ui.calls.length<=129)await ui.tick();
-      assert.ok(ui.calls.length>70 && ui.calls.length<=129);
-      assert.ok(ui.time()<=86401600);
-      const reload=await page(fetch,ui.storage,ui.time());
-      assert.equal(reload.timers.size,0);
-      assert.ok(reload.fields.approve.disabled);
-    }
-    assert.equal(ui.timers.size,0);
+      for(let i=0;i<130;i++) await ui.tick();
+      assert.equal([...ui.timers.values()][0],900000);
+      const reload=await page(recovered,ui.storage,ui.time()+48*3600000);
+      assert.equal(reload.storage.size,0);
+      assert.equal(reload.calls[1].options.body,ui.calls[1].options.body);
+    } else assert.equal(ui.timers.size,0);
   }
 });
 for (const name of ['128-01-local','128-02-composite','128-03-property']) {
@@ -2055,9 +2051,10 @@ async function pendingAccess() {
   return ui;
 }
 async function checkRecovery(ui) {
+  const accepted=saved(ui)?.receipt;
   const resumed=await page(recovered,ui.storage,ui.time());
-  assert.deepEqual(resumed.calls.map(c=>c.path),reconciliation);
-  assert.equal(resumed.calls[1].options.body,ui.calls[1].options.body);
+  assert.deepEqual(resumed.calls.map(c=>c.path),accepted?[reconciliation[0],reconciliation[2]]:reconciliation);
+  if (!accepted) assert.equal(resumed.calls[1].options.body,ui.calls[1].options.body);
   assert.equal(resumed.storage.size,0);
   assert.ok(resumed.box().checked && !resumed.fields.approve.disabled);
 }
@@ -2078,12 +2075,12 @@ for(const [index,path] of reconciliation.entries()) {
     const broken=await page(url=>url!==path?recovered(url):moment==='before headers'?disconnect():
         {...recovered(url),json:disconnect},ui.storage,ui.time());
     assert.deepEqual(broken.calls.map(c=>c.path),reconciliation.slice(0,index+1));
-    assert.equal(broken.timers.size,0);
+    assert.equal(broken.timers.size,1);
     assert.ok(!saved(broken).stopped);
     assert.equal(saved(broken).attempts,before.attempts+1);
-    assert.equal(saved(broken).deadline,before.deadline);
+    assert.equal(saved(broken).started,before.started);
     assert.equal(saved(broken).body,before.body);
-    await checkRecovery(ui);
+    await checkRecovery({...ui,time:()=>saved(broken).due});
   });
   for(const [status,retry] of [[500],[502],[503],[503,'180'],[504],[599]]) test(path+' temporary '+status+', Retry-After '+retry,async()=>{
     const ui=await pendingAccess(), before=saved(ui);
@@ -2102,7 +2099,6 @@ for(const [index,path] of reconciliation.entries()) {
   for(const [cause,failure] of [
     ['denied',response(403,{},'180')],
     ['invalid JSON',{...recovered(path),async json(){throw new SyntaxError();}}],
-    ['exhausted',response(503,{},'86400')]
   ]) test(path+' stops on '+cause,async()=>{
     const ui=await pendingAccess();
     const blocked=await page(url=>url===path?failure:recovered(url),ui.storage,ui.time());
@@ -2115,17 +2111,16 @@ for(const [index,path] of reconciliation.entries()) {
     assert.ok(reload.fields.approve.disabled);
   });
 }
-test('interruption on the last attempt cannot reopen the budget',async()=>{
+test('interruption after 128 attempts keeps the same command',async()=>{
   const ui=await pendingAccess();
   const pending=saved(ui);
   pending.attempts=127;
   ui.storage.set('ouf-csv-access-v1:'+firstId,JSON.stringify(pending));
   const last=await page(()=>Promise.reject(new TypeError()),ui.storage,ui.time());
   assert.equal(saved(last).attempts,128);
-  assert.ok(saved(last).stopped);
-  const reload=await page(recovered,ui.storage,ui.time());
-  assert.equal(reload.calls.length,0);
-  assert.equal(reload.timers.size,0);
+  assert.ok(!saved(last).stopped);
+  assert.equal([...last.timers.values()][0],900000);
+  await checkRecovery({...ui,time:()=>last.time()+48*3600000});
 });
 test('a different session actor cannot resume a saved access command',async()=>{
   const ui=await page(path=>path.endsWith('access')?response(503,{},'7200'):response(200,reviewData()));
@@ -2488,15 +2483,15 @@ test('approving the columns shows the loading and follows it to the end without 
   assert.equal(ui.nodes.length,drawn); // Only the text changes: the reader keeps the place on the page.
   assert.equal(posts(ui).length,1);
 });
-test('the state of the loading survives a temporary fault and stops on a refusal or after half an hour',async()=>{
+test('the state of the loading survives a temporary fault for 48 hours and stops on a refusal',async()=>{
   let status=200;
   const ui=await page(()=>response(status,status===200?progressCard(meaningData(),'AUTHORIZED','Righe in elaborazione.',15):{}));
   status=503;await ui.tick();
   assert.match(shown(ui),/Righe in elaborazione/);
   assert.equal(ui.timers.size,1);
+  while (ui.timers.size && ui.time()<48*3600000) await ui.tick();
+  assert.equal([...ui.timers.values()][0],900000);
   status=200;await ui.tick();
-  while (ui.timers.size && ui.time()<3e6) await ui.tick();
-  assert.ok(ui.time()>1.7e6 && ui.time()<1.9e6);
   await ui.fields.refresh.onclick();
   assert.equal(ui.timers.size,1);
   status=403;await ui.tick();
@@ -2688,15 +2683,14 @@ test('a passing fault of the store is a wait that ends by itself, and the card g
   ui.timers.delete(retry); retry(); await flush(); await flush();
   assert.equal(ui.values(1).value.textContent,'Trieste');
 });
-test('the retries end, and the person can ask again',async()=>{
+test('the values return automatically after 48 hours',async()=>{
   let down=true;
   const ui=await valuesPage(()=>{ if (down) throw new Error('offline'); return response(200,three); });
-  for (let i=0;i<8;i++) await ui.tick();
-  assert.equal(ui.asked().length,9);
-  assert.equal(ui.timers.size,0);
-  assert.match(ui.values(1).text,/Premi \+ per riprovare/);
+  while (ui.timers.size && ui.time()<48*3600000) await ui.tick();
+  assert.ok(ui.asked().length>128);
+  assert.equal([...ui.timers.values()][0],900000);
   down=false;
-  ui.values(1).more.onclick(); await flush(); await flush();
+  await ui.tick(); await flush();
   assert.equal(ui.values(1).value.textContent,'Trieste');
 });
 for (const [status,body,message] of [[410,{code:'CSV_FILE_GONE'},/non è più nel deposito.*La scheda resta valida/],

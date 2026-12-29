@@ -136,15 +136,19 @@ class RowCsvTermPlansTest {
     assertTrue(service().handle(actor,challenge,"get",null,remote).path("canDetach").asBoolean());
   }
 
-  @Test void noDispatchAfterExpiryOrRevocation() throws Exception {
+  @Test void dispatchAfterLongWaitButNeverAfterRevocation() throws Exception {
     seed(new RowCsvTermVectorTest().p);
     var remote=mock(RowCsvTermCommands.Gateway.class);
     journal.put("since",Instant.EPOCH.toString()).put("attempt",7).put("reason","WAITING");
-    assertEquals("RETRY_EXHAUSTED",advance(remote).get("reason").asText());
-    assertEquals("RETRY_EXHAUSTED",journal.get("reason").asText());
+    var path=new RowCsvTermVectorTest();
+    path.server.queue.add("read-context");
+    assertFalse(advance(path.server.gateway).has("reason"));
+    assertFalse(journal.has("alertOpen"));
     seed(new RowCsvTermVectorTest().p);
+    journal.put("since",Instant.EPOCH.toString()).put("attempt",129).put("reason","WAITING").put("alertOpen",true);
     when(csv.termPermission(actor,"approval.request","COMMAND")).thenReturn(false);
     assertEquals("REVOKED",advance(remote).get("reason").asText());
+    assertFalse(journal.has("alertOpen"));
     verifyNoInteractions(remote);
   }
 

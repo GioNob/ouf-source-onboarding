@@ -107,7 +107,7 @@ class OpenDataWireTest {
       assertTrue(delay>=steps[i] && delay<=steps[i]*1.2);
     }
     assertEquals(7200,OpenDataVersion.delay(new RowDelivery.Transient(7200,429),2));
-    assertEquals(-1,OpenDataVersion.delay(temporary,128));
+    assertEquals(900,OpenDataVersion.delay(temporary,128));
     assertEquals(-1,OpenDataVersion.delay(new SecurityException(),1));
     assertEquals(-1,OpenDataVersion.delay(new IllegalArgumentException(),1));
   }
@@ -123,7 +123,7 @@ class OpenDataWireTest {
         assertEquals(hints.size()==1 && hints.getFirst().length()>5?86400:0,error.retryAfter);
         assertTrue(OpenDataPhase.PREPARE.delay(error,1)>=5);
         assertTrue(OpenDataPhase.APPROVE.delay(error,1)>=5);
-        assertEquals(-1,OpenDataPhase.APPROVE.delay(error,128));
+        assertEquals(Math.max(900,error.retryAfter),OpenDataPhase.APPROVE.delay(error,128));
         assertTrue(OpenDataPhase.STOP_BASE.delay(error,129)>=750);
         assertTrue(OpenDataPhase.READ.delay(error,129)>=750);
         assertTrue(OpenDataPhase.STOP.delay(error,129)>=750);

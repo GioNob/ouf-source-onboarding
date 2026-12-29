@@ -173,22 +173,23 @@ final class CsvComparisons {
     if(!b.has("since")) b.put("since",since.toString());
     int n=b.get("attempts").intValue();
     b.put("attempts",n+1);
-    var retry=now.plusSeconds(RowRetry.seconds(n));
+    boolean slow=exhausted(b,now);
+    if(slow) b.put("alertOpen",true);
+    var retry=now.plusSeconds(slow?900:RowRetry.seconds(n));
     var requested=now.plus(failure.delay);
     if(requested.isAfter(retry)) retry=requested;
     job.reconcile();
     job.log.put("retryAt",retry.toString()).put("state","WAITING").put("code",failure.getMessage());
-    if(exhausted(b,now)) job.stop("EXHAUSTED","BUDGET_EXHAUSTED");
   }
 
   /**
    * An answer closes the incident when the work has moved on. The search for what arrived is not progress: the exchange
-   * that follows it may still fail. After exhaustion any answer is the probe that opens a new finite session.
+   * that follows it may still fail. Only progress clears the signal.
    */
   private static void answered(ObjectNode log,boolean progress,Instant now) {
     var previous=log.get("budget");
     boolean spent=exhausted((ObjectNode)previous,now);
-    if(!previous.has("since") || !spent && !progress) return;
+    if(!previous.has("since") || !progress) return;
     budget(log,previous.path("session").asInt()+(spent?1:0),
         previous.path("priorAttempts").asLong()+previous.get("attempts").asLong());
   }
@@ -201,19 +202,8 @@ final class CsvComparisons {
   private void persist(Entry e,Instant now) {
     var job=e.job();
     Instant due=switch(job.log.get("state").asText()) {
-      case "WAITING" -> {
-        var b=job.log.get("budget");
-        var deadline=Instant.parse(b.get("since").asText()).plusSeconds(b.get("seconds").asLong());
-        var retry=Instant.parse(job.log.get("retryAt").asText());
-        yield retry.isBefore(deadline)?retry:deadline;
-      }
+      case "WAITING" -> Instant.parse(job.log.get("retryAt").asText());
       case "PENDING" -> now;
-      // Nobody has to restart it: one probe an hour, until UDP expires the comparison.
-      case "EXHAUSTED" -> {
-        var probe=now.plusSeconds(3600+java.util.concurrent.ThreadLocalRandom.current().nextLong(600));
-        var retry=job.log.has("retryAt")?Instant.parse(job.log.get("retryAt").asText()):probe;
-        yield retry.isAfter(probe)?retry:probe;
-      }
       default -> null;
     };
     store.write(e,due,null,null);
@@ -228,8 +218,6 @@ final class CsvComparisons {
     var job=e.job();
     var log=job.log;
     if(job.expired(now)) job.stop("EXPIRED","CSV_EXPIRED");
-    else if(!"EXHAUSTED".equals(log.get("state").asText()) && exhausted((ObjectNode)log.get("budget"),now))
-      job.stop("EXHAUSTED","BUDGET_EXHAUSTED");
     else if(e.fence()!=null) {
       // The former worker may have died before or after a remote effect.
       pause(job,Instant.parse(log.get("began").asText()),now,new Wait("RECONCILE",Duration.ZERO));

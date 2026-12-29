@@ -14,7 +14,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * One durable claim per invocation. Neither a DB connection nor a lock survives the claim.
  * READY or PAUSED, then SENDING, then ACK or PAUSED again: a pause grows up to 15 minutes and has no end
  * while the event is valid. A revocation is always valid. BLOCKED: rejected content, or superseded and
- * never received. EXHAUSTED: no longer valid, with an unknown outcome. Both are opened again if the event is valid.
+ * never received. An unclear outcome still needs a read-only lookup after authority expires.
  * A decision of a CSV run that ends before its recipient accepts it leaves no missing number: Ingestion receives it
  * late, in its place (LATE), while UDP, which refuses it, gives its number to the next one (row_freeze_control).
  * A renewal is always settled: either ACK, or absent from UDP and then written again with a new validity.
@@ -216,8 +216,8 @@ final class RowDelivery {
     if (last!=null && now-last<REOPEN_NANOS || !reopened.compareAndSet(last,now)) return;
     sql("""
         update {queue} d set state='PAUSED',reason='LOOKUP_REQUIRED'
-        where state='EXHAUSTED' and reason='BUDGET' and d.absent_at is null and %s
-        """.formatted(installing("true"))).update();
+        where state='EXHAUSTED' and reason='BUDGET' and d.absent_at is null
+        """).update();
     // A number that UDP has seen on the next decision never comes back, while Ingestion still waits for its own.
     // Otherwise a decision that is live again leaves again. A periodic one never does: its number goes to the next.
     String free=lot?"true":"""
@@ -312,16 +312,7 @@ final class RowDelivery {
   boolean step(String recipient,Channel channel) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) throw new IllegalStateException("ROW_DELIVERY_TX");
     reopen();
-    // A staged INSTALL, including a final LOOKUP, keeps its original clock across outages.
-    var expired=sql("""
-        update {queue} d set state='EXHAUSTED',reason='BUDGET',fence=null
-        where recipient=:recipient and state in ('READY','SENDING','PAUSED')
-          and (state<>'SENDING' or due_at<=clock_timestamp())
-          and not %s and (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp())
-          and not %s and not %s and not %s %s
-        """.formatted(installing("true"),valid(),periodic(),unresolvedCsv(),lot?"":"and not "+RENEWAL))
-        .param("recipient",recipient);
-    expired.update();
+    // An expired authority permits lookup only. A timeout never proves absence.
     var next=acquire(recipient);
     if (next.isEmpty()) return false;
     var c=next.get();
@@ -512,9 +503,9 @@ final class RowDelivery {
         update {queue} d set fence=null,state=case when :invalid and (not (%s) or %s) then 'BLOCKED' else 'PAUSED' end,
           reason=case when :invalid then 'INVALID' else :reason end,
           due_at=clock_timestamp()+make_interval(secs=>case when
-            (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp()) and %s
+            (attempts>=128 or first_at+interval '24 hours'<=clock_timestamp())
             then :maximum else :delay end)
-        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL),installing("true"),installing("true")))
+        """.formatted(periodic()+" or "+(lot?REVOCATION:REVOCATION+" or "+RENEWAL),installing("true")))
         .param("maximum",outageDelay(failure)).param("invalid",invalid).param("reason",RowRetry.reason(failure))
         .param("delay",seconds).update();
     // The practice that waits for this installation would wait for ever: it ends, and says why.

@@ -397,17 +397,22 @@
   if(action&&!card.renewal&&!batch())return ThsSession.fetch(endpoint+'/'+action,options);
   const waiting='Servizio in attesa. La pagina riprenderà da sola.';
   const key=(action?'renewal-wait:':'proposal-read:')+id;
-  const deadline=action?Date.parse(card.expiresAt):Date.now()+86400000;
-  let check=false;
+  const deadline=action?Date.parse(card.expiresAt):Infinity;
+  let check=false,state;
+  try { state=JSON.parse(sessionStorage.getItem(key)); } catch { /* Continue in this page. */ }
+  state ??= {attempt:0,next:0};
+  state.start ??= Date.now();
+  // Only the proposal itself expires. An old local cut-off is not an expiry.
+  const save=()=>{try {sessionStorage.setItem(key,JSON.stringify(state));} catch { /* Continue in this page. */ }};
+  const clear=()=>{try {sessionStorage.removeItem(key);} catch { /* No storage. */ }};
   for(;;){
-   const state=JSON.parse(globalThis.sessionStorage?.getItem(key)||'{"attempt":0,"next":0}');
-   state.deadline=Math.min(deadline,state.deadline??deadline);
+   state.deadline=deadline;
    const delay=Math.max(0,state.next-Date.now());
-   if(state.attempt>=128||!(Date.now()+delay<state.deadline))throw new Error('Verifica lo stato della proposta. Il tempo per riprovare è terminato.');
+   if(!(Date.now()+delay<state.deadline))throw new Error('Verifica lo stato della proposta. Il tempo per riprovare è terminato.');
    if(delay){ThsSession.turn('retry');message(waiting);await new Promise(resolve=>setTimeout(resolve,delay));}
    if(Date.now()>=state.deadline)continue;
    state.attempt++;
-   globalThis.sessionStorage?.setItem(key,JSON.stringify(state));
+   save();
    let r;
    try{
     const signal=globalThis.AbortSignal?.timeout?.(Math.max(1,Math.min(30000,state.deadline-Date.now())));
@@ -419,14 +424,14 @@
    }
    if(r&&!ThsSession.temporary(r.status)){
     if(!action){
-     if(r.ok)globalThis.sessionStorage?.removeItem?.(key);
+     clear();
      return r;
     }
-    if(!check||!r.ok||r.redirected)return r;
+    if(!check||!r.ok||r.redirected){clear();return r;}
     const fresh=(await r.json()).card;
     if(!reviewer||reviewer!==r.headers.get('X-OUF-Review-Actor')||fresh.proposalId!==id||fresh.proposedHash!==card.proposedHash)
      throw new Error('La persona o la proposta è cambiata. Riapri la pagina.');
-    if(fresh.state!=='PENDING')return Response.json(fresh);
+    if(fresh.state!=='PENDING'){clear();return Response.json(fresh);}
     if(fresh.revision!==card.revision||fresh.expiresAt!==card.expiresAt)throw new Error('La proposta è cambiata. Riapri la pagina.');
     if(action==='confirm'&&!complete())throw new Error('Scheda incompleta. Conferma disabilitata.');
     check=false;
@@ -437,9 +442,10 @@
    const floor=retry&&isNaN(Number(retry))?Date.parse(retry):Date.now()+Number(retry||0)*1000;
    const seconds=[5,15,60,300,900][Math.min(4,(state.failures||0))];
    state.failures=(state.failures||0)+1;
-   state.next=Math.max(floor,Date.now()+seconds*1000*(1+Math.random()/5));
-   if(!globalThis.sessionStorage)throw new Error('Attesa interrotta. Riapri la pagina per verificare lo stato.');
-   sessionStorage.setItem(key,JSON.stringify(state));
+   state.alertOpen=state.attempt>=128 || Date.now()-state.start>=86400000;
+   const wait=state.alertOpen?900000:Math.min(900000,seconds*1000*(1+Math.random()/5));
+   state.next=Math.max(floor || 0,Date.now()+wait);
+   save();
   }
  }
  async function decide(action,feedback){

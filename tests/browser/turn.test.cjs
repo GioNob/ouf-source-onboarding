@@ -118,7 +118,7 @@ test('la consegna blocca la decisione anche se la sezione internet è pronta',()
   assert.match(bars[0].nodes[0].textContent,/Registro/);
 });
 
-test('letture dopo quattro ore di fermo e riapertura, limiti persistenti di tentativi e durata',async()=>{
+test('letture dopo quattro ore di fermo e riapertura, ripresa anche dopo 48 ore e 128 tentativi',async()=>{
   const storage=new Map(), timers=new Map();
   let time=100000,calls=0,status=503;
   const load=()=>vm.runInNewContext(asset('session.js')+'\nThsSession',{
@@ -152,13 +152,35 @@ test('letture dopo quattro ore di fermo e riapertura, limiti persistenti di tent
 
   const before=calls;
   status=503;
-  storage.set(key,JSON.stringify({start:time,attempt:127,due:time}));
-  await assert.rejects(load().read('card'),/sospesa/);
-  await assert.rejects(load().read('card'),/sospesa/);
+  storage.set(key,JSON.stringify({start:time-48*3600000,attempt:127,due:time}));
+  const recovery=load().read('card');
+  await flush();
   assert.equal(calls,before+1);
   assert.equal(JSON.parse(storage.get(key)).attempt,128);
-  storage.set(key,JSON.stringify({start:time-86400000,attempt:1,due:time}));
-  await assert.rejects(load().read('card'),/sospesa/);
-  assert.equal(calls,before+1);
-  assert.equal(timers.size,0);
+  const [[run,delay]]=timers;
+  assert.equal(delay,900000);
+  timers.clear();
+  time+=delay;
+  status=200;
+  run();
+  assert.ok((await recovery).ok);
+  assert.equal(storage.size,0);
+});
+
+test('un controllo ancora in corso dopo 48 ore mantiene il passo lento alla riapertura',()=>{
+  let now=1000;
+  const store=new Map();
+  const open=()=>vm.runInNewContext(asset('session.js')+'\nThsSession',{
+    location:{pathname:'/test'},document:{},Date:{now:()=>now},
+    sessionStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}
+  });
+  assert.equal(open().pollDelay('job',5000),5000);
+  now+=48*3600000;
+  assert.equal(open().pollDelay('job',5000),900000);
+  now+=10000;
+  assert.equal(open().pollDelay('job',5000),890000);
+  assert.equal(store.size,1);
+  assert.equal(JSON.parse([...store.values()][0]).alertOpen,true);
+  open().pollDelay('job',null);
+  assert.equal(store.size,0);
 });

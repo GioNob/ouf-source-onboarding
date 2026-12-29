@@ -83,23 +83,13 @@ public class SourceApiRecovery {
   }
 
   // A probe is independent of the suspended command. No source or activation authority is replayed.
-  // D-174: reserve the hour before I/O. Only the current probe may open one read.
+  // D-174: reserve the quarter hour before I/O. Only the current probe may open one read.
   private static final String PROBE_FENCE=" and paused and generation=:g and fence=:f and last_code=:cause"+
       " and retry_at>clock_timestamp() and next_probe_at>clock_timestamp()";
 
   void probe(String tenant,String binding,Readiness ready) {
     if (!codelist(binding) || unattended(binding)) return;
-    // A restart need not wait for a caller to rediscover an abandoned lease.
-    tx.executeWithoutResult(status->db.sql("""
-        select incident_id,generation from ouf_onboarding.api_fetch_recovery
-        where tenant_id=:tenant and binding_ref=:binding and not paused
-          and retry_at<=statement_timestamp()
-          and (deadline<=statement_timestamp()+:seconds * interval '1 second' or attempts>=maximum_attempts)
-          order by retry_at,incident_id limit 32 for update skip locked
-        """)
-        .param("tenant",tenant).param("binding",binding)
-        .param("seconds",allowance(binding).toSeconds()).query().listOfRows()
-        .forEach(row->pause((UUID)row.get("incident_id"),(long)row.get("generation"))));
+    // Only legacy paused rows use a separate readiness probe.
     var due=db.sql("""
         with selected as (
           select incident_id from ouf_onboarding.api_fetch_recovery
@@ -114,7 +104,7 @@ public class SourceApiRecovery {
         from selected s where r.incident_id=s.incident_id returning r.incident_id,r.generation,r.fence,r.resource_key,r.last_code,r.ready_epoch
         """)
         .param("tenant",tenant).param("binding",binding).param("f",UUID.randomUUID())
-        .param("cadence",binding.startsWith("codelist-v2:")?900:3600).query().listOfRows();
+        .param("cadence",900).query().listOfRows();
     for (var row:due) {
       String cause=(String)row.get("last_code");
       long epoch;
@@ -143,21 +133,12 @@ public class SourceApiRecovery {
     }
   }
 
-  private static boolean ended(Map<String,Object> row,Instant now,Duration allowed) {
-    boolean running=row.get("fence")!=null && now.isBefore(time(row,"retry_at"));
-    return !running && ((boolean)row.get("paused") || !fits(now,time(row,"deadline"),allowed)
-        || (int)row.get("attempts")>=(int)row.get("maximum_attempts"));
-  }
-
-  // Legacy windows seed the backoff with four attempts. Unattended reads track actual attempts and use the generation.
+  // A legacy exhaustion already has an archived generation. Keep the same incident,
+  // cumulative count and retry floor, and fence any previous probe.
   private Map<String,Object> reopen(Map<String,Object> row) {
-    var id=(UUID)row.get("incident_id");
-    boolean fresh=unattended((String)row.get("binding_ref"));
-    if (!fresh || !(boolean)row.get("paused")) pause(id,(long)row.get("generation"));
-    return db.sql("update "+TABLE+" set generation=generation+1,started_at=clock_timestamp(),"+
-        "deadline=clock_timestamp()+interval '24 hours',attempts=:prior,maximum_attempts=128,maximum_seconds=86400,"+
-        "actor=null,reason='AUTOMATIC',decision_ref=null,paused=false,fence=null,retry_at=:retry"+ID+" returning *")
-        .param("prior",fresh?0:4).param("id",id).param("retry",row.get("retry_at")).query().singleRow();
+    return db.sql("update "+TABLE+" set generation=generation+1,paused=false,fence=null,"+
+        "actor=null,reason='AUTOMATIC',decision_ref=null"+ID+" returning *")
+        .param("id",row.get("incident_id")).query().singleRow();
   }
 
   record Assessment(String tenant,UUID practice,int revision,Lease lease) {}
@@ -479,12 +460,9 @@ public class SourceApiRecovery {
     UUID id=(UUID)row.get("incident_id");
     long measured=System.nanoTime();
     Instant now=db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single().toInstant();
-    // The automatic CSV assessment has only a dispatch lease. Keep one incident,
-    // start time and counter even across a multi-day outage.
-    boolean continuous=Boolean.TRUE.equals(row.get("continuous"));
-    // A committed verification stops only if an earlier version paused it. It resumes like the others.
-    if ((!continuous || Boolean.TRUE.equals(row.get("paused"))) && automatic && ended(row,now,allowed)
-        && (!unattended(binding) || !now.isBefore(time(row,"retry_at"))))
+    if ((boolean)row.get("paused") && !now.isBefore(time(row,"retry_at")) &&
+        (automatic || row.get("last_code")==null || Set.of("SOURCE_UNAVAILABLE","SOURCE_OUTCOME_UNKNOWN",
+         "CATALOG_UNAVAILABLE","SOURCE_RATE_LIMITED").contains(row.get("last_code"))))
       row=reopen(row);
     long generation=(long)row.get("generation");
     Instant deadline=time(row,"deadline"), retry=time(row,"retry_at");
@@ -497,21 +475,14 @@ public class SourceApiRecovery {
         var previous=new SourceApiFetchPort.Failure(code,null);
         if (!previous.transientFailure()) throw previous;
       }
-      error=probed(binding)
-          ?waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60)):exhausted(id,generation);
+      error=waiting(deadline,now,retry.isAfter(now)?retry:now.plusSeconds(60));
     }
-    else if ((automatic || now.isBefore(deadline)) && now.isBefore(retry) && row.get("fence")!=null)
+    else if (now.isBefore(retry) && row.get("fence")!=null)
       error=new InFlight(deadline);
-    else if (unattended(binding) && now.isBefore(retry)) error=waiting(deadline,now,retry);
-    else if (!continuous && (!automatic && (!fits(now,deadline,allowed) || !fits(retry,deadline,allowed))
-        || (int)row.get("attempts")>=(int)row.get("maximum_attempts")))
-      error=pause(id,generation);
     else if (now.isBefore(retry)) error=waiting(deadline,now,retry);
     else {
-      String counter=continuous
-          ?"attempts=least(attempts::bigint+1,2147483647),deadline=clock_timestamp()+:lease * interval '1 second'"
-          :"attempts=attempts+1";
-      if (continuous) deadline=now.plus(allowed).plusSeconds(5);
+      String counter="attempts=least(attempts::bigint+1,2147483647),deadline=clock_timestamp()+:lease * interval '1 second'";
+      deadline=now.plus(allowed).plusSeconds(5);
       db.sql("update "+TABLE+" set "+counter+",fence=:f,"+
           "last_code=case when :probed then 'SOURCE_OUTCOME_UNKNOWN' else last_code end,"+
           "reader_catalog=:catalog,retry_at=clock_timestamp()+:lease * interval '1 second'"+ID)
@@ -521,7 +492,7 @@ public class SourceApiRecovery {
     }
     if (error!=null && probed(binding) && "SOURCE_RATE_LIMITED".equals(row.get("last_code")))
       error=pressure(Duration.between(now,retry));
-    var dispatch=Duration.between(now,deadline).minus(continuous?MAX_CALL:allowed);
+    var dispatch=Duration.between(now,deadline).minus(MAX_CALL);
     long dispatchUntil=error==null ? measured+dispatch.toNanos() : measured;
     return new Lease(id,generation,fence,dispatchUntil,TYPED.equals(binding) || THIRD.equals(binding),error);
   }
@@ -534,21 +505,17 @@ public class SourceApiRecovery {
   private DomainFailure finish(Lease lease,String failureCode,Duration retryAfter,boolean missedDispatch,boolean rejected) {
     var rows=db.sql("select *,"+POLICY+",clock_timestamp() as now from "+TABLE+ID+" and fence=:f for update")
         .param("id",lease.id()).param("f",lease.fence()).query().listOfRows();
-    if (rows.isEmpty()) return db.sql("select paused from "+TABLE+ID).param("id",lease.id()).query(Boolean.class).optional()
-        .orElse(false)?exhausted(lease.id(),lease.generation()):new Replaced();
+    if (rows.isEmpty()) return new Replaced();
     var row=rows.getFirst();
     var now=time(row,"now");
     var deadline=time(row,"deadline");
     boolean automatic=automatic(row);
-    boolean continuous=Boolean.TRUE.equals(row.get("continuous"));
-    if (missedDispatch && continuous) {
-      missedDispatch=false;
+    if (missedDispatch) {
       failureCode="SOURCE_UNAVAILABLE";
       retryAfter=Duration.ZERO;
     }
-    if (missedDispatch || !automatic && failureCode==null && !now.isBefore(deadline)) return pause(lease.id(),lease.generation());
     if (retryAfter==null) {
-      if (lease.generation()>1 || continuous && incidentOpen(lease.id())) {
+      if (lease.generation()>1 || incidentOpen(lease.id())) {
         archive(lease.id(),failureCode==null?"RECOVERED":"PERMANENT_FAILURE");
         // A repeatable read has had its answer. The caller decides what to do with it.
         if (failureCode!=null && !automatic) {
@@ -567,29 +534,16 @@ public class SourceApiRecovery {
     long base=(binding.startsWith("codelist-v2:") || unattended(binding)) && lease.generation()>1
         ?900:backoff[Math.min(attempt,backoff.length)-1];
     long ordinary=base+ThreadLocalRandom.current().nextLong(base/5+1);
-    if (continuous && (!binding.startsWith("row-periodic:") || attempt>=128
-        || !time(row,"started_at").plusSeconds(86400).isAfter(now))) signal(lease.id());
-    boolean capped=unattended(binding) || continuous;
-    long delay=Math.max(capped?Math.min(900,ordinary):ordinary,retryAfter.toSeconds());
-    // A delay beyond the representable scheduling horizon must never wrap to an earlier retry.
-    db.sql("update "+TABLE+" set last_code=:code,credential_rejected=:rejected,fence=null,retry_at=case when :delay>31536000000 "+
-        "then 'infinity'::timestamptz else clock_timestamp()+ :delay * interval '1 second' end"+ID)
+    boolean slow=attempt>=128 || row.get("started_at")!=null && !time(row,"started_at").plusSeconds(86400).isAfter(now);
+    if (slow || retryAfter.toSeconds()>=RowRetry.DAY || Boolean.TRUE.equals(row.get("continuous")) && !binding.startsWith("row-periodic:")) signal(lease.id());
+    long delay=Math.max(slow?900:Math.min(900,ordinary),RowRetry.credible(retryAfter.toSeconds()));
+    db.sql("update "+TABLE+" set last_code=:code,credential_rejected=:rejected,fence=null,retry_at=clock_timestamp()+ :delay * interval '1 second'"+ID)
         .param("rejected",rejected).param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
     boolean limited=probed(binding) && "SOURCE_RATE_LIMITED".equals(failureCode);
-    boolean exhausted=attempt>=(int)row.get("maximum_attempts")
-        || delay>=Duration.between(now,deadline).toSeconds()-allowance(binding).toSeconds();
-    boolean immediate=!automatic && limited && retryAfter.isZero() && !binding.startsWith("codelist-v2:") && !unattended(binding);
-    if (!continuous && (immediate || exhausted && (!automatic || unattended(binding)))) {
-      var paused=pause(lease.id(),lease.generation());
-      if (!limited && !unattended(binding)) return paused;
-    }
     if (limited) return pressure(Duration.ofSeconds(delay));
-    return waiting(deadline,now,now.plusSeconds(capped?Math.min(delay,31536000000L):delay));
+    return waiting(deadline,now,now.plusSeconds(delay));
   }
 
-  private static boolean fits(Instant start,Instant deadline,Duration allowed) {
-    return Duration.between(start,deadline).compareTo(allowed)>0;
-  }
   private static Instant time(Map<String,Object> row,String key) {
     return ((java.sql.Timestamp)row.get(key)).toInstant();
   }
@@ -603,17 +557,6 @@ public class SourceApiRecovery {
         "select incident_id,tenant_id,binding_ref,resource_key from "+TABLE+ID+" on conflict(incident_id) do nothing").param("id",id).update();
   }
 
-  private DomainFailure pause(UUID id,long generation) {
-    signal(id);
-    archive(id,"EXHAUSTED");
-    var binding=db.sql("update "+TABLE+" set paused=true,"+
-        "retry_at=case when fence is null then retry_at else clock_timestamp() end,"+
-        "fence=null"+ID+" returning binding_ref").param("id",id).query(String.class).single();
-    if (probed(binding))
-      return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE",
-          "Verifica sospesa in attesa della dipendenza",Map.of("retryable",true,"retryAfter",60));
-    return exhausted(id,generation);
-  }
   private void archive(UUID id,String outcome) {
     db.sql("insert into ouf_onboarding.api_fetch_session "+
         "select incident_id,generation,started_at,deadline,maximum_attempts,maximum_seconds,attempts,actor,reason,decision_ref,:outcome "+
@@ -686,10 +629,6 @@ public class SourceApiRecovery {
   private static DomainFailure waiting(Instant deadline,Instant now,Instant when) {
     long seconds=Math.max(1,(Duration.between(now,when).toMillis()+999)/1000);
     return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_SOURCE_UNAVAILABLE","Sorgente temporaneamente indisponibile",
-        Map.of("retryable",true,"deadline",deadline.toString(),"retryAfter",seconds));
-  }
-  private static DomainFailure exhausted(UUID id,long generation) {
-    return new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ONB_API_FETCH_PAUSED","Budget esaurito",
-        Map.of("retryable",false,"incidentId",id.toString(),"generation",generation));
+        Map.of("retryable",true,"deadline",deadline.isAfter(when)?deadline.toString():when.plusSeconds(900).toString(),"retryAfter",seconds));
   }
 }

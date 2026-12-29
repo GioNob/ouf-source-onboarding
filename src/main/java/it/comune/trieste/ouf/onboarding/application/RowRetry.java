@@ -126,6 +126,7 @@ public final class RowRetry {
 
   // From 5 seconds to 15 minutes, spread. A longer Retry-After always wins.
   public static long seconds(int failures) {
+    if(failures>=127) return 900;
     long base=SCALE[Math.clamp(failures,0,SCALE.length-1)];
     return base+ThreadLocalRandom.current().nextLong(base/5+1);
   }
@@ -180,6 +181,7 @@ public final class RowRetry {
       wait=seconds(step);
     }
     var asked=RowCsvPractice.retryDelay(failure);
+    if(failures>=127 || waited.toSeconds()>=DAY) wait=900;
     return asked==null?wait:Math.max(wait,credible(asked.toSeconds()));
   }
 

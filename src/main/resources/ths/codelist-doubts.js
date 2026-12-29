@@ -96,14 +96,12 @@
   }
 
   // A temporary failure repeats the identical request. Only a definitive answer ends the attempt.
-  async function send(url, options, done, attempt=0, start=Date.now()) {
+  async function send(url, options, done, attempt=0) {
     ThsSession.turn(attempt?'retry':options.method?'saving':'reading');
-    const remaining=start+86400000-Date.now();
-    if (remaining<=0) return ThsSession.turn('unknown');
     let after = 0;
     try {
       const response = await (options.method ? ThsSession.fetch : ThsSession.read)(url, {
-        cache:'no-store', redirect:'error', signal:AbortSignal.timeout(Math.min(30000,remaining)), ...options
+        cache:'no-store', redirect:'error', signal:AbortSignal.timeout(30000), ...options
       });
       if (response.ok) return await done(await response.json());
       if (Object.hasOwn(messages, response.status)) {
@@ -122,10 +120,9 @@
       return load('?' + new URLSearchParams({list:current.listId,page:current.page}));
     }
     const delay=ThsSession.backoff(attempt,after);
-    if (attempt>=127 || Date.now()+delay>=start+86400000) return ThsSession.turn('unknown');
     ThsSession.turn('retry');
     byId('status').textContent = 'Il servizio non risponde. La pagina riprova da sola, le scelte restano qui.';
-    retryTimer=setTimeout(() => send(url, options, done, attempt+1, start), delay);
+    retryTimer=setTimeout(() => send(url, options, done, attempt+1), delay);
   }
   const load = query => send('api/page' + query, {}, render);
 

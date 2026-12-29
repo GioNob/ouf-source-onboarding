@@ -796,22 +796,19 @@ class ManagedOnboardingReviewRuntimeTest {
 
   @ParameterizedTest
   @ValueSource(booleans={false,true})
-  void d084_39_valueMapRetryBudgetStaysExhausted(boolean expireTime){
+  void d084_39_valueMapContinuesBeyondThreshold(boolean expireTime){
     var fixture=valueMapDraft();
     pauseValueMap(fixture);
     db.sql("update ouf_onboarding.managed_value_map_preparation set "+
-        (expireTime?"deadline=clock_timestamp()-interval '1 second'":"attempts=128")+" where onboarding_version_id=:v")
+        (expireTime?"deadline=clock_timestamp()-interval '24 hours'":"attempts=128")+" where onboarding_version_id=:v")
         .param("v",fixture.version()).update();
     clearInvocations(registryReader);
-    for(int replay=0;replay<2;replay++){
-      assertThatThrownBy(()->reviews.prepare(fixture.actor(),fixture.command(),"exhausted"))
-          .isInstanceOfSatisfying(DomainFailure.class,e->{
-            assertThat(e.code()).isEqualTo("ONB_VALUE_MAP_RETRY_EXHAUSTED");
-            assertThat(e.properties()).containsEntry("state","DRAFT").containsEntry("preparationPhase","EXHAUSTED");
-          });
-    }
-    verifyNoInteractions(registryReader);
-    assertPausedDraft(fixture);
+    makeValueMapRetryDue(fixture);
+    var review=reviews.prepare(fixture.actor(),fixture.command(),"after-outage");
+    assertThat(reviews.prepare(fixture.actor(),fixture.command(),"replay")).isEqualTo(review);
+    assertThat(challengeCount(fixture.version())).isOne();
+    assertThat(db.sql("select attempts from ouf_onboarding.managed_value_map_preparation where onboarding_version_id=:v")
+        .param("v",fixture.version()).query(Integer.class).single()).isEqualTo(expireTime?2:129);
   }
 
   @Test void d084_40_valueMapRetryFencesAConcurrentLateResult()throws Exception{
@@ -1222,10 +1219,10 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThatThrownBy(()->reviews.claimActivation(p,challenge,decision)).hasMessage("ONB_REVIEW_AUTHORIZATION_DENIED");
     assertThat(db.sql("select readiness_attempts from ouf_onboarding.managed_onboarding_review where challenge_id=:c").param("c",challenge).query(Integer.class).single()).isEqualTo(2);
     when(policy.authorizeActive(any(),any(),anyString(),anyString(),any()).allowed()).thenReturn(true);
-    db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=clock_timestamp()-interval '25 hours',readiness_next_at=null where challenge_id=:c").param("c",challenge).update();
-    assertThatThrownBy(()->reviews.claimActivation(p,challenge,decision)).hasMessage("ONB_READINESS_BUDGET_EXHAUSTED");
-    assertThat(db.sql("select readiness_phase from ouf_onboarding.managed_onboarding_review where challenge_id=:c").param("c",challenge).query(String.class).single()).isEqualTo("EXHAUSTED");
-    assertThat(db.sql("select readiness_attempts from ouf_onboarding.managed_onboarding_review where challenge_id=:c").param("c",challenge).query(Integer.class).single()).isEqualTo(2);
+    db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=clock_timestamp()-interval '48 hours',readiness_next_at=null where challenge_id=:c").param("c",challenge).update();
+    var next=reviews.claimActivation(p,challenge,decision);
+    assertThat(next.generation()).isGreaterThan(second.generation());
+    assertThat(progress(next.progress())).containsEntry("cumulativeAttempts",3).containsEntry("budgetExhausted",false);
     assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration").query(Long.class).single()).isZero();
   }
   @Test void exactCompatibilityAcknowledgmentReconcilesWithoutAnotherEvidenceWrite(){
@@ -1430,7 +1427,7 @@ class ManagedOnboardingReviewRuntimeTest {
   }
   @Test void freshHumanBudgetRetainsCumulativeHistoryAndDoesNotActivate(){
     var e=exhausted();var old=db.sql("select readiness_started_at from ouf_onboarding.managed_onboarding_review where challenge_id=:c").param("c",e.challenge()).query().singleRow();
-    assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).containsEntry("budgetExhausted",true).containsEntry("humanBudgetGrantAvailable",true);
+    assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).containsEntry("budgetExhausted",false).containsEntry("humanBudgetGrantAvailable",false).containsEntry("alertOpen",true);
     var grant=reviews.grantReadinessBudget(e.principal(),e.challenge(),budget(e,"grant:one",4));
     assertThat(grant).containsEntry("state","APPROVED").containsEntry("ingestionCompatibilityObserved",false);
     assertThat(progress(grant)).containsEntry("cumulativeAttempts",3).containsEntry("sessionAttempts",0L).containsEntry("maximumAttempts",3).containsEntry("maximumElapsedSeconds",900).containsEntry("budgetExhausted",false);
@@ -1480,7 +1477,7 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).isEqualTo(progress(grant));
     assertThat(db.sql("select count(*) from ouf_onboarding.published_configuration").query(Long.class).single()).isZero();
   }
-  @Test void threeAdditionalAttemptsExhaustSessionAndNextHumanSessionKeepsBothHistories(){
+  @Test void transientActivationContinuesInTheSameSession(){
     var e=exhausted();reviews.grantReadinessBudget(e.principal(),e.challenge(),budget(e,"grant:first",4));
     var activation=new ManagedOnboardingReviewService.Decision(e.hash(),3);
     for(int i=0;i<3;i++){
@@ -1488,13 +1485,7 @@ class ManagedOnboardingReviewRuntimeTest {
       reviews.activationFailure(claim,"ONB_READINESS_DEPENDENCY_503",true);
       db.sql("update ouf_onboarding.managed_onboarding_review set readiness_next_at=null where challenge_id=:c").param("c",e.challenge()).update();
     }
-    assertThatThrownBy(()->reviews.claimActivation(e.principal(),e.challenge(),activation)).hasMessage("ONB_READINESS_BUDGET_EXHAUSTED");
-    var current=progress(reviews.read(e.principal(),"review-test",e.version()));
-    assertThat(current).containsEntry("cumulativeAttempts",6).containsEntry("sessionAttempts",3L);
-    long generation=((Number)current.get("readiness_generation")).longValue();
-    var next=reviews.grantReadinessBudget(e.principal(),e.challenge(),budget(e,"grant:second",generation));
-    assertThat(progress(next)).containsEntry("cumulativeAttempts",6).containsEntry("sessionAttempts",0L);
-    assertThat(db.sql("select base_attempts from ouf_onboarding.managed_readiness_budget_session order by issued_at").query(Integer.class).list()).containsExactly(3,6);
+    assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).containsEntry("cumulativeAttempts",6).containsEntry("sessionAttempts",3L);
     assertThat(db.sql("select count(*) from ouf_onboarding.managed_readiness_budget_session where state='ACTIVE'").query(Long.class).single()).isOne();
     assertThat(progress(reviews.claimActivation(e.principal(),e.challenge(),activation).progress())).containsEntry("cumulativeAttempts",7);
   }
@@ -1512,25 +1503,22 @@ class ManagedOnboardingReviewRuntimeTest {
     assertThatThrownBy(()->reviews.grantReadinessBudget(e.principal(),e.challenge(),budget(e,"grant:regressed",generation))).hasMessage("ONB_READINESS_BUDGET_RECONCILIATION_REQUIRED");
     assertThat(db.sql("select count(*) from ouf_onboarding.managed_readiness_budget_session").query(Long.class).single()).isOne();
   }
-  @Test void expiredSessionCannotBeExtendedBySameKeyOrRestartedController(){
+  @Test void activationRetryDoesNotNeedAnotherGrant(){
     var e=exhausted();var key=budget(e,"grant:expired",4);reviews.grantReadinessBudget(e.principal(),e.challenge(),key);
     db.sql("update ouf_onboarding.managed_readiness_budget_session set issued_at=issued_at-interval '1 hour',expires_at=expires_at-interval '1 hour'").update();
-    assertThatThrownBy(()->reviews.claimActivation(e.principal(),e.challenge(),new ManagedOnboardingReviewService.Decision(e.hash(),3))).hasMessage("ONB_READINESS_BUDGET_EXHAUSTED");
+    reviews.claimActivation(e.principal(),e.challenge(),new ManagedOnboardingReviewService.Decision(e.hash(),3));
     var reconciled=reviews.grantReadinessBudget(e.principal(),e.challenge(),key);
-    assertThat(progress(reconciled)).containsEntry("budgetExhausted",true).containsEntry("cumulativeAttempts",3);
+    assertThat(progress(reconciled)).containsEntry("budgetExhausted",false).containsEntry("cumulativeAttempts",4);
     assertThat(db.sql("select count(*) from ouf_onboarding.managed_readiness_budget_session").query(Long.class).single()).isOne();
   }
-  @Test void crashedLastClaimReconcilesBeforeHumanRenewalAndLateWorkerCannotPublish(){
+  @Test void crashedClaimReconcilesWithoutRenewalAndLateWorkerCannotPublish(){
     var e=exhausted();var p=e.principal();UUID c=e.challenge();
     db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=clock_timestamp(),readiness_attempts=127,readiness_generation=127 where challenge_id=:c").param("c",c).update();
     var decision=new ManagedOnboardingReviewService.Decision(e.hash(),3);
     var lost=reviews.claimActivation(p,c,decision);
     assertThat(progress(reviews.read(p,"review-test",e.version()))).containsEntry("humanBudgetGrantAvailable",false);
     db.sql("update ouf_onboarding.managed_onboarding_review set readiness_lease_until=clock_timestamp()-interval '1 second' where challenge_id=:c").param("c",c).update();
-    assertThat(progress(reviews.read(p,"review-test",e.version())))
-        .containsEntry("reconciledBudgetReason","ONB_READINESS_INTERRUPTED");
-    var grant=reviews.grantReadinessBudget(p,c,budget(e,"after-crash",lost.generation()));
-    assertThat(progress(grant)).containsEntry("sessionAttempts",0L).containsEntry("cumulativeAttempts",128);
+    assertThat(progress(reviews.read(p,"review-test",e.version()))).containsEntry("humanActivationAllowed",true);
     assertThatThrownBy(()->reviews.finishActivation(p,lost,"test-auth")).hasMessage("ONB_READINESS_LEASE_LOST");
     var fresh=reviews.claimActivation(p,c,decision);
     onboarding.attestIngestionCompatibilityBound("review-test",e.version(),e.hash(),true,"Current fixture",
@@ -1561,7 +1549,7 @@ class ManagedOnboardingReviewRuntimeTest {
     var e=exhausted();
     db.sql("update ouf_onboarding.managed_onboarding_review set readiness_phase='EXHAUSTED',readiness_last_code=null where challenge_id=:c")
         .param("c",e.challenge()).update();
-    assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).containsEntry("humanBudgetGrantAvailable",true);
+    assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).containsEntry("humanBudgetGrantAvailable",false);
     db.sql("insert into ouf_onboarding.published_configuration(publication_id,source_id,onboarding_version_id,bundle_version,bundle,checksum,active,effective_from) values(:id,'review-test',:v,1,'{}',:h,false,clock_timestamp())")
         .param("id",UUID.randomUUID()).param("v",e.version()).param("h",e.hash()).update();
     assertThat(progress(reviews.read(e.principal(),"review-test",e.version()))).containsEntry("humanBudgetGrantAvailable",false);

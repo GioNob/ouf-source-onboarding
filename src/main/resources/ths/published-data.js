@@ -71,9 +71,10 @@
     const button=child(cell,'button','Mostra altri');
     button.type='button';
     button.setAttribute('aria-label','Mostra altri elementi di '+group.title+' per la riga '+row);
-    let next=group.nextCursor;
+    let next=group.nextCursor, failures=0, timer;
     button.onclick=async()=>{
-      if (loading || !next || waiting()) return;
+      if (loading || !next || withdrawn || waiting()) return;
+      clearTimeout(timer);
       loading=button.disabled=true;
       const status=byId('status');
       let failed=false;
@@ -100,6 +101,7 @@
         if (data.identity!==identity || data.group?.path!==group.path || !data.group.objects.length)
           return stop(409);
         const first=showObjects(list,data.group.objects,data.headings);
+        failures=0;
         next=data.group.nextCursor;
         button.hidden=!next;
         first.tabIndex=-1;
@@ -107,7 +109,8 @@
         status.textContent='Altri elementi caricati per la riga '+row+'.';
       } catch {
         failed=true;
-        status.textContent='Caricamento in pausa. Riprova tra poco con «Mostra altri».';
+        status.textContent='Caricamento in pausa. Riprovo automaticamente.';
+        timer=setTimeout(()=>button.onclick(),Math.max(resumeAt-Date.now(),ThsSession.backoff(failures++)));
       } finally {
         loading=button.disabled=false;
         if (failed) button.focus();
@@ -145,11 +148,6 @@
   ThsSession.monitor(()=>{ if (rowTimer && Date.now()>=resumeAt) return load(); });
   function retry() {
     if (withdrawn) return stop();
-    if (rowFailures>=128) {
-      ThsSession.publication('rows','unknown');
-      byId('status').textContent='Lettura sospesa. Le righe già mostrate restano qui.';
-      return;
-    }
     ThsSession.publication('rows','retry');
     rowTimer=setTimeout(load,Math.max(resumeAt-Date.now(),ThsSession.backoff(rowFailures++)));
     byId('status').textContent = 'Caricamento in pausa. La pagina riprova da sola.';
@@ -592,9 +590,10 @@
       'Controlla le colonne, poi premi «'+(page.card.confirm?'Conferma le colonne pubbliche':'Approva l’apertura')+'».',
       ()=>panel.querySelector('section button'));
     else ThsSession.publication('visibility','choices','Controlla le colonne pubbliche. Puoi modificarle qui sotto.',()=>panel.querySelector('fieldset'));
+    const normal=waiting ? Math.min(60,3+polls++)*1000 : null;
+    const delay=ThsSession.pollDelay?.('visibility:'+practice,normal) ?? normal;
     if (!waiting) polls=0;
-    else if (polls>=128) ThsSession.publication('visibility','unknown');
-    else timer=setTimeout(()=>submitting ? watch() : refresh(null,true),Math.min(60,3+polls++)*1000);
+    else timer=setTimeout(()=>submitting ? watch() : refresh(null,true),delay);
   }
   function pending() {
     try { return JSON.parse(sessionStorage.getItem(slot)); } catch { return null; }
@@ -616,13 +615,6 @@
       if (!slot) throw Error();
       const attempt=async()=>{
         job.started ??= Date.now();
-        const end=job.started+86400000;
-        if (job.attempts>=128 || Math.max(Date.now(),job.due || 0)>=end) {
-          submitting=false;
-          ThsSession.publication('visibility','unknown');
-          message('Invio sospeso. La richiesta è conservata. Verifica l’esito prima di proseguire.');
-          return;
-        }
         if (job.due>Date.now()) {
           ThsSession.publication('visibility','retry');
           message('Non ancora salvata. Lascia aperta questa pagina. Riprovo da solo alle '+when(job.due)+'.');
@@ -638,7 +630,7 @@
         try {
           response=await ThsSession.fetch(address(path),{method:'POST',cache:'no-store',redirect:'error',
             headers:{'Content-Type':'application/json',[page.csrfHeader]:page.csrfToken},
-            body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(Math.max(1,Math.min(30000,end-Date.now())))});
+            body:JSON.stringify({...job.body,commandId:job.id}),signal:AbortSignal.timeout(30000)});
           if (response.ok) {
             const answer=await response.json();
             if (answer.commandId!==job.id) {
@@ -686,7 +678,8 @@
           if (!['TypeError','TimeoutError'].includes(error.name)) job.halted=true;
           job.uncertain=true;
         }
-        job.due=Math.max(Date.now()+Math.ceil(ThsSession.backoff(job.attempts-1)),response?waitUntil(response):0);
+        job.alertOpen=job.attempts>=128 || Date.now()>=job.started+86400000;
+        job.due=Math.max(Date.now()+(job.alertOpen?900000:Math.ceil(ThsSession.backoff(job.attempts-1))),response?waitUntil(response):0);
         sessionStorage.setItem(slot,JSON.stringify(job));
         if (job.uncertain) return refresh('Verifico la modifica senza ripetere la decisione.');
         return attempt();
@@ -702,7 +695,7 @@
     clearTimeout(deliveryTimer);
     const turn=++generation;
     function wait(transient=false,after=0) {
-      if (transient && polls<128 && after<Date.now()+86400000) {
+      if (transient) {
         ThsSession.publication('visibility','retry','Attendo la scheda del ritiro. Riprovo automaticamente.');
         timer=setTimeout(()=>reread(feedback),Math.max(after-Date.now(),ThsSession.backoff(polls++)));
       } else ThsSession.publication('visibility','unknown');

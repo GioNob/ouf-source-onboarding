@@ -380,7 +380,7 @@
     const command={configurationHash:card.configuration_hash,expectedVersion:card.lockVersion,
       commandKey:crypto.randomUUID(),openOrdinals:selected.map(r=>r.ordinal)};
     const pending={body:JSON.stringify(command),checked:selected.filter(r=>r.verified?.checked).map(r=>r.ordinal),
-      actor:item.actor,attempts:0,deadline:Date.now()+86400000,due:0};
+      actor:item.actor,attempts:0,started:Date.now(),due:0};
     item.article.inert=true;
     busy=true; controls();
     return reconcileAccess(id,pending,item);
@@ -390,7 +390,6 @@
   async function reconcileAccess(id,pending,item) {
     const slot=accessSlot(id);
     const save=()=>sessionStorage.setItem(slot,JSON.stringify(pending));
-    const exhausted=()=>pending.attempts>=128 || Math.max(Date.now(),pending.due)>=pending.deadline;
     function suspend(outcome,detail) {
       if (outcome==='refused' && ['CSV_ACCESS_SELECTION_INVALID','CSV_PERSONAL_REVIEW_REQUIRED','CSV_PROPERTY_ACCESS_CONFLICT'].includes(detail)) {
         sessionStorage.removeItem(slot);
@@ -401,23 +400,18 @@
           'Selezione non valida. Controlla che tutte le colonne usate nei calcoli siano pubbliche. Correggi la scelta o aggiorna lo stato.',true);
         return;
       }
-      if (outcome==='temporary') {
-        const retry=detail.headers?.get('Retry-After');
+      pending.alertOpen=pending.attempts>=128 || Date.now()>=(pending.deadline ?? pending.started+86400000);
+      if (outcome==='temporary' || outcome==='interrupted') {
+        const retry=detail?.headers?.get('Retry-After');
+        const minimum=/^\d+$/.test(retry)?Number(retry)*1000:retry ? Date.parse(retry)-Date.now() || 0 : 0;
         const delay=[5,15,60,300,900][Math.min(4,pending.attempts-1)]*1000;
-        pending.due=Date.now()+Math.max(/^\d+$/.test(retry)?Number(retry)*1000:0,Math.ceil(delay*(1+Math.random()*.2)));
+        pending.due=Date.now()+Math.max(minimum,pending.alertOpen?900000:Math.min(900000,Math.ceil(delay*(1+Math.random()*.2))));
       }
-      if (exhausted()) outcome='exhausted';
       pending.stopped=!['temporary','waiting','interrupted'].includes(outcome);
       try { save(); } catch { status('Impossibile salvare la verifica. Richiedi assistenza.',true); return; }
       if (pending.stopped) {
         ThsSession.turn?.('unknown');
-        status(outcome==='exhausted'?'Verifica sospesa. Richiedi assistenza prima di proseguire.':
-          'Impossibile verificare la scelta. Torna alla pratica dalla chat e apri la scheda aggiornata.',true);
-        return;
-      }
-      if (outcome==='interrupted') {
-        // The effect is unknown. Only a reload may reconcile this same command.
-        status('Risposta interrotta. Ricarica la pagina per verificare la stessa scelta.',true);
+        status('Impossibile verificare la scelta. Torna alla pratica dalla chat e apri la scheda aggiornata.',true);
         return;
       }
       ThsSession.turn?.('checking');
@@ -448,17 +442,17 @@
         return suspend(interrupted?'interrupted':'refused');
       }
       if (post && response.status===202 && data?.state==='VERIFYING') return suspend('temporary',response);
-      if (response.status!==200 || !data || Date.now()>=pending.deadline) return suspend('refused');
+      if (response.status!==200 || !data) return suspend('refused');
       return {data};
     }
     try {
       if (!/^[a-f0-9]{64}$/.test(pending.actor)) throw new Error();
       if (pending.stopped) return suspend('refused');
-      if (exhausted() || pending.due>Date.now()) return suspend('waiting');
+      if (pending.due>Date.now()) return suspend('waiting');
       pending.attempts++;
       save();
       const command=JSON.parse(pending.body);
-      const signal=AbortSignal.timeout(Math.max(1,pending.deadline-Date.now()));
+      const signal=AbortSignal.timeout(60000);
       if (!item) {
         const original=await request('resume',id,signal);
         if (!original) return;
@@ -469,19 +463,21 @@
         }
         item={csrfHeader:data.csrfHeader,csrfToken:data.csrfToken,flags:[]};
       }
-      if (!item.csrfHeader || !item.csrfToken || Date.now()>=pending.deadline) throw new Error();
+      if (!item.csrfHeader || !item.csrfToken) throw new Error();
       const headers={'Content-Type':'application/json',[item.csrfHeader]:item.csrfToken};
       if (pending.checked.length) headers['X-OUF-CSV-Personal-Checked']=pending.checked.join(',');
       status('Verifica delle proprietà in corso. Attendi prima di confermare.');
-      const receipt=await request('access',id,signal,headers);
+      const receipt=pending.receipt ? {data:pending.receipt} : await request('access',id,signal,headers);
       if (!receipt) return;
       const result=receipt.data;
+      pending.receipt={state:result.state,challengeId:result.challengeId,configurationHash:result.configurationHash,version:result.version,revision:result.revision};
+      save();
       if (result.state!=='IN_REVIEW' || !uuid.test(result.challengeId)) throw new Error();
       const next=result.challengeId;
       const received=await request('review',next,signal);
       if (!received) return;
       const review=received.data, fresh=review.card;
-      if (Date.now()>=pending.deadline || fresh.challenge_id!==next || fresh.configuration_hash!==result.configurationHash || fresh.lockVersion!==result.version ||
+      if (fresh.challenge_id!==next || fresh.configuration_hash!==result.configurationHash || fresh.lockVersion!==result.version ||
           fresh.rowModel?.revision!==result.revision || fresh.rowModel?.result?.status!=='PASS' ||
           !fresh.columnAccess || !canApprove({card:fresh})) throw new Error();
       const fields=new Set(fresh.rowModel.plan.leaves.filter(l=>l.dataAccessLabel==='OPEN').map(l=>l.field));
@@ -547,19 +543,10 @@
     controls();
     meaningStatus(item,reason,reason!==alreadyCurrent);
   }
-  function exhaustedMeaning(item,job) {
-    job.started ??= Date.now();
-    if (job.attempts<128 && Math.max(Date.now(),job.due)<job.started+86400000) return false;
-    persistMeaning(job);
-    if (item) item.stopped=true;
-    ThsSession.turn?.('unknown');
-    meaningStatus(item,'Verifica sospesa. Le scelte restano conservate.',true);
-    return true;
-  }
   function scheduleMeaning(item,job,due) {
     clearTimeout(meaningTimer);
     job.due=due;
-    if (exhaustedMeaning(item,job)) return;
+    job.started ??= Date.now();
     if (item) item.editing=true;
     controls();
     persistMeaning(job);
@@ -579,7 +566,8 @@
       delay=[5,15,60,300,900][Math.min(4,job.failures-1)];
     }
     meaningStatus(item,stopped || (checking?'Sto controllando le tue scelte':'Controllo in attesa. Riprenderò automaticamente.'));
-    const pause=Math.min(checking?15000:900000,Math.ceil(delay*1000*(1+Math.random()*.2)));
+    job.alertOpen=job.attempts>=128 || Date.now()>=job.started+86400000;
+    const pause=job.alertOpen?900000:Math.min(checking?15000:900000,Math.ceil(delay*1000*(1+Math.random()*.2)));
     job.notBefore=Date.now()+Math.max(0,retry);
     scheduleMeaning(item,job,Date.now()+Math.max(retry,pause));
   }
@@ -781,7 +769,7 @@
   }
   async function runMeaning(item,job) {
     if (item && (cards.get(job.id)!==item || item.job!==job)) return;
-    if (exhaustedMeaning(item,job)) return;
+    job.started ??= Date.now();
     if (job.due>Date.now()) return scheduleMeaning(item,job,job.due);
     let lastResponse;
     try {
@@ -804,7 +792,7 @@
         item.closing=true;
         controls();
       }
-      const signal=AbortSignal.timeout(Math.max(1,Math.min(60000,job.started+86400000-Date.now())));
+      const signal=AbortSignal.timeout(60000);
       let auth=item;
       if (!item || job.read || job.attempts>1) {
         const id=job.read || job.id;
@@ -1067,7 +1055,6 @@
     CSV_TERM_DUPLICATE:'Ci sono nomi o codici uguali. Correggili oppure cerca un significato esistente.',
     CSV_TERM_DECISION_CONFLICT:'La scheda ha già una decisione diversa. Controlla i significati disponibili nella pratica.',
     TERM_REJECTED:'Puoi correggere le definizioni e preparare un nuovo gruppo.',
-    RETRY_EXHAUSTED:'Ho esaurito i tentativi automatici. La proposta è salvata. Serve l’intervento di un operatore.',
     CSV_TERM_INTEGRITY:'Il catalogo ha restituito dati incoerenti. Ho sospeso la proposta per una verifica.',
     SEMANTIC_ID_CONFLICT:'Un significato simile è già in preparazione o disponibile. Interrompi la proposta e cerca nel catalogo prima di continuare.',
     CSV_TERM_PLAN_CHANGED:'La proposta è cambiata in un’altra finestra. Rileggo le scelte salvate.',
@@ -1167,14 +1154,15 @@
       }
       if (plan.awaitingCsv && state!=='DONE') {
         help.textContent='Il motore sta ricontrollando le colonne. Riaprirò qui le scelte aggiornate. Il file resta riservato.';
-        return later(5000,()=>request());
+        return later(ThsSession.pollDelay?.('terms:'+id,5000) ?? 5000,()=>request());
       }
+      ThsSession.pollDelay?.('terms:'+id,null);
       if (plan.correction) element('p',termProblem(plan.correction)+(plan.fittingItemCount!=null?' In una scheda entrano '+plan.fittingItemCount+' voci.':''),group);
       if (plan.pendingDuplicate) element('p','Un significato simile è in preparazione. I suoi dettagli sono riservati.',group);
       for (const d of plan.publishedDuplicates || []) element('p','Confronta «'+d.label+'» con il significato già pubblicato '+d.semanticId+' prima di decidere.',group);
       if (reason==='WAITING') {
         help.textContent='La proposta è salvata. Ricontrollo lo stato del catalogo alle '+new Date(plan.retryAt).toLocaleTimeString('it-IT')+'. Puoi chiudere e riaprire la pagina.';
-        if (plan.alertOpen) element('p','L’attesa dura da più di un giorno. Ho registrato un avviso.',group);
+        if (plan.alertOpen) element('p','Attesa prolungata. Ho registrato un avviso e continuo a verificare.',group);
       } else if (reason) help.textContent=plan.published && reason==='CSV_TERM_CONTEXT_CHANGED'
         ? 'I significati sono stati pubblicati. Il file nel frattempo è cambiato. Controlla quali significati utilizzare.' : termProblem(reason);
       else if (canEdit) {
@@ -1243,7 +1231,7 @@
       if (plan.canDetach) button(group,'Torna alla pratica senza aggiornare le colonne',()=>request('/advance',{cancel:true}));
       if (!reason && plan.busyUntil || reason==='WAITING' || !reason && ['PREPARING','PUBLISHING','REFRESHING'].includes(state)) {
         const due=Date.parse(plan.busyUntil || plan.retryAt) || 0;
-        later(Math.max(100,Math.min(900000,due-Date.now())),()=>request('/advance',{}));
+        later(Math.max(100,Math.min(2147483647,due-Date.now())),()=>request('/advance',{}));
       }
     }
 
@@ -2280,12 +2268,9 @@
     }
     // The wait is for the values only: the choices and the decision go on.
     book.again=true;
-    if (++book.attempts>8) {
-      book.message='Per ora non riesco a leggere i valori. Premi + per riprovare.';
-      return showValues(book);
-    }
+    book.attempts++;
     const retry=Number(response?.headers?.get('Retry-After')) || 0;
-    const delay=Math.max(retry,[5,15,60,300][Math.min(3,book.attempts-1)]*(1+Math.random()*.2));
+    const delay=Math.max(retry,Math.min(900,[5,15,60,300,900][Math.min(4,book.attempts-1)]*(1+Math.random()*.2)));
     book.message=checking ? 'I valori tornano al termine del controllo.' : 'I valori per ora non si possono leggere. Riprovo da solo.';
     book.timer=setTimeout(()=>{
       Object.assign(book,{message:'',again:false,timer:null});
@@ -2433,13 +2418,14 @@
       return;
     }
     if (view.moved?.(answer)) return;
-    if (!answer.wait || ++book.attempts>8) {
+    if (!answer.wait) {
       if (view.answer) ThsSession.turn?.('unknown');
       Object.assign(book,{message:answer.wait?'Per ora non riesco a leggere le righe del file.':answer.message,again:answer.wait || answer.again});
       return view.show();
     }
+    book.attempts++;
     book.message=answer.checking ? 'Le righe tornano al termine del controllo.' : 'Le righe per ora non si possono leggere. Riprovo da solo.';
-    const delay=Math.max(answer.after,[5,15,60,300][Math.min(3,book.attempts-1)]*(1+Math.random()*.2));
+    const delay=Math.max(answer.after,Math.min(900,[5,15,60,300,900][Math.min(4,book.attempts-1)]*(1+Math.random()*.2)));
     book.timer=setTimeout(()=>readRows(book,view),delay*1000);
     view.show();
   }
@@ -3783,16 +3769,12 @@
     if (!semantic && !review.card.meaningReview && canApprove(review) && termVerificationWaiting(review.card))
       waitForTerms(review);
     else termAttempts=0;
-    if (review.card.csvPractice) {
-      followUntil=Date.now()+30*60*1000; // Only the person has a card drawn again.
-      followLoading(review);
-    }
+    if (review.card.csvPractice) followLoading(review);
   }
 
   let termAttempts=0, termTimer;
   function waitForTerms(item) {
     clearTimeout(termTimer);
-    if (termAttempts>=128) { item.stopped=true; return; }
     item.waitTerms=true;
     termTimer=setTimeout(()=>checkTerms(item),ThsSession.backoff?.(termAttempts++) || 5000);
   }
@@ -3802,33 +3784,30 @@
     item.waitTerms=false;
     await refresh();
   }
-  // Observe only. The existing 30-minute idle limit avoids extending a session by polling.
-  // A transient outage has its own finite retry window. Returning to the tab resumes normal observation.
-  let loadingTimer, followUntil=0;
+  let loadingTimer;
   function followLoading(item) {
     clearTimeout(loadingTimer);
     const next=item.card.progress?.next;
-    if (item.card.status!=='CONFIRMED' || next?.action!=='POLL') return;
+    const scope='csv:'+item.card.challenge_id;
+    if (item.card.status!=='CONFIRMED' || next?.action!=='POLL') {
+      ThsSession.pollDelay?.(scope,null);
+      return;
+    }
     const delay=item.failures ? Math.max(item.retryAfter-Date.now(),ThsSession.backoff?.(item.failures-1) || 5000)
       : Math.max(5,Number(next.pollAfterSeconds) || 15)*1000;
-    if ((item.failures || 0)<128 && Date.now()+delay<=followUntil) loadingTimer=setTimeout(()=>readLoading(item),delay);
-    else {
-      item.paused=true;
-      ThsSession.turn?.('unknown','Il controllo automatico è sospeso. L’agente potrà verificare l’esito.');
-    }
+    item.reads=(item.reads || 0)+1;
+    const wait=ThsSession.pollDelay?.(scope,delay,Math.max(0,(item.retryAfter || 0)-Date.now()))
+      ?? Math.max(delay,item.reads>=128?900000:0);
+    loadingTimer=setTimeout(()=>readLoading(item),wait);
   }
   async function readLoading(item) {
     const id=item.card.challenge_id, current=()=>cards.get(id)===item && !busy;
-    if (!current() || item.reading || item.stopped || item.failures>=128 || item.retryAfter>Date.now()) return;
-    if (Date.now()>=followUntil) {
-      item.paused=true;
-      return ThsSession.turn?.('unknown');
-    }
+    if (!current() || item.reading || item.stopped || item.retryAfter>Date.now()) return;
     clearTimeout(loadingTimer);
     item.reading=true;
     let response, card;
     try {
-      response=await ThsSession.fetch(`api/${encodeURIComponent(id)}`,{signal:AbortSignal.timeout(Math.min(30000,followUntil-Date.now())),credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+      response=await ThsSession.fetch(`api/${encodeURIComponent(id)}`,{signal:AbortSignal.timeout(30000),credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
       if (response.ok) ({card}=await response.json());
     } catch { /* A lost reply is only a delay. */ }
     item.reading=false;
@@ -3836,16 +3815,15 @@
     if (response && !response.ok && !ThsSession.temporary(response.status) || response?.ok &&
         (card?.challenge_id!==id || card.configuration_hash!==item.card.configuration_hash)) {
       item.stopped=true;
+      ThsSession.pollDelay?.('csv:'+id,null);
       return ThsSession.turn?.('unknown');
     }
     if (!card) {
       const after=response?.headers?.get('Retry-After');
       item.retryAfter=/^\d+$/.test(after)?Date.now()+Number(after)*1000:Date.parse(after)||0;
       item.failures=(item.failures || 0)+1;
-      if (item.failures===1) followUntil=Date.now()+86400000;
       ThsSession.turn?.('retry');
     } else {
-      if (item.failures) followUntil=Date.now()+30*60*1000;
       item.failures=0;
     }
     if (card?.challenge_id===id && card.configuration_hash===item.card.configuration_hash) {
@@ -3866,8 +3844,7 @@
     }
     if (item?.card.csvPractice && !item.stopped && item.card.status==='CONFIRMED' && item.card.progress?.next?.action==='POLL') {
       // A person returning to the tab resumes observation, never the decision.
-      if (!item.failures) followUntil=Date.now()+30*60*1000;
-      if (Date.now()<followUntil) { item.paused=false; readLoading(item); }
+      readLoading(item);
     }
   });
   let expiryTimer;
@@ -3894,7 +3871,7 @@
     if (!error.csrfHeader || !error.csrfToken) return false;
     const url='api/'+id+'/term-plan';
     const get=async()=>{
-      const reply=await ThsSession.fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error'});
+      const reply=await (ThsSession.read || ThsSession.fetch)(url,{cache:'no-store',credentials:'same-origin',redirect:'error'});
       return reply.ok ? reply.json() : null;
     };
     let p;
@@ -3913,7 +3890,8 @@
       status(plan.awaitingCsv?'Sto ricontrollando le colonne. Le scelte si riapriranno qui.':
         'Riprendo la verifica della decisione salvata. Puoi chiudere questa pagina.');
       const due=Date.parse(plan.busyUntil || plan.retryAt) || 0;
-      const delay=plan.awaitingCsv?5000:Math.min(900000,Math.max(500,due-Date.now()));
+      const pending=ThsSession.pollDelay?.('terms:'+id,plan.awaitingCsv?5000:null);
+      const delay=plan.awaitingCsv?(pending ?? 5000):Math.min(2147483647,Math.max(500,due-Date.now()));
       setTimeout(async()=>{
         if (cards.has(id)) return;
         try {
@@ -4230,7 +4208,6 @@
       if (item?.editing && !item.stopped) return;
       if (item?.card.csvPractice && item.card.progress?.next?.action==='POLL' && !item.paused && !item.stopped)
         return readLoading(item);
-      if (item?.stopped && item.job) return ThsSession.turn('unknown','Verifica sospesa. Le scelte restano conservate.');
       return refresh();
     });
     refresh();

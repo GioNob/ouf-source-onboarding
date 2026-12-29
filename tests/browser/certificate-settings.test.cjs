@@ -100,15 +100,16 @@ test('ora legale, elenco e ripristino dopo attesa con lo stesso comando',async()
   assert.match(dom.status.text,/salvate/);
 });
 
-test('revoca durante l’attesa e limite di 24 ore',async()=>{
+test('revoca durante l’attesa e Retry-After oltre 24 ore',async()=>{
   const {dom,timers,advance}=await open([{status:503},{status:403}]);
   assert.ok(timers[0].ms>=5000 && timers[0].ms<=6000);
   await advance(3600000);
   assert.equal(dom.content.hidden,true);
   assert.equal(timers.length,0);
-  const stopped=await open([{status:429,after:'86401'}]);
-  assert.equal(stopped.timers.length,0);
-  assert.match(stopped.dom.status.text,/sospesa/);
+  const stopped=await open([{status:429,after:'86401'},page()]);
+  assert.equal(stopped.timers[0].ms,86401000);
+  await stopped.advance(48*3600000);
+  assert.equal(stopped.calls.length,2);
 });
 
 test('riapertura durante l’attesa, nessuna nuova chiave',async()=>{
@@ -122,14 +123,14 @@ test('riapertura durante l’attesa, nessuna nuova chiave',async()=>{
   assert.equal(next.store.size,0);
 });
 
-test('ripresa dopo ore e arresto entro 128 tentativi',async()=>{
+test('ripresa dopo ore e ripresa oltre 128 tentativi',async()=>{
   const waiting=await open([{status:503,after:'7200'},page()]);
   await waiting.advance(7200000);
   assert.equal(waiting.dom.content.hidden,false);
   const failure=await open(Array(128).fill({status:503}));
-  while (failure.timers.length) await failure.advance(failure.timers[0].ms);
-  assert.ok(failure.calls.length<=128);
-  assert.match(failure.dom.status.text,/sospesa/);
-  const reopened=await open([],failure.store,'2026-12-02T10:00:00Z');
-  assert.equal(reopened.calls.length,0);
+  for(let i=1;i<128;i++) await failure.advance(failure.timers[0].ms);
+  assert.equal(failure.timers[0].ms,900000);
+  const reopened=await open([page()],failure.store,'2026-12-03T10:00:00Z');
+  assert.equal(reopened.calls.length,1);
+  assert.equal(reopened.store.size,0);
 });

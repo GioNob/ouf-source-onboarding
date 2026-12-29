@@ -270,7 +270,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertTrue(wait>=seconds && wait<=seconds+2,"wait "+wait);
   }
 
-  @Test void finiteAttemptsAndOneHumanRenewalWithHistory() throws Exception {
+  @Test void automaticWaitNeedsNoHumanRenewal() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);
     var actor=new PrincipalContext("author",comparison.start.get("tenant").asText(),
@@ -285,17 +285,15 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var a=new CsvComparisons(db,tx,absent,decisions,now::get);
     a.save(comparison);
     a.step(key);
-    now.updateAndGet(t->t.plus(Duration.ofHours(24)));
+    now.updateAndGet(t->t.plus(Duration.ofHours(48)));
     a.step(key);
     var renewal=new CsvComparisons.Renewal(a.status(key).get("version").asLong(),UUID.randomUUID().toString(),"test",2,600);
-    a.renew(key,actor,renewal);
     assertThrows(IllegalArgumentException.class,()->a.renew(key,actor,renewal));
-    assertTrue(a.step(key));
-    now.updateAndGet(t->t.plusSeconds(60));
+    assertTrue(a.status(key).at("/budget/alertOpen").asBoolean());
+    now.updateAndGet(t->t.plusSeconds(900));
     assertTrue(worker(absent).step(key));
-    assertEquals("EXHAUSTED",a.status(key).get("state").asText());
-    assertEquals(1,a.status(key).at("/budget/priorAttempts").asInt());
-    assertEquals(2,a.status(key).at("/budget/attempts").asInt());
+    assertEquals("WAITING",a.status(key).get("state").asText());
+    assertEquals(3,a.status(key).at("/budget/attempts").asInt());
     assertFalse(a.step(key));
   }
 
@@ -338,16 +336,16 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var a=worker(udp);
     a.save(comparison);
     a.step(key);
-    now.updateAndGet(t->t.plus(Duration.ofHours(24)));
+    now.updateAndGet(t->t.plus(Duration.ofHours(48)));
     a.step(key);
-    assertEquals("EXHAUSTED",a.status(key).get("state").asText());
+    assertEquals("WAITING",a.status(key).get("state").asText());
     int before=sends.get();
-    now.updateAndGet(t->t.plus(Duration.ofMinutes(59)));
+    now.updateAndGet(t->t.plus(Duration.ofMinutes(14)));
     assertFalse(worker(udp).step(key));
-    now.updateAndGet(t->t.plus(Duration.ofMinutes(15)));
+    now.updateAndGet(t->t.plus(Duration.ofMinutes(1)));
     assertTrue(worker(udp).step(key));
     assertEquals(before+1,sends.get());
-    assertEquals("EXHAUSTED",a.status(key).get("state").asText()); // the incident stays visible
+    assertEquals("WAITING",a.status(key).get("state").asText()); // the incident stays visible
     assertFalse(a.step(key));
     up.set(true);
     now.updateAndGet(t->t.plus(Duration.ofMinutes(75)));
@@ -355,7 +353,8 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     var status=a.status(key);
     assertEquals("READY",status.get("state").asText());
     assertEquals(1,status.at("/budget/session").asInt());
-    assertEquals(2,status.at("/budget/priorAttempts").asInt());
+    assertEquals(3,status.at("/budget/priorAttempts").asInt());
+    assertFalse(status.at("/budget/alertOpen").asBoolean());
   }
 
   @Test void aClosedIncidentDoesNotStopTheReviewDaysLater() throws Exception {
@@ -412,7 +411,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertFalse(a.step(key));
   }
 
-  @Test void restartCannotExtendTheBudget() throws Exception {
+  @Test void restartPreservesTheRetryFloor() throws Exception {
     var comparison=fixture(2);
     var key=CsvComparisons.Key.of(comparison.start);
     CsvComparisons.Udp absent=(opening,op,request)->{ throw new CsvComparisons.Wait("SERVICE_UNAVAILABLE",Duration.ZERO); };
@@ -422,7 +421,7 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     now.updateAndGet(t->t.plus(Duration.ofHours(24)));
     worker(absent).step(key);
     a.save(comparison);
-    assertEquals("EXHAUSTED",a.status(key).get("state").asText());
+    assertEquals("WAITING",a.status(key).get("state").asText());
     assertFalse(a.step(key));
   }
 }

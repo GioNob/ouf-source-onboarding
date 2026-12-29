@@ -33,13 +33,28 @@ public class DiscoveryService {
   }
 
   @Transactional public Optional<Map<String,Object>> claim(String worker,Duration lease){
-    List<Map<String,Object>> rows=db.sql("with candidate as (select discovery_run_id from ouf_onboarding.discovery_run where (status='READY' and (retry_at is null or retry_at<=transaction_timestamp())) or (status='RUNNING' and lease_until<transaction_timestamp()) order by created_at for update skip locked limit 1) update ouf_onboarding.discovery_run d set status='RUNNING',attempts=attempts+1,claimed_by=:w,lease_until=transaction_timestamp()+cast(:lease as interval),retry_at=null,updated_at=transaction_timestamp() from candidate c where d.discovery_run_id=c.discovery_run_id and d.attempts<d.max_attempts returning d.discovery_run_id,d.source_id,d.binding_id,d.status,d.attempts,d.claimed_by,d.lease_until")
+    List<Map<String,Object>> rows=db.sql("""
+        with candidate as (
+          select discovery_run_id from ouf_onboarding.discovery_run
+          where (status in ('READY','RETRY_WAIT') and (retry_at is null or retry_at<=transaction_timestamp()))
+             or (status='RUNNING' and lease_until+make_interval(secs=>case
+                   when attempts>=max_attempts or created_at<=transaction_timestamp()-interval '24 hours' then 900
+                   when attempts=1 then 5 when attempts=2 then 15 when attempts=3 then 60
+                   when attempts=4 then 300 else 900 end)<=transaction_timestamp())
+          order by coalesce(retry_at,lease_until,created_at) for update skip locked limit 1
+        )
+        update ouf_onboarding.discovery_run d
+           set status='RUNNING',attempts=attempts+1,claimed_by=:w,lease_until=transaction_timestamp()+cast(:lease as interval),
+               retry_at=null,updated_at=transaction_timestamp()
+          from candidate c where d.discovery_run_id=c.discovery_run_id
+        returning d.discovery_run_id,d.source_id,d.binding_id,d.status,d.attempts,d.claimed_by,d.lease_until
+        """)
       .param("w",worker).param("lease",lease.toSeconds()+" seconds").query().listOfRows();return rows.stream().findFirst();
   }
 
   @Transactional public Map<String,Object> complete(UUID runId,String worker,Map<String,Object> snapshot){
-    Map<String,Object> run=db.sql("select discovery_run_id,source_id,status,claimed_by,discovery_mode from ouf_onboarding.discovery_run where discovery_run_id=:i for update").param("i",runId).query().singleRow();
-    if(!"RUNNING".equals(run.get("status"))||!worker.equals(run.get("claimed_by")))throw new DomainFailure(HttpStatus.CONFLICT,"ONB_DISCOVERY_CLAIM_LOST","Discovery claim is not owned by this worker");String source=String.valueOf(run.get("source_id"));
+    Map<String,Object> run=db.sql("select discovery_run_id,source_id,status,claimed_by,discovery_mode,lease_until>clock_timestamp() live from ouf_onboarding.discovery_run where discovery_run_id=:i for update").param("i",runId).query().singleRow();
+    if(!Boolean.TRUE.equals(run.get("live"))||!"RUNNING".equals(run.get("status"))||!worker.equals(run.get("claimed_by")))throw new DomainFailure(HttpStatus.CONFLICT,"ONB_DISCOVERY_CLAIM_LOST","Discovery claim is not owned by this worker");String source=String.valueOf(run.get("source_id"));
     if("SCHEMA_ONLY".equals(run.get("discovery_mode"))&&containsInstanceMaterial(snapshot))throw failure("ONB_SCHEMA_ONLY_INSTANCE_DATA_FORBIDDEN","SCHEMA_ONLY discovery cannot contain samples or instances");
     db.sql("delete from ouf_onboarding.discovered_type where source_id=:s").param("s",source).update();
     Object rawTypes=snapshot.get("types");if(!(rawTypes instanceof List<?> types)||types.isEmpty())throw failure("ONB_DISCOVERY_SNAPSHOT_INVALID","Snapshot must contain at least one type");

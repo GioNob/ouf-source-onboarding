@@ -23,7 +23,7 @@
     }
   };
   const panels = Object.entries(sections).map(([kind,info])=>({
-    kind, ...info, root:document.getElementById(kind), state:'loading', job:'', notice:''
+    kind, ...info, root:document.getElementById(kind), state:'loading', notice:''
   }));
   const status = document.getElementById('status');
   let sending = false;
@@ -42,8 +42,7 @@
       : incomplete ? 'La verifica è parziale. Controlla gli avvisi nelle singole sezioni.'
       : available ? 'Controlla il motivo e l’effetto prima di confermare.'
       : 'Nessuna decisione richiesta nelle schede consultabili.';
-    if (available) ThsSession.turn('recovery',available.page?.items.length
-      ? 'Esamina una scheda e scegli se intervenire.' : 'Puoi verificare un lavoro UDP se ne conosci il codice.',()=>available.target);
+    if (available) ThsSession.turn('recovery','Esamina una scheda e scegli se intervenire.',()=>available.target);
     else if (pending) ThsSession.turn('reading','Controllo i recuperi disponibili.');
     else if (incomplete) ThsSession.turn('unknown','Alcune schede restano da verificare.');
     else ThsSession.turn('done','Non ci sono interventi richiesti.');
@@ -58,30 +57,6 @@
       panel.root.append(note);
     }
   }
-  function lookup(panel) {
-    const label=element('label','Identificativo del lavoro');
-    const input=element('input');
-    input.type='text';
-    input.value=panel.job;
-    input.maxLength=36;
-    input.autocomplete='off';
-    label.append(input);
-    const button=element('button','Verifica lavoro');
-    const check=()=>{ button.disabled=!/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(input.value.trim()); };
-    input.oninput=check;
-    check();
-    button.onclick=()=>{
-      if (button.disabled || sending || panel.busy) return;
-      const job=input.value.trim().toLowerCase();
-      if (panel.job!==job) panel.operation=null;
-      panel.job=job;
-      panel.notice='';
-      load(panel);
-    };
-    panel.root.append(element('p','UDP permette di verificare un lavoro alla volta. Inserisci il codice ricevuto per il lavoro fermo.'),label,button);
-    panel.target=input;
-  }
-
   function card(panel,page,item) {
     const article=element('article');
     const mandate=panel.kind==='mandates';
@@ -113,10 +88,30 @@
     article.append(button);
     if (!panel.target || panel.kind==='materialization') panel.target=input || button;
     ThsSession.limit(button,!!input);
-    button.onclick=()=>{
+    button.onclick=async()=>{
       const reason=input?.value.trim();
       if (sending || panel.busy || panel.page!==page || button.disabled || input && !reason) return;
-      if (!confirm(panel.action+'?\n'+title+'\n'+item.id+'\n'+panel.effect)) return;
+      if (panel.kind==='materialization') {
+        panel.busy=true;
+        try {
+          const result=await ThsSession.read('api/materialization/'+item.id,{redirect:'error',afterWrite:true,
+            onPause(){status.textContent='Attendo lo stato aggiornato del lavoro UDP.';}});
+          if (!result.ok) throw new Error();
+          const fresh=await result.json();
+          if (!fresh.canWrite || fresh.items.length!==1 || fresh.items[0].id!==item.id ||
+              sending || panel.page!==page || ThsSession.state==='stale') throw new Error();
+          if (input.value.trim()!==reason) return;
+          item=fresh.items[0];
+          page.csrfToken=fresh.csrfToken;
+          page.csrfHeader=fresh.csrfHeader;
+        } catch {
+          panel.notice='Lavoro cambiato o non verificabile. Nessuna decisione inviata.';
+          panel.busy=false;
+          return await load(panel);
+        } finally { panel.busy=false; summary(); }
+      }
+      const target=panel.kind==='materialization' ? item.id+' · versione '+item.version : item.id;
+      if (!confirm(panel.action+'?\n'+(mandate ? title : item.reason)+'\n'+target+'\n'+panel.effect)) return;
       const command={};
       if (mandate) command.generation=item.generation;
       if (panel.kind==='discovery') command.expectedGeneration=item.generation;
@@ -170,13 +165,13 @@
     if (!panel.root.hidden) show(panel,'Controllo lo stato…');
     summary();
     try {
-      const url='api/'+panel.kind+(panel.job ? '/'+panel.job : '');
+      const url='api/'+panel.kind;
       const result=await ThsSession.read(url,{afterWrite,redirect:'error',onPause(){
         panel.state='paused';
         show(panel,'Servizio temporaneamente non disponibile. Riprovo automaticamente a leggere lo stato.');
         summary();
       }});
-      if ([401,403].includes(result.status) && !panel.job) {
+      if ([401,403].includes(result.status)) {
         panel.operation=null;
         if (panel.notice) {
           show(panel,'Non hai accesso alla verifica di questa sezione.');
@@ -188,27 +183,28 @@
         panel.state='hidden';
         return;
       }
-      if (!result.ok) {
-        if (panel.job && [403,404].includes(result.status)) {
-          show(panel,'Lavoro non trovato o non accessibile.');
-          lookup(panel);
-          panel.state='choice';
-          return;
-        }
-        throw new Error();
-      }
+      if (!result.ok) throw new Error();
       const page=await result.json();
+      if (panel.kind==='materialization') {
+        const seen=new Set();
+        let cursor=page.nextCursor;
+        while (cursor!=null) {
+          if (!cursor || seen.has(cursor)) throw new Error();
+          seen.add(cursor);
+          const next=await ThsSession.read(url+'?cursor='+encodeURIComponent(cursor),{afterWrite,redirect:'error',
+            onPause(){show(panel,'Attendo la prossima pagina dei lavori UDP.');}});
+          if (!next.ok) throw new Error();
+          const data=await next.json();
+          if (!Array.isArray(data.items)) throw new Error();
+          page.items.push(...data.items);
+          cursor=data.nextCursor;
+        }
+      }
       if (!Array.isArray(page.items)) throw new Error();
       panel.page=page;
       panel.truncated=page.truncated;
       show(panel);
-      if (panel.kind==='materialization') {
-        lookup(panel);
-        if (panel.job && !page.items.length) {
-          panel.operation=null;
-          panel.root.append(element('p','Il lavoro non è pronto per un nuovo tentativo o è già ripartito.'));
-        }
-      } else if (!page.items.length) {
+      if (!page.items.length) {
         panel.root.append(element('p',panel.kind==='mandates' ? 'Nessun mandato attivo.' : 'Nessuna scelta richiesta.'));
       } else if (!page.canWrite) {
         panel.root.append(element('p',panel.kind==='mandates'

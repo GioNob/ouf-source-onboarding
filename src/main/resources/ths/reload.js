@@ -9,8 +9,8 @@
     const saved=JSON.parse(sessionStorage.getItem(key));
     if (saved?.until>Date.now() && Number.isInteger(saved.step) && saved.step>=0) step=Math.min(4,saved.step);
   } catch { /* Storage can be disabled. */ }
-  const base=[5,15,60,150,250][step];
-  const seconds=Math.max(Number(delay.dataset.after),Math.ceil(base*(1+Math.random()*0.2)));
+  const base=[5,15,60,300,900][step];
+  const seconds=Math.max(Number(delay.dataset.after),Math.min(900,Math.ceil(base*(1+Math.random()*0.2))));
   delay.textContent='Prossimo tentativo tra '+seconds+' secondi.';
   try {
     sessionStorage.setItem(key,JSON.stringify({step:step+1,until:Date.now()+1000*(seconds+90)}));
