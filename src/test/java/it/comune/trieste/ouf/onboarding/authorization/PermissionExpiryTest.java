@@ -44,6 +44,13 @@ class PermissionExpiryTest {
   assertThat(PermissionExpiry.status(mixed,catalogue,"a",end).groups()).isEmpty();
  }
 
+ @Test void summaryDistinguishesTheSameServiceInTwoOrganizations(){
+  var end=now.plusSeconds(86400);
+  var a=new Grant("a","read","a",null,"service","Nord",now,end);
+  var b=new Grant("b","read","a",null,"service","Sud",now,end);
+  var summary=PermissionExpiry.summary(policy(1,a,b),roles,"a",now,end,end.plusSeconds(86400),List.of());
+  assertThat(summary.included()).hasSize(2).anyMatch(s->s.contains("Nord")).anyMatch(s->s.contains("Sud"));
+ }
  @Test void thresholdsUseExactRemainingDuration(){
   for(int days:new int[]{7,14,30,60}){
    var base=policy(1,grant("a","live","one",days));

@@ -12,7 +12,10 @@ import java.util.*;
 /** Projects the verified V62 streams. V61 is a separate source-wide withdrawal fence. */
 final class RowPeriodicControl {
   enum Producer { ONBOARDING, AUTHORIZATION }
-  record Event(ObjectNode wire,boolean live) {}
+  // A non-zero cursor comes only from the preceding Ingestion ACK on this same stream.
+  record Event(ObjectNode wire,boolean live,long previousSequence,long previousVersion) {
+    Event(ObjectNode wire,boolean live) { this(wire,live,0,0); }
+  }
   record History(Long withdrawalSequence,boolean withdrawn,List<Event> onboarding,List<Event> authorization) {}
 
   private static final Set<String> V62=Set.of("eventId","tenant","sourceId","bundleRef","sequence","version",
@@ -33,36 +36,54 @@ final class RowPeriodicControl {
   private RowPeriodicControl() {}
 
   static ObjectNode events(JsonNode facts,JsonNode mapping,History history,Instant now) {
+    return events(facts,mapping,history,now,Set.of());
+  }
+
+  // CSV binds the first PUBLISH id and, on reissue, the immutable pair already signed by both owners.
+  // Keep those local proof references through subsequent technical checks.
+  static ObjectNode csvEvents(JsonNode facts,JsonNode mapping,History history,Instant now,JsonNode saved) {
+    var keep=new HashSet<String>();
+    keep.add(text(history.onboarding().getFirst().wire(),"eventId"));
+    if (saved!=null) for (var stream:saved) for (var entry:stream) keep.add(text(entry,"eventId"));
+    return events(facts,mapping,history,now,keep);
+  }
+
+  private static ObjectNode events(JsonNode facts,JsonNode mapping,History history,Instant now,Set<String> keep) {
     check(history.withdrawalSequence()!=null && !history.withdrawn()
         && history.withdrawalSequence()==counter(facts,"withdrawalSequence",0));
     var events=JSON.createObjectNode();
     var eventIds=new HashSet<String>();
-    stream(events,Producer.ONBOARDING,history.onboarding(),facts,mapping,now,eventIds);
-    stream(events,Producer.AUTHORIZATION,history.authorization(),facts,mapping,now,eventIds);
+    stream(events,Producer.ONBOARDING,history.onboarding(),facts,mapping,now,eventIds,keep);
+    stream(events,Producer.AUTHORIZATION,history.authorization(),facts,mapping,now,eventIds,keep);
     return events;
   }
 
   private static void stream(ObjectNode events,Producer producer,List<Event> history,JsonNode facts,JsonNode mapping,
-                             Instant now,Set<String> ids) {
+                             Instant now,Set<String> ids,Set<String> keep) {
     check(history!=null && !history.isEmpty());
     var stream=events.putArray(producer.name());
     var scope=facts.get("scope");
     var configRevision=counter(mapping,"configRevision",1);
     var versionId=text(mapping,"onboardingVersionId");
     var withdrawal=counter(facts,"withdrawalSequence",0);
-    long version=0;
-    for (var event:history) {
+    long sequence=history.getFirst().previousSequence(),version=history.getFirst().previousVersion();
+    check(sequence>=0 && version>=0 && (sequence==0)==(version==0));
+    for (int index=0;index<history.size();index++) {
+      var event=history.get(index);
       var wire=event.wire().deepCopy();
       var entry=project(wire,producer,scope,versionId);
       long next=counter(entry,"version",1);
-      check(ids.add(text(entry,"eventId")) && counter(entry,"sequence",1)==stream.size()+1L && next>version
+      sequence++;
+      check(ids.add(text(entry,"eventId")) && counter(entry,"sequence",1)==sequence && next>version
           && counter(wire,"configRevision",1)==configRevision && counter(wire,"withdrawalHead",0)<=withdrawal
           && !instant(entry,"effectiveAt").isAfter(now));
       version=next;
-      stream.add(entry);
-      if (stream.size()==history.size()) {
+      check(!entry.get("revoked").booleanValue());
+      // The pinned head is itself acknowledged. Keep it as the mandatory C4 proof, with no replayed prefix.
+      if (index==history.size()-1 || keep.contains(text(entry,"eventId"))) stream.add(entry);
+      if (index==history.size()-1) {
         var expiry=instant(facts,"expiresAt");
-        check(event.live() && !entry.get("revoked").booleanValue() && counter(wire,"withdrawalHead",0)==withdrawal
+        check(event.live() && counter(wire,"withdrawalHead",0)==withdrawal
             && expiry.isAfter(now) && !expiry.isAfter(instant(wire,"freshUntil"))
             && !expiry.isAfter(instant(entry,"effectiveAt").plus(1,ChronoUnit.DAYS)));
       }

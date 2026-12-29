@@ -60,6 +60,8 @@ final class RowPeriodicRecheck {
 
   // A grant already issued cannot be reconstructed with different routes, a different P or newer event heads.
   boolean revalidate(Key key,ObjectNode grant) {
+    // Grants issued before compact histories keep their original hash for the whole lot.
+    if (grant.at("/events/ONBOARDING").size()>1 || grant.at("/events/AUTHORIZATION").size()>1) return true;
     var publication=uuid(text(grant,"publicationId"));
     try {
       if (reservations.due(publication)) return true;

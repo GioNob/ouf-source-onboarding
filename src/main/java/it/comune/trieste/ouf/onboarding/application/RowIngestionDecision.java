@@ -181,9 +181,11 @@ public class RowIngestionDecision {
     grant.set("udpInstalled",job.projection().deepCopy());
     if (install.has("asset")) grant.set("fileProof",install.get("asset"));
     var history=db.sql("""
-        select c.producer,c.event_id,c.sequence,c.authority_version,c.allowed,c.effective_at,c.fresh_until,
+        select c.producer,c.event_id,coalesce(c.ingestion_sequence,c.sequence) sequence,c.authority_version,c.allowed,c.effective_at,c.fresh_until,
+          d.state='ACK' acknowledged,
           c.withdrawal_head,live.event_id is not null as current_decision
         from ouf_onboarding.row_control_event c
+        left join ouf_onboarding.row_control_delivery d on d.event_id=c.event_id and d.recipient='INGESTION_RUNTIME'
         left join ouf_onboarding.row_live_decision live on live.event_id=c.event_id
         where c.bundle_ref=:ref and c.tenant_id=:t and c.source_id=:s
           and (c.stream='PUBLISH:'||c.bundle_ref or
@@ -198,15 +200,24 @@ public class RowIngestionDecision {
     for (var proof:proofs) if (attest.isAfter(Instant.parse(proof.get("expiresAt").asText()))) throw new SecurityException();
     var last=new HashMap<String,Boolean>();
     var versions=new HashMap<String,Long>();
+    var numbers=new HashMap<String,Long>();
+    var acknowledged=new HashMap<String,Long>();
     for (var row:history) {
       String name=(String)row.get("producer");
       var stream=events.withArray(name);
       long version=((Number)row.get("authority_version")).longValue();
       long sequence=((Number)row.get("sequence")).longValue();
       boolean allowed=(boolean)row.get("allowed");
-      if (sequence!=stream.size()+1 || version<=versions.getOrDefault(name,0L)
+      if (sequence!=numbers.getOrDefault(name,0L)+1 || version<=versions.getOrDefault(name,0L)
           || row.get("fresh_until")==null || row.get("withdrawal_head")==null) throw new SecurityException();
+      numbers.put(name,sequence);
       versions.put(name,version);
+      if (Boolean.TRUE.equals(row.get("acknowledged"))) {
+        if (sequence!=acknowledged.getOrDefault(name,0L)+1) throw new SecurityException();
+        acknowledged.put(name,sequence);
+      } else if (sequence!=acknowledged.getOrDefault(name,0L)+1) throw new SecurityException();
+      // The proof needs the current head even if the whole stream has already been acknowledged.
+      stream.removeAll();
       var entry=stream.addObject().put("eventId",row.get("event_id").toString()).put("tenant",tenant)
           .put("sourceId",source).put("sequence",sequence).put("version",version).put("revoked",!allowed)
           .put("effectiveAt",((java.sql.Timestamp)row.get("effective_at")).toInstant().toString());

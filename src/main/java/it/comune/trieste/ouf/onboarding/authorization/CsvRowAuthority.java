@@ -50,6 +50,10 @@ final class CsvRowAuthority extends PolicyRowAuthority {
   }
 
   @Override public ReadProof read(PrincipalContext actor,String source,String ref) {
+    return read(actor,source,ref,null);
+  }
+
+  ReadProof read(PrincipalContext actor,String source,String ref,UUID practice) {
     String tenant=actor.tenantId();
     if(ref==null || ref.isBlank() || !actor.scopes().equals(Set.of(CsvExecutionRule.READ))) throw new SecurityException();
     var consent=db.sql("""
@@ -57,12 +61,15 @@ final class CsvRowAuthority extends PolicyRowAuthority {
             join ouf_onboarding.approval_challenge c on c.challenge_id=x.challenge_id and c.status='CONFIRMED'
             join ouf_onboarding.approval_decision d on d.challenge_id=x.challenge_id and d.decision='APPROVE'
             where p.tenant_id=:t and p.source_id=:s and x.incident is null
-              and (x.phase='APPROVED' and x.facts is null or x.facts::jsonb#>>'{scope,bundleRef}'=:ref)
+              and c.source_id=p.source_id and c.onboarding_version_id=x.practice_id and d.onboarding_version_id=x.practice_id
+              and (cast(:practice as uuid) is null and x.facts::jsonb#>>'{scope,bundleRef}'=:ref
+                or x.practice_id=:practice and x.phase='APPROVED' and x.facts is null)
               and ouf_onboarding.row_withdrawal_head(:t,:s)=0
               and not exists(select from ouf_authorization.row_iam_revocation where tenant_id=:t and source_id=:s
                 and (closes or principal=:p))
               and not exists(select from ouf_onboarding.row_control_event where tenant_id=:t and source_id=:s and not allowed)
           """).param("t",tenant).param("s",source).param("p",actor.servicePrincipalId()).param("ref",ref)
+        .param("practice",practice,java.sql.Types.OTHER)
         .query((r,i)->Optional.ofNullable(r.getTimestamp(1)).map(java.sql.Timestamp::toInstant))
         .optional().orElseThrow(SecurityException::new);
     var policy=active(tenant);

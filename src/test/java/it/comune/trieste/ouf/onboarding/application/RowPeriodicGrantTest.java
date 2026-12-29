@@ -30,6 +30,48 @@ class RowPeriodicGrantTest {
     }
   }
 
+  @Test void thousandsOfAcknowledgedRenewalsKeepOnlyTheVerifiedHeadsInThePair() {
+    var original=input();
+    var stream=original.history().onboarding();
+    var events=new ArrayList<>(stream);
+    var reads=new ArrayList<>(original.history().authorization());
+    for(int n=2;n<=5000;n++) {
+      var wire=stream.getFirst().wire().deepCopy().put("eventId",new UUID(42,n).toString())
+          .put("sequence",n).put("authorityVersion",10000L+n);
+      events.add(new RowPeriodicControl.Event(wire,true));
+      reads.add(new RowPeriodicControl.Event(reads.getFirst().wire().deepCopy()
+          .put("eventId",new UUID(43,n).toString()).put("sequence",n).put("authorityVersion",20000L+n),true));
+    }
+    var history=new RowPeriodicControl.History(0L,false,events,reads);
+    var draft=RowPeriodicGrant.prepare(new RowPeriodicGrant.Input(original.facts(),original.archive(),original.request(),
+        original.slot(),original.onboardingJob(),original.authorizationJob(),history,original.profile(),original.listChanges()),NOW);
+    var grant=draft.grant();
+    var pair=draft.confirmed(RowPeriodicControl.yes(grant,ONBOARDING),RowPeriodicControl.yes(grant,AUTHORIZATION),NOW);
+    assertEquals(1,pair.at("/grant/events/ONBOARDING").size());
+    assertEquals(5000,grant.at("/events/ONBOARDING/0/sequence").asInt());
+    assertTrue(canonical(pair).getBytes(java.nio.charset.StandardCharsets.UTF_8).length<32768);
+    assertEquals(1,grant.at("/events/AUTHORIZATION").size());
+    assertEquals(5000,grant.at("/events/AUTHORIZATION/0/sequence").asInt());
+    var csv=RowPeriodicControl.csvEvents(original.facts(),obj(original.archive(),"mapping"),history,NOW,null);
+    assertEquals(2,csv.get("ONBOARDING").size()); // The publication id and the current head.
+    assertEquals(1,csv.get("AUTHORIZATION").size());
+    assertEquals(5000,csv.at("/AUTHORIZATION/0/sequence").asInt());
+    events.remove(2000);
+    assertThrows(IllegalArgumentException.class,()->events(original,history));
+  }
+
+  @Test void compactHeadMustFollowTheAcknowledgedNumberAndVersionOfItsOwnStream() {
+    var original=input();
+    var wire=original.history().authorization().getFirst().wire().deepCopy().put("sequence",5001).put("authorityVersion",7000);
+    var history=new RowPeriodicControl.History(0L,false,original.history().onboarding(),
+        List.of(new RowPeriodicControl.Event(wire,true,5000,6999)));
+    assertDoesNotThrow(()->events(original,history));
+    wire.put("sequence",5002);
+    assertThrows(IllegalArgumentException.class,()->events(original,history));
+    wire.put("sequence",5001).put("authorityVersion",6999);
+    assertThrows(IllegalArgumentException.class,()->events(original,history));
+  }
+
   @Test void buildsThreeC8GrantsCommandsAndBothAssents() {
     c8.required("pins").properties().forEach(pin -> {
       JsonNode value=c8;

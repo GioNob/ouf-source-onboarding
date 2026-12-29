@@ -488,6 +488,30 @@ class RowPeriodicRecheckTest {
     });
   }
 
+  @Test void policyShorteningUpdatesBothReadersBeforeTheScheduledCheck() throws Exception {
+    after(1,site->{
+      site.job.run();
+      var end=Instant.now().plusSeconds(600).truncatedTo(ChronoUnit.MICROS);
+      var p=policy(2,I,U);
+      var grants=p.grants().stream().map(g->!READ.equals(g.capabilityId()) || !g.grantId().startsWith("periodic-v1:")?g:
+          new Grant(g.grantId(),g.capabilityId(),g.tenantId(),null,g.servicePrincipalId(),null,g.validFrom(),end)).toList();
+      site.registry.publishAndActivate(new PolicyBundle(p.bundleId(),2,p.publishedAt(),p.capabilities(),grants),"test");
+      site.job.run();
+      assertThat(site.db.sql("select fresh_until from ouf_onboarding.row_control_event where renewal and operation='MAPPING_READ'")
+          .query((r,n)->r.getTimestamp(1).toInstant()).list()).containsExactly(end,end);
+    });
+  }
+
+  @ParameterizedTest @ValueSource(strings={I,U})
+  void removingTheLastSlotIsNotAnIamOutage(String remaining) throws Exception {
+    after(1,site->{
+      site.job.run();
+      site.registry.publishAndActivate(policy(2,remaining),"test");
+      site.job.run();
+      assertThat(site.count("ouf_onboarding.row_control_event where operation='MAPPING_READ' and not allowed")).isOne();
+    });
+  }
+
   @Test void aChangeOfPeriodicClientsDoesNotRequireAnEarlyRenewal() throws Exception {
     after(1,site->{
       var rotated=new Site(site.ds,"next-i","next-u");
@@ -1009,14 +1033,14 @@ class RowPeriodicRecheckTest {
       var grant=issue(restarted).required("grant");
       for (String producer:List.of("ONBOARDING","AUTHORIZATION")) {
         var history=grant.at("/events/"+producer);
-        assertThat(history.size()).isEqualTo(2);
-        assertThat(canonical(history.get(0))).isEqualTo(canonical(site.grant.at("/events/"+producer+"/0")));
+        assertThat(history.size()).isOne();
+        assertThat(history.get(0).required("sequence").asLong()).isEqualTo(2);
         var sent=wire.get(producer);
         for (String field:List.of("eventId","sequence","tenant","sourceId","effectiveAt"))
-          assertThat(canonical(history.get(1).required(field))).isEqualTo(canonical(sent.required(field)));
-        assertThat(history.get(1).required("version").longValue()).isEqualTo(sent.required("authorityVersion").longValue());
-        assertThat(history.get(1).required("scope")).isEqualTo(grant.required("scope"));
-        assertThat(history.get(1).required("revoked").booleanValue()).isFalse();
+          assertThat(canonical(history.get(0).required(field))).isEqualTo(canonical(sent.required(field)));
+        assertThat(history.get(0).required("version").longValue()).isEqualTo(sent.required("authorityVersion").longValue());
+        assertThat(history.get(0).required("scope")).isEqualTo(grant.required("scope"));
+        assertThat(history.get(0).required("revoked").booleanValue()).isFalse();
       }
     });
   }

@@ -87,18 +87,13 @@ final class RowPeriodicAttestations {
         if (now.closed()!=null) return Optional.<RowPeriodicStanding.Held>empty();
         var held=standing.held(key,now,standing.scope(now.id()),readers);
         if (held.isPresent() && request!=null) {
-          var prior=db.sql("""
-              select e.event_id,(d.state='ACK' or d.absent_at is not null)
-                and (i.state='ACK' or i.absent_at is not null)
-                and (d.absent_at is not null or i.absent_at is not null or e.fresh_until<=clock_timestamp()) due
-              from ouf_onboarding.row_control_event e
-              join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP'
-              join ouf_onboarding.row_control_delivery i on i.event_id=e.event_id and i.recipient='INGESTION_RUNTIME'
-              where e.bundle_ref=:r and e.stream=ouf_onboarding.row_read_stream(:r,'INGESTION_RUNTIME')
-              order by e.sequence desc limit 1
-              """).param("r",x.ref()).query().listOfRows().stream().findFirst().orElseThrow(()->new RowPeriodicStanding.Waiting(false));
-          if (Boolean.TRUE.equals(prior.get("due")) &&
-              !registry.renewPeriodicRead((UUID)prior.get("event_id"),readers.ingestion(),key.tenant(),key.source(),x.ref(),
+          var prior=new RowRenewals(db,key.tenant(),key.source(),x.ref()).ingestion()
+              .orElseThrow(()->new RowPeriodicStanding.Waiting(false));
+          var permission=registry.periodicReadUntil(readers.ingestion(),key.tenant(),key.source(),x.ref(),
+              MappingReader.INGESTION_RUNTIME);
+          if (permission.isEmpty()) return Optional.<RowPeriodicStanding.Held>empty();
+          if (RowRenewals.plan(prior,permission,Instant.now(),null,false,true).issue() &&
+              !registry.renewPeriodicRead(prior.event(),readers.ingestion(),key.tenant(),key.source(),x.ref(),
                   MappingReader.INGESTION_RUNTIME,RowRenewals.SKEW)) return Optional.<RowPeriodicStanding.Held>empty();
         }
         return held;
