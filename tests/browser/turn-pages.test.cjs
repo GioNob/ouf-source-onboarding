@@ -167,9 +167,15 @@ for(const name of Object.keys(pages)) test(name+' · stato × comando, tastiera,
   assert.equal(p.calls.filter(c=>c.method!=='GET'&&!c.path.endsWith('/preview')).length,0);
 });
 
+// The page uses the real crypto thread: wait for its effect, not for a number of turns.
+async function until(ready) {
+  const end=performance.now()+10000;
+  while(performance.now()<end && !ready()) await tick();
+}
+
 async function showCsvBeforeConfirmation(p) {
   assert.equal(p.dispatch('submit',p.get('upload')),true);
-  for(let i=0;i<30 && p.write().textContent!=='Conferma e carica';i++) await tick();
+  await until(()=>p.write().textContent==='Conferma e carica');
   assert.equal(p.write().textContent,'Conferma e carica');
   assert.equal(p.get('csvHeader').children[0].textContent,'id');
   assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,0);
@@ -225,7 +231,7 @@ for(const name of Object.keys(pages)) test(name+' · doppio invio e risposta per
   assert.equal(send(),true);
   assert.equal(action.disabled,true);
   assert.equal(send(),false);
-  for(let i=0;i<20 && !reject;i++)await tick();
+  await until(()=>reject);
   assert.ok(reject,'invio atteso');
   const posts=()=>p.calls.slice(start).filter(c=>c.method==='POST'&&!c.csvPreview&&!c.path.endsWith('/preview')).length;
   assert.equal(posts(),1);
@@ -264,7 +270,7 @@ test('la ricevuta del caricamento torna dopo la perdita della risposta',async()=
   });
   await showCsvBeforeConfirmation(p);
   p.dispatch('submit',p.get('upload'));
-  for(let i=0;i<30 && p.session.state!=='finished';i++)await tick();
+  await until(()=>p.session.state==='finished');
   assert.equal(p.get('status').textContent,'File caricato.');
   assert.equal(p.calls.filter(c=>c.csvPreview).length,1);
   assert.equal(p.calls.filter(c=>c.method==='POST'&&!c.csvPreview).length,1);
@@ -287,7 +293,7 @@ test('anche un file scelto senza link di chat ha una ricevuta verificabile',asyn
   });
   await showCsvBeforeConfirmation(p);
   p.dispatch('submit',p.get('upload'));
-  for(let i=0;i<30 && !receipt;i++)await tick();
+  await until(()=>receipt);
   await tick();
   assert.ok(receipt);
   assert.match(p.get('result').textContent,new RegExp(id));

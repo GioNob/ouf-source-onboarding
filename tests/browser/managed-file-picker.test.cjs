@@ -83,7 +83,7 @@ test('la conferma interrotta rilegge lo stesso allegato senza replicare il POST'
         header:{columns:['a'],fingerprint:'sha256:'+'1'.repeat(64),confirmed:reads===4}});
     }};
   runInNewContext(require('./ths-asset.cjs')('managed-file-picker.js').toString(),context);
-  for(let i=0;i<50 && !nodes.status.textContent;i++) await new Promise(resolve=>setImmediate(resolve));
+  for(const end=performance.now()+10000; performance.now()<end && !nodes.status.textContent;) await new Promise(resolve=>setImmediate(resolve));
   await submit({preventDefault(){}});
   assert.equal(writes,1);
   assert.equal(reads,4);
