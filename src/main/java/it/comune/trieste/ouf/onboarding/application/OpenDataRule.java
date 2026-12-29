@@ -201,13 +201,16 @@ final class OpenDataRule {
       var scheme=leaf.at("/codelist/rule/target/schemeIri");
       if(!numeric && !term.has("unit") && !term.has("vocabularyRef") && !scheme.isTextual()) continue;
       var metadata=((ObjectNode)column).putObject("term");
-      metadata.put("revisionId",RowCsvTermPlan.uuid(term.path("revisionId")))
+      var label=text(term,"labelIt",200);
+      require(label.codePoints().noneMatch(Character::isISOControl),INVALID);
+      metadata.put("label",label)
+          .put("revisionId",RowCsvTermPlan.uuid(term.path("revisionId")))
           .put("semanticVersion",RowCsvTermPlan.text(term.path("semanticVersion"),128))
           .put("publicationSetId",RowCsvTermPlan.uuid(set));
       if(numeric) {
-        require(datatype.equals(term.path("datatype").textValue()) && !term.has("vocabularyRef"),INVALID);
+        require(datatype.equals(term.path("datatype").textValue()) && !term.has("vocabularyRef") && term.hasNonNull("unit"),INVALID);
         metadata.put("datatype",datatype);
-        if(term.has("unit")) metadata.set("unit",term.get("unit"));
+        metadata.set("unit",term.get("unit"));
       } else {
         require(!term.has("unit") && !term.has("datatype") && scheme.isTextual()
             && scheme.equals(term.path("vocabularyRef")) && ValueReader.DATATYPES.get("concept").equals(datatype),INVALID);

@@ -48,7 +48,7 @@ public final class RowCsvTermPlans {
     boolean review=allowed(actor,"review");
     boolean propose=!namespace.isBlank() && !owner.isBlank() && !authority.isBlank() && allowed(actor,"propose")
         && allowed(actor,"review.prepare") && allowed(actor,"approval.request") && allowed(actor,"proposal.read");
-    return new Rights(allowed(actor,"search"),propose,review,review && allowed(actor,"approve")
+    return new Rights(review && allowed(actor,"search"),propose,review,review && allowed(actor,"approve")
         && allowed(actor,"publish"),review && allowed(actor,"reject"));
   }
 
@@ -83,7 +83,7 @@ public final class RowCsvTermPlans {
     long v=p.get("version").asLong();
     tx.executeWithoutResult(status->{
       var current=csv.termContext(actor,context.challenge(),true);
-      if(!ended(p) || p.has("decisionRef")) matches(p,current);
+      if(!ended(p) || p.has("decisionProof") && !p.has("detached")) matches(p,current);
       var old=latest(context.practice());
       require(v==old.get("version").asLong(),CHANGED);
       boolean insert=v==0 || ended(old);
@@ -106,11 +106,14 @@ public final class RowCsvTermPlans {
 
   private static ObjectNode view(ObjectNode p,Rights r) {
     var out=p.deepCopy().retain("planId","version","state","reason","attempt","retryAt","expiresAt","hash",
-        "replacementChallengeId","choice","alertOpen","busyUntil");
+        "replacementChallengeId","choice","alertOpen","busyUntil","reconfirm","correction","pendingDuplicate","publishedDuplicates");
+    if(p.at("/problem/fittingItemCount").isInt()) out.set("fittingItemCount",p.at("/problem/fittingItemCount"));
+    if(!leased(p) && p.has("reason") && !p.has("meaningTargets") && (state(p)==REFRESHING
+        || state(p)==PUBLISHING && !p.has("sent"))) out.put("canDetach",true);
     if(p.has("meaningTargets") && !ended(p)) out.put("awaitingCsv",true);
-    if(p.has("decisionRef") && "APPROVED".equals(p.path("choice").asText())) out.put("published",true);
+    if(p.has("decisionProof") && "APPROVED".equals(p.path("choice").asText())) out.put("published",true);
     if(p.has("challenge")) out.set("originalChallenge",p.get("challenge"));
-    if(!ended(p) && p.has("columns")) out.set("columns",p.get("columns"));
+    if((!ended(p) || p.has("correction")) && p.has("columns")) out.set("columns",p.get("columns"));
     int completed=0;
     for(var item:p.get("items")) if(item.has("added")) completed++;
     return out.put("contract",CONTRACT).put("itemCount",p.get("items").size()).put("completedCount",completed)
@@ -123,12 +126,16 @@ public final class RowCsvTermPlans {
     require(ordinal>=0 && "VALUE".equals(c.columns().path(ordinal).path("use").asText()),INVALID);
   }
 
-  private static JsonNode search(Gateway g,String domain,String query) {
+  static JsonNode search(Gateway g,String domain,String query) {
     var found=g.search(text(JSON.valueToTree(query),256),domain);
     var hits=found.isArray()?found:found.path("items");
     require(hits.isArray() && hits.size()<=100,INVALID);
     var ids=new LinkedHashSet<String>();
-    for(var hit:hits) ids.add(uuid(hit.path("revisionId")));
+    for(var hit:hits) {
+      var revision=hit.has("revision_id")?hit.get("revision_id"):hit.path("revisionId");
+      require(!hit.has("revisionId") || revision.equals(hit.get("revisionId")),INVALID);
+      ids.add(uuid(revision));
+    }
     if(ids.isEmpty()) return JSON.createArrayNode();
     var page=g.published(List.copyOf(ids));
     require(page.path("missing").isArray() && page.get("missing").isEmpty() && page.path("terms").size()==ids.size(),INVALID);
@@ -144,20 +151,16 @@ public final class RowCsvTermPlans {
     return results;
   }
 
-  static ObjectNode reuse(ObjectNode input,TermContext c,Gateway g) {
+  static ObjectNode reuse(ObjectNode input,TermContext c) {
     fields(input,"contract","requestId","expectedVersion","ordinal","revisionId","refresh");
     require(input.path("ordinal").isInt() && input.path("refresh").isBoolean() && input.get("refresh").booleanValue(),INVALID);
     int ordinal=input.get("ordinal").intValue();
     column(c,ordinal);
     var revision=uuid(input.path("revisionId"));
-    var page=g.published(List.of(revision));
-    var term=page.at("/terms/0");
+    // Persist the selected revision before the first remote read, including for reuse.
     var p=empty();
-    var item=p.withArray("items").addObject().put("ordinal",ordinal).put("revisionId",revision);
-    item.putObject("create").put("semanticId",text(term.path("semanticId"),2048))
-        .put("semanticVersion",text(term.path("semanticVersion"),128));
+    p.withArray("items").addObject().put("ordinal",ordinal).put("revisionId",revision);
     bind(p,c);
-    targets(p,page);
     move(p,REFRESHING);
     return p;
   }
@@ -181,8 +184,9 @@ public final class RowCsvTermPlans {
     var p=latest(c.practice());
     var r=rights(actor);
     if("get".equals(action)) {
-      if(p.has("since") && Instant.now().isAfter(Instant.parse(p.get("since").asText()).plus(Duration.ofDays(1))))
-        p.put("alertOpen",true);
+      if(!leased(p) && exhausted(p,Instant.now()) && "WAITING".equals(p.path("reason").asText())) stop(p);
+      if(ended(p) && !challenge.toString().equals(p.path("challenge").asText()))
+        p.remove(List.of("correction","pendingDuplicate","publishedDuplicates"));
       if(!ended(p) && p.has("binding") && !p.has("meaningTargets")) {
         try { matches(p,c); }
         catch(IllegalArgumentException changed) { p.put("reason",CONTEXT); }
@@ -212,7 +216,7 @@ public final class RowCsvTermPlans {
       if(body.has("revisionId")) {
         permit(r.search());
         require(!p.has("columns") || ended(p),CHANGED);
-        fresh=reuse(body,c,gateway);
+        fresh=reuse(body,c);
       } else {
         permit(r.propose());
         fresh=prepare(body,c.columns().size(),c.domain(),namespace,owner,authority,
@@ -232,7 +236,12 @@ public final class RowCsvTermPlans {
         require(!body.has("cancel") || !body.has("start") && body.get("cancel").isBoolean() && body.get("cancel").booleanValue(),INVALID);
       }
       if("advance".equals(action) && body.path("cancel").isBoolean() && body.get("cancel").booleanValue()) {
-        require(state(p)!=PUBLISHING && state(p)!=REFRESHING,CHANGED);
+        // Never abandon a decision with an unknown outcome or a queued CSV refresh.
+        require(!p.has("sent") || p.has("decisionProof"),CHANGED);
+        require((state(p)!=PUBLISHING && state(p)!=REFRESHING) || p.has("reason") || !c.editable()
+            || !c.binding().equals(p.path("binding").asText())
+            || !challenge.toString().equals(p.path("challenge").asText()),CHANGED);
+        if(p.has("decisionProof")) p.put("detached",true);
         move(p,CANCELLED);
       } else {
         matches(p,c);
@@ -250,8 +259,21 @@ public final class RowCsvTermPlans {
           require(body.path("start").isBoolean() && body.get("start").booleanValue(),INVALID);
           move(p,PREPARING);
         } else {
-          require(state(p)!=READY && !body.has("start"),CHANGED);
+          require(!body.has("start"),CHANGED);
+          if(state(p)==READY) {
+            require(!Instant.now().isBefore(Instant.parse(p.required("expiresAt").asText())),CHANGED);
+            permit(r.propose() && r.review());
+            RowCsvTermCommands.renew(p);
+            p.put("lastRequest",request).put("lastDigest",digest);
+            save(actor,c,p,null);
+            return view(p,r);
+          }
           if(p.has("reason") && !Set.of("WAITING","LOGIN_REQUIRED","REVIEW_REQUIRED").contains(p.get("reason").asText())) return view(p,r);
+          if(exhausted(p,Instant.now())) {
+            stop(p);
+            save(actor,c,p,null);
+            return view(p,r);
+          }
           if(p.has("retryAt") && Instant.now().isBefore(Instant.parse(p.get("retryAt").asText()))) return view(p,r);
           return run(actor,c,p,r,gateway,request,digest);
         }
@@ -262,11 +284,18 @@ public final class RowCsvTermPlans {
     return view(p,r);
   }
 
+  private static void refused(ObjectNode p,String reason) {
+    if(state(p)==PREPARING && Set.of(INVALID,INCOMPLETE,LIMIT,"CSV_TERM_DUPLICATE").contains(reason)) {
+      move(p,CANCELLED);
+      p.put("correction",reason);
+    } else p.put("reason",reason);
+  }
+
   private ObjectNode run(PrincipalContext actor,TermContext c,ObjectNode p,Rights r,Gateway gateway,String request,String digest) {
     boolean permitted=switch(state(p)) {
       case PREPARING -> r.propose() && (!p.has("submitted") || r.review());
       case PUBLISHING -> "APPROVED".equals(p.path("choice").asText())?r.publish():r.reject();
-      case REFRESHING -> p.has("decisionRef")?r.review():r.search();
+      case REFRESHING -> p.has("decisionProof")?r.review():r.search();
       default -> false;
     };
     p.put("lastRequest",request).put("lastDigest",digest);
@@ -275,32 +304,41 @@ public final class RowCsvTermPlans {
       save(actor,c,p,null);
       return view(p,r);
     }
-    p.put("busyUntil",Instant.now().plusSeconds(120).toString());
+    var now=Instant.now();
+    beginAttempt(p,now);
+    p.put("busyUntil",now.plusSeconds(120).toString());
     save(actor,c,p,null);
     Runnable enqueue=null;
     try {
-      RowCsvTermCommands.step(p,gateway,checkpoint->save(actor,c,checkpoint,null));
+      RowCsvTermCommands.step(p,gateway,checkpoint->{
+        require(leased(checkpoint),CHANGED);
+        save(actor,c,checkpoint,null);
+      });
       if(p.has("meaningTargets")) enqueue=csv.requestTargets(actor,c,(ObjectNode)p.get("meaningTargets"));
+      if(!p.has("repair")) clearWait(p);
+      else p.remove(List.of("retryAt","reason"));
     } catch(Refusal f) {
-      if(f.delay!=null) pause(p,Instant.now(),f.delay);
-      else p.put("reason",f.reason);
+      try {
+        RowCsvTermCommands.reconcile(p,f);
+        if(f.delay!=null) pause(p,Instant.now(),f.delay);
+        else refused(p,f.reason);
+      } catch(IllegalArgumentException invalid) {
+        p.put("reason",RowCsvTermCommands.INTEGRITY);
+      }
     } catch(SecurityException revoked) {
       p.put("reason","REVOKED");
     } catch(RuntimeException failure) {
+      if(CHANGED.equals(failure.getMessage())) throw failure;
       var delay=RowCsvPractice.dependencyDelay(failure);
       if(delay!=null) pause(p,Instant.now(),delay);
       else {
         String code=Objects.toString(failure.getMessage(),"");
-        p.put("reason",Set.of(INVALID,LIMIT,CONTEXT,RowCsvTermCommands.EXPIRED,"CSV_TERM_DUPLICATE").contains(code)?
+        if("SEMANTIC_ID_CONFLICT".equals(code)) code="CSV_TERM_DUPLICATE";
+        refused(p,Set.of(INVALID,LIMIT,CONTEXT,INCOMPLETE,"CSV_TERM_DUPLICATE").contains(code)?
             code:RowCsvTermCommands.INTEGRITY);
       }
     }
-    if(RowCsvTermCommands.EXPIRED.equals(p.path("reason").asText()) && state(p)==PUBLISHING) {
-      // A stale hash has no authority over a successor, even if the group is identical.
-      move(p,READY);
-      p.put("reason",RowCsvTermCommands.EXPIRED);
-      p.remove(List.of("choice","decision","sent"));
-    }
+    if(!leased(p)) throw new IllegalArgumentException(CHANGED);
     p.remove("busyUntil");
     if(enqueue==null) p.remove("meaningTargets");
     save(actor,c,p,enqueue);

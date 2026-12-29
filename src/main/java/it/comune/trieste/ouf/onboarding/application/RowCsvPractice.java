@@ -3576,11 +3576,13 @@ public class RowCsvPractice {
   }
 
   private boolean termPublication(Head h) {
+    // An expired or replaced CSV challenge must not be held open by an older plan.
+    if(h.phase()==Phase.IN_REVIEW && h.expired()) return false;
     return h.meaning()!=null && db.sql("""
         select exists(select from ouf_onboarding.csv_term_plan
-          where practice_id=:p and state in ('PUBLISHING','REFRESHING')
+          where practice_id=:p and challenge_id=:c and state in ('PUBLISHING','REFRESHING')
             and (reason is null or reason in ('WAITING','LOGIN_REQUIRED')))
-        """).param("p",h.id()).query(Boolean.class).single();
+        """).param("p",h.id()).param("c",h.challenge()).query(Boolean.class).single();
   }
 
   Map<String,Object> card(PrincipalContext actor,UUID challenge,UUID id) {

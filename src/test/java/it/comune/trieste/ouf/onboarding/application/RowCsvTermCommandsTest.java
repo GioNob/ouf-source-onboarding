@@ -33,7 +33,11 @@ class RowCsvTermCommandsTest {
         .put("target_content_hash","b".repeat(64)).put("status","OPEN").put("expires_at",Instant.now().plusSeconds(1200).toString());
     boolean submitted;
     int decisions,validations,reads;
-    String lost;
+    String lost,context;
+    ObjectNode batch(String state) {
+      return JSON.createObjectNode().put("kind","REVIEW_BATCH").put("reviewContextRef",context)
+          .put("reviewBatchId",batch).put("version","d".repeat(64)).put("itemCount",group.size()).put("state",state);
+    }
 
     void lose(String op) {
       if(op.equals(lost)) {
@@ -52,30 +56,37 @@ class RowCsvTermCommandsTest {
           if(receipt==null) throw new RowCsvTermCommands.Refusal("PROPOSAL_RECEIPT_NOT_FOUND",null);
           return receipt;
         }
-        if(body.has("reviewContextRef")) return JSON.createObjectNode().put("status","NONE").put("maxItems",100);
+        if(body.has("reviewContextRef")) {
+          context=body.get("reviewContextRef").asText();
+          return batch("NONE").put("maxItems",100);
+        }
         int start=body.get("itemsOffset").intValue();
         assertFalse(body.has("expectedVersion"));
-        var page=JSON.createObjectNode().put("reviewBatchId",batch).put("version",group.size())
-            .put("status",submitted?"UNDER_REVIEW":"COLLECTING");
+        var page=batch(submitted?"UNDER_REVIEW":"COLLECTING").put("itemsOffset",start);
         var items=page.putArray("items");
-        for(int i=start;i<Math.min(start+10,group.size());i++) items.add(group.get(i));
+        for(int i=start;i<Math.min(start+10,group.size());i++) {
+          var member=group.get(i);
+          items.addObject().put("revisionId",member.get("revisionId").asText())
+              .put("itemState",submitted?"UNDER_REVIEW":"COLLECTED").put("rowVersion",4)
+              .set("currentValidationRunId",member.get("validationRunId"));
+        }
         if(start+10<group.size()) page.put("nextItemsOffset",start+10);
         return page;
       }
-      var receipt=JSON.createObjectNode().put("commandKey",key);
+      var receipt=JSON.createObjectNode().put("commandKey",key).put("operation",operation.toUpperCase(Locale.ROOT));
       assertNull(receipts.putIfAbsent(key,receipt));
       var result=receipt.putObject("result");
       if("create".equals(operation)) {
         String revision=id();
         drafts.put(revision,body);
-        result.put("revisionId",revision).put("artifactId",id()).put("status","DRAFT");
-        receipt.put("revisionId",revision).put("rowVersion",3).put("status","DRAFT");
+        result.put("semanticId",body.get("semanticId").asText()).put("revisionId",revision).put("artifactId",id()).put("status","DRAFT");
+        receipt.put("revisionId",revision).put("rowVersion",3).put("state","DRAFT");
       } else if("validate".equals(operation)) {
         assertEquals(3,body.required("expectedRowVersion").asInt());
         String run=id(),revision=body.get("revisionId").asText();
         result.put("validation_run_id",run).put("revision_id",revision).put("validated_row_version",3)
             .put("error_count",0).put("status","PASS");
-        receipt.put("revisionId",revision).put("currentValidationRunId",run).put("rowVersion",4);
+        receipt.put("revisionId",revision).put("currentValidationRunId",run).put("rowVersion",4).put("state","VALIDATED");
         validations++;
       } else {
         operation=body.get("batchAction").asText();
@@ -86,7 +97,7 @@ class RowCsvTermCommandsTest {
           group.add(body.get("item"));
         } else {
           assertTrue(body.path("requireComplete").asBoolean());
-          assertEquals(group.size(),body.get("expectedBatchVersion").intValue());
+          assertEquals("d".repeat(64),body.get("expectedBatchVersion").asText());
           assertEquals(canonical(group),canonical(body.required("expectedItems")));
           submitted=true;
           card.put("itemCount",group.size());
@@ -101,6 +112,9 @@ class RowCsvTermCommandsTest {
             row.set("label_json",d.get("labels"));
           }
         }
+        result=batch(submitted?"UNDER_REVIEW":"COLLECTING");
+        result.putObject("counts").put("underReview",submitted?group.size():0);
+        receipts.put(key,result);
       }
       lose(operation);
       return result;
@@ -111,15 +125,25 @@ class RowCsvTermCommandsTest {
       assertEquals(batch,id);
       assertEquals(group.size(),decision.get("items").size());
       assertEquals(1,++decisions);
+      var result=batch("DECIDED");
+      var outcomes=result.putArray("items");
       for(var row:decision.get("items")) {
         int i=row.get("position").asInt()-1;
         var item=(ObjectNode)card.get("items").get(i);
         assertEquals(item.get("revision_id"),row.get("revisionId"));
         item.set("decision",row.get("decision"));
+        ObjectNode outcome=outcomes.addObject().setAll((ObjectNode)row);
+        if(row.has("comment")) item.set("comment",row.get("comment"));
+        else {
+          result.put("publicationSetId",set).put("manifestHash","f".repeat(64));
+          item.put("publicationSetId",set);
+          outcome.putObject("publication").put("publicationSetId",set).put("semanticId",item.path("semantic_id").asText())
+              .put("semanticVersion","1.0.0").set("revisionId",row.get("revisionId"));
+        }
       }
-      card.put("status","DECIDED").put("decisionRef",id());
+      card.put("status","DECIDED");
       lose("decision");
-      return card;
+      return result;
     }
     public JsonNode search(String query,String domain) { throw new AssertionError(); }
     public JsonNode published(List<String> ids) {
@@ -167,7 +191,7 @@ class RowCsvTermCommandsTest {
     assertEquals(1,remote.decisions);
     assertEquals(19,remote.receipts.size());
     assertNull(remote.lost);
-    assertTrue(p.has("decisionRef"));
+    assertTrue(p.has("decisionProof"));
     var projected=CodelistChatProjection.workflow(Map.of("meaningTargets",targets));
     assertEquals(targets,projected.get("meaningTargets"));
     assertFalse(projected.toString().contains("Riservato"));
@@ -193,7 +217,7 @@ class RowCsvTermCommandsTest {
     var remote=new Semantic();
     remote.lost="create";
     var saved=advance(advance(start(2),remote),remote);
-    remote.receipts.values().iterator().next().put("historicalSnapshot",true).put("ownerStateMustBeRechecked",true);
+    remote.receipts.values().iterator().next().put("state","UNKNOWN").put("historicalSnapshot",true).put("ownerStateMustBeRechecked",true);
     assertThrows(IllegalArgumentException.class,()->advance(saved,remote));
     assertEquals(0,remote.validations);
   }
@@ -209,7 +233,7 @@ class RowCsvTermCommandsTest {
     offers.addObject().put("use","VALUE");
     var context=new RowCsvPractice.TermContext(UUID.randomUUID(),UUID.randomUUID(),3,1,"urn:test:class",
         "c".repeat(64),"binding",offers,true);
-    var p=RowCsvTermPlans.reuse(input,context,remote);
+    var p=RowCsvTermPlans.reuse(input,context);
     assertEquals(REFRESHING,state(p));
     var targets=advance(p,remote).get("meaningTargets");
     assertEquals(revision,targets.at("/columns/0/revisionId").asText());
@@ -227,12 +251,124 @@ class RowCsvTermCommandsTest {
     assertThrows(IllegalArgumentException.class,()->RowCsvPractice.checkTargets(targets,proposed,catalog,context.domain()));
   }
 
+  @Test void acceptOnlyTheCatalogCompletionOfAMissingUnitIri() {
+    var remote=new Semantic();
+    var p=ready(remote,2);
+    var item=remote.card.withObject("/items/0/definition_json/unit");
+    item.put("iri","urn:unit:posti");
+    RowCsvTermCommands.card(p,remote.card,false,Instant.now());
+    item.put("label","altra");
+    assertThrows(IllegalArgumentException.class,()->RowCsvTermCommands.card(p,remote.card,false,Instant.now()));
+  }
+
+  @Test void mixedPageVersionsRestartFromZero() {
+    var remote=new Semantic() {
+      boolean changed;
+      public JsonNode command(String op,String key,ObjectNode body) {
+        var result=super.command(op,key,body);
+        if(changed && body.path("itemsOffset").asInt()==10) ((ObjectNode)result).put("version","e".repeat(64));
+        return result;
+      }
+    };
+    var p=ready(remote,12);
+    remote.changed=true;
+    var refusal=assertThrows(RowCsvTermCommands.Refusal.class,()->RowCsvTermCommands.inspect(p,remote,"UNDER_REVIEW"));
+    assertEquals("SEM_REVIEW_BATCH_CHANGED",refusal.reason);
+    remote.changed=false;
+    assertEquals("d".repeat(64),RowCsvTermCommands.inspect(p,remote,"UNDER_REVIEW"));
+  }
+
+  @Test void wrongOperationDoesNotUnlockACommand() {
+    var remote=new Semantic();
+    remote.lost="create";
+    var saved=advance(advance(start(2),remote),remote);
+    remote.receipts.values().iterator().next().put("operation","VALIDATE");
+    assertThrows(IllegalArgumentException.class,()->advance(saved,remote));
+    assertEquals(1,remote.drafts.size());
+  }
+
+
+  @Test void draftVersionConflictRevalidatesWithoutCreatingAnythingElse() {
+    var remote=new Semantic() {
+      boolean changed;
+      @Override public JsonNode command(String op,String k,ObjectNode body) {
+        if("validate".equals(op) && !changed) {
+          changed=true;
+          receipts.values().stream().filter(r->body.get("revisionId").equals(r.get("revisionId")))
+              .forEach(r->r.put("rowVersion",7));
+          throw new RowCsvTermCommands.Refusal("DRAFT_VERSION_CONFLICT",Duration.ZERO);
+        }
+        if("validate".equals(op) && k.endsWith(":V7.2")) {
+          assertEquals(7,body.get("expectedRowVersion").asInt());
+          var result=(ObjectNode)super.command(op,k,body.deepCopy().put("expectedRowVersion",3));
+          return result.put("validated_row_version",7);
+        }
+        return super.command(op,k,body);
+      }
+    };
+    var p=start(2);
+    for(int i=0;i<7;i++) p=advance(p,remote);
+    var before=p;
+    var refusal=assertThrows(RowCsvTermCommands.Refusal.class,()->RowCsvTermCommands.step(before,remote,cp->{}));
+    RowCsvTermCommands.reconcile(p,refusal);
+    p=advance(restart(p),remote);
+    assertEquals(7,p.at("/items/0/initialVersion").asInt());
+    for(int i=0;i<25 && state(p)!=READY;i++) p=advance(p,remote);
+    assertEquals(READY,state(p));
+    assertEquals(6,remote.drafts.size());
+  }
+
+  @Test void changedSubmissionDropsOnlyTheRejectedIntent() {
+    var remote=new Semantic() {
+      boolean changed;
+      @Override public JsonNode command(String op,String k,ObjectNode body) {
+        if("SUBMIT".equals(body.path("batchAction").asText()) && !changed) {
+          changed=true;
+          throw new RowCsvTermCommands.Refusal("SEM_REVIEW_BATCH_CHANGED",Duration.ZERO,
+              JSON.createObjectNode().put("versionChanged",true));
+        }
+        return super.command(op,k,body);
+      }
+    };
+    var p=start(2);
+    for(int i=0;i<19;i++) p=advance(p,remote);
+    var before=p;
+    var failure=assertThrows(RowCsvTermCommands.Refusal.class,()->RowCsvTermCommands.step(before,remote,cp->{}));
+    RowCsvTermCommands.reconcile(p,failure);
+    assertTrue(p.at("/problem/versionChanged").asBoolean());
+    assertFalse(p.has("pending") || p.has("submission"));
+    p=advance(restart(p),remote);
+    assertTrue(p.get("submitted").asText().endsWith(":S2"));
+    assertEquals(READY,state(advance(p,remote)));
+    assertEquals(6,remote.drafts.size());
+  }
+
+  @Test void notReadyRequiresFreshValidationInsteadOfAPartialCard() {
+    var remote=new Semantic() {
+      @Override public JsonNode command(String op,String k,ObjectNode body) {
+        var result=super.command(op,k,body);
+        if(body.has("itemsOffset")) ((ObjectNode)result.at("/items/1")).put("itemState","NOT_READY");
+        return result;
+      }
+    };
+    var p=start(2);
+    for(int i=0;i<19;i++) p=advance(p,remote);
+    var before=p;
+    var failure=assertThrows(RowCsvTermCommands.Refusal.class,()->RowCsvTermCommands.step(before,remote,cp->{}));
+    assertEquals("SEM_REVIEW_BATCH_ITEMS_NOT_READY",failure.reason);
+    RowCsvTermCommands.reconcile(p,failure);
+    p=advance(restart(p),remote);
+    assertFalse(p.at("/items/1").has("validated"));
+    assertTrue(p.at("/items/1").has("created"));
+    assertFalse(remote.submitted);
+  }
+
   @Test void allPagesBeforeAndAfterSubmission() {
     var remote=new Semantic();
     var p=ready(remote,50);
     assertEquals(54,remote.group.size());
     remote.group.remove(11);
-    assertThrows(IllegalArgumentException.class,()->RowCsvTermCommands.inspect(p,remote,"UNDER_REVIEW"));
+    assertThrows(RowCsvTermCommands.Refusal.class,()->RowCsvTermCommands.inspect(p,remote,"UNDER_REVIEW"));
   }
 
   @ParameterizedTest @ValueSource(strings={"REJECTED","CHANGES_REQUESTED"})
@@ -259,7 +395,9 @@ class RowCsvTermCommandsTest {
       case "definition" -> remote.card.withObject("/items/0/definition_json/unit").put("label","altro");
       case "hash" -> remote.card.put("target_content_hash","c".repeat(64));
     }
-    assertThrows(IllegalArgumentException.class,()->advance(p,remote));
+    if("expiry".equals(condition)) assertEquals(PREPARING,state(advance(p,remote)));
+    else if("hash".equals(condition)) assertEquals(READY,state(advance(p,remote)));
+    else assertThrows(IllegalArgumentException.class,()->advance(p,remote));
     assertEquals(0,remote.decisions);
   }
 }

@@ -19,9 +19,9 @@ final class RowCsvTermPlan {
   private static final Map<State,Set<State>> TRANSITIONS=Map.of(
       State.EDITING,Set.of(State.PREPARING,State.REFRESHING,State.CANCELLED),
       State.PREPARING,Set.of(State.READY,State.CANCELLED),
-      State.READY,Set.of(State.PUBLISHING,State.CANCELLED),
-      State.PUBLISHING,Set.of(State.REFRESHING,State.CANCELLED,State.READY),
-      State.REFRESHING,Set.of(State.DONE),
+      State.READY,Set.of(State.PUBLISHING,State.CANCELLED,State.PREPARING),
+      State.PUBLISHING,Set.of(State.REFRESHING,State.CANCELLED,State.READY,State.PREPARING),
+      State.REFRESHING,Set.of(State.DONE,State.CANCELLED),
       State.DONE,Set.of(),State.CANCELLED,Set.of());
 
   static State state(ObjectNode p) { return State.valueOf(p.required("state").asText()); }
@@ -32,19 +32,35 @@ final class RowCsvTermPlan {
   }
 
   static void clearWait(ObjectNode p) {
-    p.remove(List.of("reason","attempt","retryAt","since","alertOpen"));
+    p.remove(List.of("reason","attempt","retryAt","since","alertOpen","repair"));
   }
 
-  // D-219 v1: keep the original outage and the single notice across page and process restarts.
-  static void pause(ObjectNode p,Instant now,Duration minimum) {
+  // One durable budget per unfinished step, including time spent inside the owner call.
+  static boolean exhausted(ObjectNode p,Instant now) {
+    return p.path("attempt").asInt()>=128 || p.has("since") &&
+        !now.isBefore(Instant.parse(p.get("since").asText()).plus(Duration.ofDays(1)));
+  }
+
+  static void stop(ObjectNode p) {
+    p.put("alertOpen",true).put("reason","RETRY_EXHAUSTED");
+    p.remove("retryAt");
+  }
+
+  static void beginAttempt(ObjectNode p,Instant now) {
+    require(!exhausted(p,now),CHANGED);
     if(!p.has("since")) p.put("since",now.toString());
-    long n=p.path("attempt").asLong();
-    int seconds=new int[]{5,15,60,300,900}[(int)Math.min(n,4)];
+    p.put("attempt",p.path("attempt").asInt()+1);
+  }
+
+  static void pause(ObjectNode p,Instant now,Duration minimum) {
+    int n=p.required("attempt").asInt()-1;
+    if(exhausted(p,now)) { stop(p); return; }
+    int seconds=new int[]{5,15,60,300,900}[Math.min(n,4)];
     long delay=Math.min(900000,seconds*1000L+ThreadLocalRandom.current().nextLong(seconds*200L+1));
     var backoff=Duration.ofMillis(delay);
-    p.put("attempt",n+1).put("reason","WAITING")
-        .put("retryAt",now.plus(minimum.compareTo(backoff)>0?minimum:backoff).toString());
-    if(!now.isBefore(Instant.parse(p.get("since").asText()).plus(Duration.ofDays(1)))) p.put("alertOpen",true);
+    var due=now.plus(minimum.compareTo(backoff)>0?minimum:backoff);
+    if(exhausted(p,due)) { stop(p); return; }
+    p.put("reason","WAITING").put("retryAt",due.toString());
   }
 
   static String uuid(JsonNode n) {
@@ -181,6 +197,7 @@ final class RowCsvTermPlan {
         require(java.net.URI.create(iri).isAbsolute() && "ACTIVE".equals(term.path("status").asText())
             && "PROPERTY".equals(term.path("artifactType").asText()) && iri.equals(item.at("/create/semanticId").asText())
             && version.equals(item.at("/create/semanticVersion").asText())
+            && (!p.has("publicationSetId") || set.equals(p.path("publicationSetId").asText()))
             && (!out.has("publicationSetId") || set.equals(out.get("publicationSetId").asText()))
             && ordinals.add(item.get("ordinal").intValue()),INVALID);
         out.put("publicationSetId",set);

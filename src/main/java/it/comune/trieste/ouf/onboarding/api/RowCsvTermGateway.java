@@ -35,12 +35,44 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
     if(status==401) return new Refusal("LOGIN_REQUIRED",null);
     if(status==403) return new Refusal("REVOKED",null);
     if(status==404 && "PROPOSAL_RECEIPT_NOT_FOUND".equals(code)) return new Refusal(code,null);
-    if(status==409 && Set.of("PROPOSAL_RECONCILE_REQUIRED","SEM_REVIEW_BATCH_ALREADY_DECIDED").contains(code))
-      return new Refusal(code,Duration.ZERO);
-    if(status==409 && Set.of("IDEMPOTENCY_KEY_REUSE","SEMANTIC_ID_CONFLICT","SEM_REVIEW_BATCH_CHANGED").contains(code)
-        || status==412 && "SEM_REVIEW_BATCH_STALE_CARD".equals(code)) return new Refusal(code,null);
+    if(status==409 && "SEMANTIC_ID_CONFLICT".equals(code)) return new Refusal("CSV_TERM_DUPLICATE",null);
+    if(status==409 && "IDEMPOTENCY_KEY_REUSE".equals(code)) return new Refusal(code,null);
+    if(status==409 && Set.of("PROPOSAL_RECONCILE_REQUIRED","SEM_REVIEW_BATCH_ALREADY_DECIDED",
+        "APPROVAL_CHALLENGE_NOT_OPEN","SEM_REVIEW_BATCH_CHANGED","SEM_REVIEW_BATCH_ALREADY_RESUBMITTED",
+        "SEM_REVIEW_BATCH_NOT_COLLECTING","DRAFT_VERSION_CONFLICT","CURRENT_GREEN_VALIDATION_REQUIRED",
+        "SEM_REVIEW_BATCH_ITEMS_NOT_READY").contains(code)
+        || status==412 && Set.of("SEM_REVIEW_BATCH_STALE_CARD","DRAFT_VERSION_CONFLICT").contains(code)
+        || status==422 && Set.of("SEM_REVIEW_BATCH_ITEMS_NOT_READY","CURRENT_GREEN_VALIDATION_REQUIRED").contains(code))
+      return new Refusal(code,Duration.ofSeconds(RowRetry.hint(List.of(after),Instant.now())));
+    if((status==409 || status==422) && "SEM_REVIEW_BATCH_ENUM_INCOMPLETE".equals(code))
+      return new Refusal("CSV_TERM_VALUES_INCOMPLETE",null);
     if(status==422) return new Refusal("SEM_REVIEW_BATCH_TOO_LARGE".equals(code)?"CSV_TERM_GROUP_LIMIT":"CSV_TERM_INCOMPATIBLE",null);
     return new Refusal("CSV_TERM_INTEGRITY",null);
+  }
+
+  // Never journal the error text, headers or arbitrary owner fields.
+  static ObjectNode details(JsonNode problem) {
+    var out=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    if(problem.path("versionChanged").isBoolean()) out.set("versionChanged",problem.get("versionChanged"));
+    var count=problem.path("fittingItemCount");
+    if(count.isInt() && count.intValue()>=0 && count.intValue()<=100) out.set("fittingItemCount",count);
+    if(identifier(problem.path("successorBatchId"))) out.set("successorBatchId",problem.get("successorBatchId"));
+    for(var key:List.of("missingItems","extraItems")) {
+      var rows=problem.path(key);
+      if(!rows.isArray() || rows.size()>100) continue;
+      var safe=out.putArray(key);
+      for(var row:rows) {
+        var v=row.path("expectedRowVersion");
+        if(identifier(row.path("revisionId")) && identifier(row.path("validationRunId"))
+            && v.isIntegralNumber() && v.canConvertToLong() && v.longValue()>=0)
+          safe.add(((ObjectNode)row).deepCopy().retain("revisionId","validationRunId","expectedRowVersion"));
+      }
+    }
+    return out;
+  }
+
+  private static boolean identifier(JsonNode n) {
+    return n.isTextual() && n.asText().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}");
   }
 
   private JsonNode call(String path,String key,ObjectNode body) {
@@ -52,9 +84,12 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
       var reply=WorkflowThsApi.send(http,json,builder,bearer,Duration.ofSeconds(5));
       int status=reply.statusCode();
       if(status<200 || status>=300) {
-        String code="";
-        try { code=json.readTree(reply.body()).path("code").asText(""); } catch(IOException ignored) { }
-        throw failure(status,code,reply.retryAfter());
+        JsonNode problem=json.createObjectNode();
+        try { problem=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+            DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(reply.body()); } catch(IOException ignored) { }
+        if(problem==null) problem=json.createObjectNode();
+        var error=failure(status,problem.path("code").asText(""),reply.retryAfter());
+        throw new Refusal(error.reason,error.delay,details(problem));
       }
       return json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
           DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(reply.body());
