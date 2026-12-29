@@ -17,6 +17,10 @@ import org.springframework.stereotype.Service;
 @Service
 @ConditionalOnProperty(name="ouf.onboarding.row-model.enabled", havingValue="true")
 public class RowModelService {
+  public static void csvAbstention(IllegalArgumentException failure,Map<String,Object> out) {
+    if (failure instanceof CodelistPractice.Abstention refusal && refusal.csv!=null) out.put("csvPractice",refusal.csv);
+  }
+
   public static final String PREPARE = "ouf.source.api.prepare";
   public static final String READ = "ouf.source.api.read";
   public static final String REVIEW = "ouf.onboarding.configuration.write";

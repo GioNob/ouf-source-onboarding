@@ -1335,12 +1335,15 @@
   const csvMessage=text=>text?.replace(/ (Codice |e comunica il codice )LOT_INSTALL_HELD(?::[A-Z_]+)?\.$/,
     (_,prefix)=>prefix==='Codice '?'':'.');
   const csvStopped=state=>['HELD','BLOCKED'].includes(state);
-  function csvOutcome(card,article) {
+  function csvOutcome(card,article,session) {
     const section=element('section','',article);
     section.id='csv-outcome';
     section.setAttribute('role','status');
     const state=element('strong','',section), reason=element('p','',section), decision=element('p','',section);
     const totals=element('p','',section);
+    const anomaly=element('p','',section);
+    const proceed=element('button','',section);
+    proceed.type='button';
     const link=article.publishedLink=element('a','',section);
     link.hidden=true;
     const large=card.capacity;
@@ -1364,6 +1367,34 @@
         ? 'Righe entrate: '+rowCounts.entered+' · ferme: '+rowCounts.held+' · identiche: '+(rowCounts.codes?.['!IDENTICAL_COPY'] || 0) : '';
       if (totals.textContent!==counts) totals.textContent=counts;
       totals.hidden=!counts;
+      const pending=onboardingState==='VISIBLE' && progress?.anomalyReviewPending===true;
+      proceed.hidden=anomaly.hidden=!pending;
+      proceed.textContent=pending?'Prosegui con i dati pubblicati':'';
+      if (pending) {
+        const {revision,version:expectedVersion,outcomeReceiptRef}=progress;
+        const names=progress.loadOutcome.anomalyOrdinals.map(i=>card.rowModel.source.projection.header[i]);
+        anomaly.textContent=(names.length?'Colonne con anomalie: '+names.join(', ')+'. ':'')+
+          'Puoi proseguire senza modificare i dati pubblicati. I dubbi sui vocabolari restano da decidere.';
+        proceed.onclick=async()=>{
+          if (proceed.disabled) return;
+          proceed.disabled=true;
+          try {
+            const response=await ThsSession.fetch('api/'+card.challenge_id+'/continue-visible',{
+              method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',[session.csrfHeader]:session.csrfToken},
+              body:JSON.stringify({expectedVersion,revision,outcomeReceiptRef})});
+            if (!response.ok) throw await ownerError(response);
+            const saved=await response.json();
+            if (saved.practiceRef!==progress.onboardingVersionId || saved.revision!==revision ||
+                saved.outcomeReceiptRef!==outcomeReceiptRef || saved.anomalyReviewPending!==false) throw new Error();
+            proceed.hidden=true;
+            anomaly.textContent='Scelta registrata. Torna alla chat per proseguire dalla stessa revisione.';
+          } catch (error) {
+            anomaly.textContent=error.code==='CSV_FILE_CHANGED'?
+              'Il file è cambiato. Questa revisione richiede il file originale.':
+              'Scelta non verificata. Riapri la scheda per controllare lo stato prima di proseguire.';
+          }
+        };
+      }
       if (/^https?:\/\//.test(publishedDataUrl)) {
         link.href=publishedDataUrl;
         if (link.hidden) link.textContent='Apri i tuoi dati pubblicati';
@@ -3234,7 +3265,7 @@
       return;
     }
     if (card.fileExpiry) element('p',card.fileExpiry.note,article).className = card.fileExpiry.phase === 'NOTICE' ? 'warnings' : '';
-    if (card.csvPractice) csvOutcome(card,article);
+    if (card.csvPractice) csvOutcome(card,article,response);
     const replacement=card.csvPractice && card.listVersion ? listVersion(card,article) : null;
     if (semantic) semanticSummary(card, article);
     else if (card.reviewSnapshot) reviewCard(card,article,flags);
@@ -3639,6 +3670,11 @@
         if (readinessAction) item.needsRefresh = true;
         const response = await ThsSession.fetch(`api/${encodeURIComponent(id)}/${operation}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', [item.csrfHeader]: item.csrfToken }, body: JSON.stringify(body) });
         if (!response.ok) {
+          const conflict=card.csvPractice && response.status===409?await ownerError(response):null;
+          if (conflict?.code==='CSV_FILE_CHANGED') {
+            item.stale=true;
+            return status('Il file è cambiato. Questa revisione richiede il file originale.',true);
+          }
           if (card.meaningReview) {
             if (response.status===403) return stopMeaning(item,meaningJob(item));
             if (meaningInvalid(response)) {
@@ -3647,7 +3683,7 @@
               return meaningStatus(item,'Controlla e correggi le scelte prima di riprovare.',true);
             }
             if (meaningTemporary(response)) return reconcileMeaningDecision(item,response);
-            const failure=await ownerError(response);
+            const failure=conflict || await ownerError(response);
             if (failure.linksChanged) {
               meaningJob(item).linksChanged=true;
               return readMeaning(item);
@@ -3658,7 +3694,7 @@
             }
             return reconcileMeaningDecision(item,response,failure.replacementChallengeId);
           }
-          const error = await ownerError(response);
+          const error = conflict || await ownerError(response);
           if (staleError(error)) item.stale = true;
           if (error.linksChanged) {
             // An approval has no open choice left: only the limit of the consent is not in the card.

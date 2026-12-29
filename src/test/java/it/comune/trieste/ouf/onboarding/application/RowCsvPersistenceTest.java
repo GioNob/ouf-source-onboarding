@@ -36,6 +36,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
     "ouf.authorization.ths.public-origin=https://example.invalid"})
 class RowCsvPersistenceTest {
   @Autowired JdbcClient db;
+  @Autowired org.springframework.beans.factory.config.AutowireCapableBeanFactory beans;
+  @Autowired OnboardingService onboarding;
   @Autowired ManagedFileService files;
   @Autowired RowCsvPractice csv;
   @Autowired RowCsvExecution configured;
@@ -2159,6 +2161,93 @@ class RowCsvPersistenceTest {
   private JsonNode told() { return JSON.valueToTree(csv.read(user,id,scope.practiceRef()).get("rowOutcome")); }
 
   /** The good rows of a file with defects reach the candidate, and the plan that was approved is the one proposed. */
+  // New service and recovery, same persisted records. Drop all cached file readings.
+  private RowCsvPractice restartedPractice() {
+    var service=new RowCsvPractice(db,transactions,files,onboarding,semantic,archive,grants,
+        new SourceApiRecovery(db,transactions,grants),storage);
+    beans.autowireBean(service);
+    org.springframework.test.util.ReflectionTestUtils.setField(service,"execution",
+        org.springframework.test.util.ReflectionTestUtils.getField(csv,"execution"));
+    org.springframework.test.util.ReflectionTestUtils.setField(service,"readings",RowCsvReadings.none());
+    org.springframework.test.util.ReflectionTestUtils.setField(service,"columnAccess",
+        org.springframework.test.util.ReflectionTestUtils.getField(csv,"columnAccess"));
+    return service;
+  }
+
+  private ObjectNode resume(RowCsvPractice service,JsonNode reply) {
+    var args=reply.requiredAt("/resume/arguments");
+    var out=CodelistChatProjection.workflow(service.read(user,args.required("sourceId").asText(),
+        UUID.fromString(args.required("onboardingVersionId").asText())));
+    for (String field:List.of("sourceId","practiceRef","revision","profileHash","basisHash","receiptRef"))
+      assertThat(out.required(field)).as(field).isEqualTo(reply.required(field));
+    return out;
+  }
+
+  private void changedFile(Runnable decide) {
+    String ref="object://staging/"+asset;
+    var original=store.get(ref);
+    var changed=original.clone();
+    changed[changed.length-2]^=1;
+    when(store.get(ref)).thenReturn(changed);
+    try {
+      assertThatThrownBy(decide::run).isInstanceOfSatisfying(DomainFailure.class,failure->{
+        assertThat(failure.code()).isEqualTo("CSV_FILE_CHANGED");
+        assertThat(failure.getMessage()).contains("file originale");
+      });
+    } finally { when(store.get(ref)).thenReturn(original); }
+  }
+
+  @Test @Tag("columnAccess") @Tag("waitingRows") void partialQuarantineContinuesAfterRestart() {
+    controlledCard();
+    var before=CodelistChatProjection.workflow(csv.read(user,id,scope.practiceRef()));
+    assertThat(before.at("/rowOutcome/status").asText()).isEqualTo("PARTIAL");
+    assertThat(before.path("challengeStatus").asText()).isEqualTo("CREATED");
+    var practice=UUID.fromString(before.required("practiceRef").asText());
+    var challenge=UUID.fromString(java.net.URI.create(before.requiredAt("/next/human/reviewUrl").asText()).getQuery().substring(10));
+    var fresh=restartedPractice();
+    var page=fresh.card(human,challenge,practice);
+    assertThat(page.get("lockVersion")).isEqualTo(before.get("version").asInt());
+    var command=approval(Map.of("configurationHash",page.get("configuration_hash"),"version",page.get("lockVersion")));
+    Runnable approve=()->fresh.decide(human,challenge,practice,"confirm",command,"test");
+    changedFile(approve);
+    assertThat(resume(fresh,before).path("challengeStatus").asText()).isEqualTo("CREATED");
+    approve.run();
+    var after=resume(restartedPractice(),before);
+    assertThat(after.path("challengeStatus").asText()).isEqualTo("CONFIRMED");
+    assertThat(after.at("/next/action").asText()).isEqualTo("POLL");
+    assertThatThrownBy(approve::run).isInstanceOf(DomainFailure.class);
+    assertThat(count("csv_execution")).isOne();
+  }
+
+  private void visibleAnomaliesContinueAfterRestart() {
+    var before=CodelistChatProjection.workflow(csv.read(user,id,scope.practiceRef()));
+    assertThat(before.at("/loadOutcome/hasUnreadable").asBoolean()).isTrue();
+    assertThat(before.path("terminal").asBoolean()).isFalse();
+    assertThat(before.path("challengeStatus").asText()).isEqualTo("CONFIRMED");
+    var practice=UUID.fromString(before.required("practiceRef").asText());
+    var challenge=UUID.fromString(java.net.URI.create(before.required("reviewUrl").asText()).getQuery().substring(10));
+    var fresh=restartedPractice();
+    var page=JSON.<JsonNode>valueToTree(fresh.card(human,challenge,practice)).required("progress");
+    int version=page.required("version").asInt(), revision=page.required("revision").asInt();
+    var lot=UUID.fromString(page.required("outcomeReceiptRef").asText());
+    assertThatThrownBy(()->fresh.continueVisible(user,challenge,practice,version,revision,lot)).isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->fresh.continueVisible(human,challenge,practice,version,revision+1,lot)).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->fresh.continueVisible(human,challenge,practice,version,revision,UUID.randomUUID())).isInstanceOf(DomainFailure.class);
+    Runnable proceed=()->fresh.continueVisible(human,challenge,practice,version,revision,lot);
+    changedFile(proceed);
+    assertThat(count("csv_anomaly_review")).isZero();
+    proceed.run();
+    var next=restartedPractice();
+    next.continueVisible(human,challenge,practice,version,revision,lot);
+    assertThat(count("csv_anomaly_review")).isOne();
+    var after=resume(next,before);
+    for (String field:List.of("outcomeReceiptRef","publicationRef","loadOutcome","challengeStatus"))
+      assertThat(after.required(field)).isEqualTo(before.required(field));
+    assertThat(after.required("terminal").asBoolean()).isTrue();
+    assertThat(after.at("/next/action").asText()).isEqualTo("DONE");
+    assertThat(after.has("reviewUrl")).isFalse();
+  }
+
   @Test @Tag("columnAccess") @Tag("waitingRows") void goodRowsReachTheCandidateAndTheOthersWait() {
     var review=controlledCard();
     assertThat(outcome().path("entered_rows").asInt()).isEqualTo(5);
@@ -2547,7 +2636,9 @@ class RowCsvPersistenceTest {
 
     // Yes, twice; then no; then yes again. Nothing starts, and a proposal follows the last answer.
     var yes=answer(sheet,true);
+    assertThat(next("actor")).isEqualTo("HUMAN_THS");
     for (int i=0;i<2;i++) assertThat(csv.answerRows(human,practice,yes).toString()).contains("ANSWERED","entered=2");
+    assertThat(next("reasonCode")).isEqualTo("CSV_PROPOSAL_REQUIRED");
     assertThat(List.of(told().get("entered").asInt(),told().get("identicalCopies").asInt(),told().get("held").asInt())).isEqualTo(List.of(2,2,0));
     assertThat(told().at("/questions/0/confirmed").asBoolean()).isTrue();
     assertThatThrownBy(()->csv.answerRows(human,practice,answer(sheet,false))).isInstanceOfSatisfying(DomainFailure.class,
@@ -2874,14 +2965,19 @@ class RowCsvPersistenceTest {
       query.remove(List.of("basis","practiceRef","expectedVersion"));
       query.put("operation","PROPOSE").put("requestHash",hash(JSON.createArrayNode().add("PROPOSE").add(proposal)));
       // Lost before delivery: the owner has no trace, with or without an earlier binding.
-      assertThat(csv.reconcile(user,query)).isEqualTo(JSON.createObjectNode()
-          .put("requestHash",query.get("requestHash").asText()).put("status","UNKNOWN"));
+      var unknown=csv.reconcile(user,query);
+      assertThat(unknown.required("status").asText()).isEqualTo("UNKNOWN");
+      assertThat(unknown.has("practiceRef")).isEqualTo(i>0);
+      var selected=csv.reconcile(user,query.deepCopy().put("practiceRef",scope.practiceRef().toString()));
+      assertThat(selected.required("status").asText()).isEqualTo("UNKNOWN");
+      assertThat(selected.required("revision").asInt()).isEqualTo(i);
+      assertThat(selected.at("/resume/arguments/onboardingVersionId").asText()).isEqualTo(scope.practiceRef().toString());
       var saved=csv.propose(()->user,scope,v,proposal);
       assertThat(csv.open(user,open,"lost-reply")).isEqualTo(opening);
       assertThatThrownBy(()->csv.reconcile(user,query.deepCopy().put("analysisId",UUID.randomUUID().toString())))
           .isInstanceOf(SecurityException.class);
       var receipt=csv.reconcile(user,query);
-      assertThat(receipt.size()).isEqualTo(5);
+      assertThat(receipt.required("basisHash").asText()).isEqualTo(hash(proposal.get("basis")));
       assertThat(receipt.path("requestHash")).isEqualTo(query.get("requestHash"));
       assertThat(receipt.path("status").asText()).isEqualTo("SUCCEEDED");
       assertThat(receipt.path("version").asInt()).isEqualTo(v+2);
@@ -2890,7 +2986,7 @@ class RowCsvPersistenceTest {
       read.remove(List.of("basis","commandKey","expectedVersion"));
       read.put("contract",RowV2.CONTRACT).put("view","ROW_MODEL").set("unitProfileRef",open.get("unitProfileRef"));
       var row=csv.row(user,scope,read);
-      assertThat(row.size()).isEqualTo(10);
+      assertThat(row.required("receiptRef")).isEqualTo(receipt.required("receiptRef"));
       assertThat(row.path("analysisId")).isEqualTo(proposal.get("batchId"));
       assertThat(row.path("model")).isEqualTo(CodelistChatProjection.csvModel(callback(i).get("model"),hash(proposal.get("basis"))));
       assertThat(row.path("evidenceVerified").asBoolean()).isTrue();
@@ -3139,11 +3235,13 @@ class RowCsvPersistenceTest {
     healthy(channel);
     when(store.get(anyString())).thenReturn("altro;contenuto\n1;2\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
     execution(channel).resume();
-    assertThat(incident()).isEqualTo("INVALID");
-    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","HELD");
+    assertThat(incident()).isEqualTo("CONTENT_CHANGED");
+    var stopped=CodelistChatProjection.workflow(restartedPractice().read(user,id,scope.practiceRef()));
+    assertThat(stopped.get("state").asText()).isEqualTo("HELD");
+    assertThat(stopped.at("/next/userMessage").asText()).contains("file originale");
     dueNow();
     execution(channel).resume();
-    assertThat(incident()).isEqualTo("INVALID");
+    assertThat(incident()).isEqualTo("CONTENT_CHANGED");
     // The same run, waiting, with a person's revocation in the meantime.
     db.sql("update ouf_onboarding.csv_execution set incident=null where practice_id=:p").param("p",scope.practiceRef()).update();
     db.sql("""
@@ -6789,7 +6887,7 @@ class RowCsvPersistenceTest {
     assertThat(again).isEqualTo(opened); // The exchange admits no other answer.
     if(!duplicate) {
       assertThat(read).containsEntry("state","PINNED").doesNotContainKey("message");
-      assertThat(((Map<?,?>)read.get("next")).get("reasonCode")).isEqualTo("ROW_MODEL_RECORDED");
+      assertThat(((Map<?,?>)read.get("next")).get("reasonCode")).isEqualTo("CSV_PROPOSAL_REQUIRED");
       return;
     }
     assertDuplicate(read,"PINNED"); // The phase stays the one of the revision. The next step says to stop.
@@ -6973,12 +7071,11 @@ class RowCsvPersistenceTest {
     assertThat(before.has("publishedDataUrl")).isFalse();
     byte[] original=RowModelService.csvBytes(before);
     var model=callback(1).required("model");
-    var expected=JSON.createObjectNode().put("analysisId",args.get("batchId").asText())
-        .put("practiceRef",practice.toString()).put("version",9)
-        .put("state",model.at("/result/status").asText()).put("evidenceVerified",true)
-        .put("verifiedReceiptRef",csv.read(user,id,practice).get("receiptRef").toString());
-    expected.set("next",RowSchema.next(JSON.valueToTree(SourceApiConversation.done(
-        "ROW_MODEL_RECORDED","Verifica della tabella.","SUCCEEDED"))));
+    var receipt=(UUID)csv.read(user,id,practice).get("receiptRef");
+    var expected=RowCsvPractice.rowStatus(args.get("batchId").asText(),
+        CsvContinuation.of(practice,source,9,2,hash(proposed),receipt,"CONFIRMED"));
+    expected.put("state",model.at("/result/status").asText()).put("evidenceVerified",true)
+        .put("verifiedReceiptRef",receipt.toString());
     var publicModel=expected.putObject("model");
     for (String key:List.of("contract","analysisId","revision")) publicModel.set(key,proposed.required(key));
     publicModel.putObject("result").put("status","PASS").putObject("binding")
@@ -7441,7 +7538,7 @@ class RowCsvPersistenceTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED","ROUTES"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","BLOCKED","EARLY","LATE","REPLACED","OUTAGE","REJECT","STOPPED","ROUTES","ANOMALIES"})
   void grantReceiptAndPromotionSurviveRestart(String order) throws Exception {
     deliverInstall(false);
     var x=db.sql("select * from ouf_onboarding.csv_execution where practice_id=:p").param("p",scope.practiceRef()).query().singleRow();
@@ -7560,6 +7657,8 @@ class RowCsvPersistenceTest {
       measure.putObject("coverage").put("matched",1).put("matchedRows",2).put("ambiguous",0)
           .put("unmatched",0).put("unmatchedRows",0).put("ambiguousRows",0);
     }
+    if ("ANOMALIES".equals(order)) outcome.withArray("anomalies").addObject()
+        .put("field",source.at("/projection/header/1").asText()).put("code","FORMAT").put("count",1).put("evidenceRef","private");
     outcome.put("outcomeHash",hash(outcome));
     var exchange=new RowExchange(db,grants,new RuntimePublicationEnvelope(JSON,tenant,2097152),"worker-i","worker-u");
     org.springframework.test.util.ReflectionTestUtils.setField(exchange,"csv",worker);
@@ -7827,6 +7926,7 @@ class RowCsvPersistenceTest {
       execution(channel).resume();
     }
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state",blocked?"BLOCKED":"VISIBLE");
+    if ("ANOMALIES".equals(order)) visibleAnomaliesContinueAfterRestart();
     if (blocked) readings("BLOCKED","APPROVED","READINESS_BLOCKED","NONE");
     else readings("VISIBLE","ACTIVE","PUBLICATION_ACTIVE","NONE");
     if ("COMPLETE".equals(order) || blocked) checkPublishedData(blocked);

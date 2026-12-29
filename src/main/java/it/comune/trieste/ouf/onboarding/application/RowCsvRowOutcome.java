@@ -21,8 +21,13 @@ final class RowCsvRowOutcome {
     final ObjectNode summary;
     final String reviewUrl;
 
-    Decision(JsonNode basis,ObjectNode told,String reviewUrl) {
+    final CsvContinuation csv;
+
+    Decision(JsonNode basis,ObjectNode told,String reviewUrl) { this(basis,told,reviewUrl,null); }
+
+    Decision(JsonNode basis,ObjectNode told,String reviewUrl,CsvContinuation csv) {
       super(JSON.getNodeFactory());
+      this.csv=csv;
       setAll(told);
       this.reviewUrl=reviewUrl;
       var header=basis.at("/source/projection/header");

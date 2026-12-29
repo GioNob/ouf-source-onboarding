@@ -349,7 +349,10 @@ public class RowModelApi {
     String capability=readCapability(raw);
     var p=verify(request,raw,capability);
     var args=RowModelService.request(raw).required("Arguments");
-    fields(args,"batchId","analysisId","operation","commandKey","requestHash");
+    if (ManagedOnboardingReviewService.READ.equals(capability) && args.has("practiceRef")) {
+      fields(args,"batchId","analysisId","operation","commandKey","requestHash","practiceRef");
+      id(args.get("practiceRef"));
+    } else fields(args,"batchId","analysisId","operation","commandKey","requestHash");
     id(args.get("analysisId"));
     id(args.get("commandKey"));
     if (ManagedOnboardingReviewService.READ.equals(capability)) {
@@ -451,10 +454,15 @@ public class RowModelApi {
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore()).body(body);
     }
     var abstention=RowModelService.abstention(e);
-    if (abstention.isPresent())
-      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
-          .body(Map.of("code","CODELIST_ABSTAIN",preliminary==null && !java.util.Set.of("ouf.codelist.summary.v2","ouf.codelist.summary.v3").contains(abstention.get().path("contract").asText())?"codelists":"codelistSummaries",List.of(abstention.get()),"next",
-              SourceApiNext.blocked("CODELIST_ABSTAIN","AGENT",List.of(),"Rivedi la proposta e richiedi una nuova verifica.")));
+    if (abstention.isPresent()) {
+      var body=new LinkedHashMap<String,Object>();
+      body.put("code","CODELIST_ABSTAIN");
+      body.put(preliminary==null && !java.util.Set.of("ouf.codelist.summary.v2","ouf.codelist.summary.v3")
+          .contains(abstention.get().path("contract").asText())?"codelists":"codelistSummaries",List.of(abstention.get()));
+      body.put("next",SourceApiNext.blocked("CODELIST_ABSTAIN","AGENT",List.of(),"Rivedi la proposta e richiedi una nuova verifica."));
+      RowModelService.csvAbstention(e,body);
+      return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore()).body(body);
+    }
     if ("CODELIST_REVERIFY_REQUIRED".equals(code))
       return ResponseEntity.unprocessableEntity().cacheControl(CacheControl.noStore())
           .body(Map.of("code",code,"next",SourceApiNext.blocked(code,"AGENT",List.of(),

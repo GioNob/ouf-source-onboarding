@@ -10,6 +10,14 @@ Gli [esempi JSON](../src/test/resources/contract/chatbot/) fissano forme, nomi, 
 * Conservare `state`, `status`, `workflowState`, `reasonCode`, `allowedActions` e `next` quando presenti. Seguire `next.action`, `actor`, `tool`, `arguments`, `human`, scadenze, limiti di attesa e stati terminali. `userMessage` è testo di presentazione. Un comando registrato con `DONE` può avere una verifica ancora in corso o bloccata.
 * Usare solo i campi del tipo di risposta atteso. Fermare il passo dipendente su identità, versione, schema o impronta incoerenti. Evitare di inoltrare contenuti sconosciuti. Un riferimento THS è un collegamento per la persona, non una delega.
 
+## Ripresa della pratica CSV
+
+Dall’apertura in poi gli esiti della pratica espongono `practiceRef` uguale a `onboardingVersionId`, `sourceId`, `profileHash`, `version`, `revision`, `challengeStatus` e `terminal`. La revisione zero è la bozza iniziale. Prima che una proposta sia registrata mancano `basisHash` e `receiptRef`. La prima impronta identifica la proposta pubblica registrata. La ricevuta attesta la verifica della revisione e coincide con `verifiedReceiptRef` nella lettura del modello. Una verifica in corso può non averla ancora. `challengeStatus=NONE` significa che la revisione non ha una conferma. La richiesta di modifiche chiude la conferma con `CANCELLED`.
+
+* Seguire `next`. Se `terminal=false`, conservare anche `resume` e i riferimenti della revisione. Dopo l’intervento indicato, anche dopo un riavvio, eseguire `resume.tool=source.onboarding.read` con i due argomenti forniti. Evitare `LATEST` e non avviare una nuova pratica. Un blocco richiede l’intervento indicato prima della rilettura. Nessuna ripetizione automatica di una decisione.
+* Confrontare pratica, fonte, revisione, profilo, base e ricevuta con quelli conservati, quando presenti. La versione può avanzare dopo una decisione. Una scelta che cambia il piano richiede una nuova verifica esplicita. In caso di discordanza sospendere il passo dipendente. `CSV_FILE_CHANGED` richiede il file originale. L’impronta pubblica del profilo da sola non identifica i byte.
+* Con `terminal=true` la pratica è conclusa. Riferire l’esito e il motivo, senza ripresa. Le letture di solo stato senza mandato e le pagine di profilo precedenti alla pratica non conferiscono facoltà di ripresa.
+
 ## Selettore, profilo e intestazione
 
 | Esempi | Dati e controllo |
@@ -82,7 +90,7 @@ Usare `practiceRef`, `analysisId` UUID, `batchId` di 64 cifre esadecimali minusc
 * Quando abilitate, `meaningOffers` usa `ouf.csv-meaning-offers.v1` con `publicationSetId`, `rowClassRef`, `ruleVersion`, `columns` ordinate. Ogni colonna contiene `ordinal`, `use` (`KEY` o `VALUE`), `complete`, `state` e `options`. Stato `READY` con opzioni, `EMPTY` o `UNKNOWN_HEADING` senza. Una chiave richiede una sola opzione. Massimo cinque per colonna.
 * Ogni opzione contiene `optionId`, `label`, `definition`, `path`, `reasons`, `leaf`, `nodes`, `evidence`. L'insieme delle opzioni deve coprire la scelta proposta per ogni campo incluso, con accesso iniziale `RESTRICTED`. Congelare base e opzioni pubbliche, compreso l'ordine degli array. Ricalcolare gli identificativi dopo ogni modifica al contenuto dell'opzione.
 
-`csv-propose` restituisce pratica, versione, stato e passo successivo. Su esito incerto riconciliare lo stesso comando e `requestHash`. In `csv-reconcile-unknown` lo stato `UNKNOWN` non autorizza una nuova operazione. In `csv-reconcile` controllare `status`, pratica, versione e stato. In `csv-row-wait` attendere la verifica. L'`analysisId` esterno delle risposte `csv-row-*` identifica il batch. L'`analysisId` interno a `model` è l'UUID dell'analisi.
+`csv-propose` restituisce pratica, versione, stato e passo successivo. Su esito incerto riconciliare lo stesso comando e `requestHash`. In `csv-reconcile-unknown` lo stato `UNKNOWN` non autorizza una nuova operazione. Inviare anche il `practiceRef` originale negli argomenti di riconciliazione CSV. Il servizio lo controlla contro il legame registrato oppure verifica proprietario, lettura e mandato della bozza. Per compatibilità, senza selettore e senza legame registrato è disponibile solo l’esito del comando con la sua impronta. Recuperare il selettore dalla richiesta originale prima di proseguire. In `csv-reconcile` controllare `status`, pratica, versione e stato. In `csv-row-wait` attendere la verifica. L'`analysisId` esterno delle risposte `csv-row-*` identifica il batch. L'`analysisId` interno a `model` è l'UUID dell'analisi.
 
 ## Esito della verifica ed errori
 
@@ -107,7 +115,7 @@ Conservare `verifiedReceiptRef`, `evidenceVerified`, `verifiedCatalog`. Controll
 | `KEY_INCOMPLETE` | `CHAT` | Chiedere se la chiave collegata può essere facoltativa. Nessuna alternativa implicita. |
 | `IDENTICAL_ROWS` | `THS` | Lasciare la conferma delle copie alla persona sulla scheda THS. |
 
-Con `CSV_ALL_ROWS_QUARANTINED` e `next.actor=HUMAN` mostrare `reviewUrl` della pratica emesso da Onboarding, anche con `allowedActions=["NONE"]`. In `csv-quarantine-total` il collegamento è associato alla pratica. In `csv-quarantine-partial` seguire la revisione con la sua challenge e scadenza. Nessuna sintesi di URL o domande mancanti. Una risposta senza domande può comunque avere motivi di quarantena.
+Con `CSV_ALL_ROWS_QUARANTINED` e `next.actor=HUMAN_THS` mostrare `reviewUrl` della pratica emesso da Onboarding, anche con `allowedActions=["NONE"]`. In `csv-quarantine-total` il collegamento è associato alla pratica. Dopo la risposta rileggere la bozza e ripresentare la proposta. In `csv-quarantine-partial` seguire la revisione con la sua challenge e scadenza. Approvare il piano invariato mantiene la revisione e avvia il caricamento delle righe ammesse. Modificare le scelte sulle righe comporta la verifica di una nuova revisione. Nessuna sintesi di URL o domande mancanti. Una risposta senza domande può comunque avere motivi di quarantena.
 
 ## Revisione THS e ricostruzione della proposta
 
@@ -126,7 +134,7 @@ In `CHANGES_REQUESTED` trattare `reviewFeedback` separatamente dopo la verifica 
 
 ## Esecuzione e pubblicazione
 
-La visibilità (`state=VISIBLE`) è distinta dall'esito delle singole colonne. Conservare `publicationRef`, `canonicalType` e gli eventuali riferimenti di ricevuta e collegamenti autorizzati. Vedere `csv-visible-anomalies`.
+La visibilità (`state=VISIBLE`) è distinta dall'esito delle singole colonne. Conservare `publicationRef`, `canonicalType` e gli eventuali riferimenti di ricevuta e collegamenti autorizzati. In `csv-visible-anomalies`, `challengeStatus=CONFIRMED` riguarda l’approvazione già consumata. Con `anomalyReviewPending=true` mostrare `reviewUrl` per la decisione separata «Prosegui con i dati pubblicati». Solo la persona nella sessione THS può registrarla. Conservare anche `outcomeReceiptRef`, la ricevuta del lotto. Rileggere la pratica con `resume`. In `csv-visible-reviewed` la stessa pubblicazione ha `anomalyReviewPending=false` e `terminal=true`. La scelta lascia intatti le anomalie, i dati pubblicati e gli eventuali dubbi sui vocabolari di competenza UDP.
 
 Quando disponibile, `loadOutcome` espone `hasExcluded`, `hasAnomalies`, `hasUnreadable`, `hasBlocks` e `hasPending`. Quest'ultimo è sconosciuto senza riepilogo delle decisioni pendenti. Gli array ordinati senza duplicati `anomalyOrdinals`, `unreadableOrdinals`, `pendingOrdinals` identificano rispettivamente le colonne con anomalie, errori di formato e decisioni comprese nel riepilogo dei vocabolari. Le esclusioni di riga e i blocchi di lotto hanno un indicatore globale. Non assegnare loro una colonna dedotta. Una verifica THS separata su un campo senza vocabolario verificato non entra in quel riepilogo. Non dedurre l'assenza di problemi dalla sola pubblicazione o dall'assenza di `loadOutcome`.
 

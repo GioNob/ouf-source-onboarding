@@ -198,12 +198,24 @@ class ChatbotContractTest {
         .at("/keyDecisions/0/code").asText());
   }
 
+  private CsvContinuation draft(JsonNode basis) {
+    return CsvContinuation.of(PRACTICE,basis.required("source"),1,0,null,null,null);
+  }
+
+  private static String publicBasis(JsonNode model) {
+    ObjectNode basis=model.deepCopy();
+    basis.remove("result");
+    basis.set("source",CodelistChatProjection.source(model.required("source")));
+    RowCsvReaderBinding.references(basis);
+    return hash(basis);
+  }
+
   @Test void allMissingHasNoInventedQuestion() throws Exception {
     var basis=new RowCsvAccessTest().basis;
     var csv="sigla,titolo\n,x\n,x\n";
     basis.set("source",csvProofs(csv).source());
     var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
-    var error=RowCsvPractice.allHeld("https://ouf.example",PRACTICE,basis,RowCsvRowOutcome.of(basis.get("plan"),rows));
+    var error=RowCsvPractice.allHeld("https://ouf.example",draft(basis),basis,RowCsvRowOutcome.of(basis.get("plan"),rows));
     JsonNode reply=JSON.valueToTree(ChatbotWire.rejected(error));
     assertEquals("KEY_MISSING",reply.at("/rowOutcome/reasons/0").asText());
     assertTrue(reply.at("/rowOutcome/questions").isEmpty());
@@ -220,7 +232,7 @@ class ChatbotContractTest {
     var basis=new RowCsvAccessTest().basis;
     basis.set("source",source);
     var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
-    var error=RowCsvPractice.betterKey(basis,RowCsvRows.counts(basis.get("plan"),rows.outcome()),rows.better());
+    var error=RowCsvPractice.betterKey(draft(basis),basis,RowCsvRows.counts(basis.get("plan"),rows.outcome()),rows.better());
     JsonNode reply=JSON.valueToTree(ChatbotWire.rejected(error));
     assertEquals("[0]",reply.at("/rowOutcome/questions/0/ordinals").toString());
     assertEquals(1,reply.at("/rowOutcome/questions/0/alternativeOrdinal").asInt(-1));
@@ -242,9 +254,9 @@ class ChatbotContractTest {
     var told=RowCsvRowOutcome.of(basis.get("plan"),rows);
     assertEquals("IDENTICAL_ROWS",told.at("/questions/0/code").asText());
     var url="https://ouf.example/trusted-human/onboarding/?practice="+PRACTICE;
-    var error=RowCsvPractice.allHeld("https://ouf.example",PRACTICE,basis,told);
+    var error=RowCsvPractice.allHeld("https://ouf.example",draft(basis),basis,told);
     JsonNode reply=JSON.valueToTree(ChatbotWire.rejected(error));
-    assertEquals("HUMAN",reply.at("/next/actor").asText());
+    assertEquals("HUMAN_THS",reply.at("/next/actor").asText());
     assertEquals(url,reply.path("reviewUrl").asText());
     assertEquals("IDENTICAL_ROWS",reply.at("/rowOutcome/questions/0/code").asText());
     assertEquals("[0]",reply.at("/rowOutcome/questions/0/ordinals").toString());
@@ -263,7 +275,7 @@ class ChatbotContractTest {
 
   @Test void failedRuleIdentifiesColumn() throws Exception {
     var model=blockedModel();
-    var row=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
+    var row=RowCsvPractice.rowStatus(BATCH,CsvContinuation.of(PRACTICE,model.get("source"),3,1,publicBasis(model),RECEIPT,null));
     RowCsvPractice.verifiedRow(row,model,hash(RowDraft.basis(model)),RECEIPT,null);
     safe(row);
     assertEquals(model.at("/result/rules/0/code"),row.at("/failedRules/0/code"));
@@ -290,12 +302,19 @@ class ChatbotContractTest {
     event.remove("outcomeHash");
     event.put("outcomeHash",hash(event));
     LotOutcome.validate(event,mapping);
-    var out=new LinkedHashMap<String,Object>();
-    var model=JSON.createObjectNode();
-    var header=model.withObject("/source/projection").putArray("header");
-    mapping.get("include").forEach(leaf->header.add(leaf.get("field")));
+    var columns=new ArrayList<String>();
+    mapping.get("include").forEach(leaf->columns.add(leaf.required("field").asText()));
+    var source=csvProofs(String.join(",",columns)+"\n"+String.join(",",Collections.nCopies(columns.size(),CELL))+"\n").source();
+    var model=JSON.createObjectNode().put("revision",1);
+    model.set("source",source);
     model.withObject("/plan").set("leaves",mapping.get("include"));
+    var csv=CsvContinuation.of(PRACTICE,source,5,1,publicBasis(model),RECEIPT,"CONFIRMED");
+    var out=csv.result("APPROVED");
+    out.put("lockVersion",5);
     RowCsvExecution.describe(out,"VISIBLE",event.at("/lot/scope"),event,model);
+    out.put("outcomeReceiptRef",id("lot-receipt"));
+    CsvContinuation.anomalies(out,"https://ouf.example/trusted-human/onboarding/?challenge="+id("challenge"),false);
+    CsvContinuation.finish(out,CsvPracticeState.PUBLISHED);
     JsonNode reply=JSON.valueToTree(ChatbotWire.workflow("review-read",CsvPracticeState.PUBLISHED.observe(out)));
     assertTrue(reply.at("/loadOutcome/hasUnreadable").asBoolean());
     assertTrue(reply.at("/loadOutcome/hasExcluded").asBoolean());
@@ -303,7 +322,105 @@ class ChatbotContractTest {
     assertEquals("[2]",reply.at("/loadOutcome/unreadableOrdinals").toString());
     assertEquals("[1]",reply.at("/loadOutcome/pendingOrdinals").toString());
     assertFalse(reply.toString().contains("restricted-proof"));
+    CsvContinuation.anomalies(out,"",true);
+    out.remove("reviewUrl");
+    out.put("next",SourceApiConversation.done("CSV_VISIBLE","I dati sono consultabili.","SUCCEEDED"));
+    CsvContinuation.finish(out,CsvPracticeState.PUBLISHED);
+    var done=example("csv-visible-reviewed",ChatbotWire.workflow("review-read",CsvPracticeState.PUBLISHED.observe(out)));
+    for (var field:List.of("practiceRef","revision","basisHash","receiptRef","outcomeReceiptRef","loadOutcome"))
+      assertEquals(reply.required(field),done.required(field));
     return reply;
+  }
+
+  @Test void everyDeclaredCsvOutcomeCanContinueOrIsExplicitlyFinal() throws Exception {
+    // All other csv-*.json files are outcomes. Adding an example cannot silently skip this test.
+    var inputs=Set.of("csv-columns-0","csv-columns-2","csv-destinations","csv-job","csv-profile","csv-header-pending",
+        "csv-unit-0","csv-unit-2","csv-units","csv-pin","csv-pin-keys","csv-pin-typed","csv-source","csv-source-typed",
+        "csv-proposal-typed");
+    try (var files=Files.newDirectoryStream(CONTRACT,"csv-*.json")) {
+      for (Path path:files) {
+        String name=path.getFileName().toString().replace(".json","");
+        if (inputs.contains(name)) continue;
+        var reply=JSON.readTree(Files.readString(path));
+        assertTrue(reply.path("terminal").isBoolean(),name);
+        var next=RowSchema.next(reply.required("next"));
+        if (reply.path("terminal").booleanValue()) {
+          assertFalse(reply.has("resume"),name);
+          assertEquals("DONE",next.path("action").asText(),name);
+          assertTrue(next.path("outcome").isTextual(),name);
+          continue;
+        }
+        assertNotEquals("DONE",next.path("action").asText(),name);
+        if (name.equals("csv-reconcile-unknown")) {
+          assertEquals("UNKNOWN",reply.path("status").asText());
+          assertEquals("CSV_COMMAND_UNKNOWN",next.path("reasonCode").asText());
+          assertTrue(reply.path("requestHash").asText().matches("sha256:[0-9a-f]{64}"));
+          assertEquals(0,reply.required("revision").asInt());
+        }
+        var resume=RowSchema.next(reply.required("resume"));
+        assertEquals("CALL_TOOL",resume.path("action").asText(),name);
+        assertEquals("source.onboarding.read",resume.path("tool").asText(),name);
+        assertEquals(reply.required("sourceId"),resume.requiredAt("/arguments/sourceId"),name);
+        assertEquals(reply.required("onboardingVersionId"),resume.requiredAt("/arguments/onboardingVersionId"),name);
+        assertEquals(reply.required("practiceRef"),reply.get("onboardingVersionId"),name);
+        UUID.fromString(reply.get("practiceRef").asText());
+        assertTrue(reply.path("version").asInt()>0 && reply.path("revision").asInt(-1)>=0,name);
+        assertTrue(reply.path("profileHash").asText().matches("sha256:[0-9a-f]{64}"),name);
+        assertFalse(reply.path("challengeStatus").asText().isBlank(),name);
+        if (reply.path("revision").asInt()>0) {
+          assertTrue(reply.path("basisHash").asText().matches("sha256:[0-9a-f]{64}"),name);
+          if (!"VERIFYING".equals(reply.path("state").asText())) UUID.fromString(reply.required("receiptRef").asText());
+        }
+        if (reply.has("verifiedReceiptRef")) assertEquals(reply.get("verifiedReceiptRef"),reply.get("receiptRef"),name);
+        if (reply.has("model")) {
+          assertEquals(reply.get("revision"),reply.at("/model/revision"),name);
+          assertEquals(reply.get("basisHash"),reply.at("/model/result/binding/basisHash"),name);
+        }
+        switch (next.path("action").asText()) {
+          case "POLL","CALL_TOOL" -> assertEquals(reply.get("practiceRef"),next.at("/arguments/onboardingVersionId"),name);
+          case "WAIT_FOR_HUMAN" -> {
+            assertEquals("CREATED",reply.path("challengeStatus").asText(),name);
+            assertEquals(reply.get("practiceRef"),next.at("/arguments/practiceRef"),name);
+            assertEquals(reply.required("reviewUrl"),next.at("/human/reviewUrl"),name);
+          }
+          case "BLOCKED" -> {
+            if ("HUMAN_THS".equals(next.path("actor").asText()))
+              assertTrue(reply.required("reviewUrl").asText().startsWith("https://ouf.example/trusted-human/onboarding/?"),name);
+            else assertEquals("AGENT",next.path("actor").asText(),name);
+          }
+          default -> fail(name);
+        }
+      }
+    }
+  }
+
+  @Test void everyPracticeStateDeclaresItsEndAndKeepsTheSameRevision() {
+    var csv=CsvContinuation.of(PRACTICE,csvProofs(CSV).source(),5,1,hash(JSON.createObjectNode()),RECEIPT,"CONFIRMED");
+    for (var state:CsvPracticeState.values()) {
+      var out=csv.result(state.name());
+      boolean closed=Set.of(CsvPracticeState.REJECTED,CsvPracticeState.REPLACED,CsvPracticeState.CURRENT,
+          CsvPracticeState.REVOKED,CsvPracticeState.WITHDRAWN,CsvPracticeState.PUBLISHED).contains(state);
+      if (closed) out.put("next",SourceApiConversation.done("CSV_CLOSED","Pratica conclusa.","SUCCEEDED"));
+      CsvContinuation.finish(out,state);
+      var wire=CodelistChatProjection.workflow(state.observe(out));
+      assertEquals(closed,wire.required("terminal").booleanValue(),state.name());
+      if (closed) assertFalse(wire.has("resume"));
+      else assertEquals(PRACTICE.toString(),wire.at("/resume/arguments/onboardingVersionId").asText(),state.name());
+    }
+  }
+
+  @Test void sameSchemaCannotSubstituteTheFile() {
+    var source=csvProofs(CSV).source();
+    RowCsvChecked.requireOriginal(source,CSV.getBytes(UTF_8));
+    var failure=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,
+        ()->RowCsvChecked.requireOriginal(source,CSV.replace("42","57").getBytes(UTF_8)));
+    assertEquals("CSV_FILE_CHANGED",failure.code());
+    assertTrue(failure.getMessage().contains("file originale"));
+    assertFalse(failure.getMessage().contains("57"));
+    var reply=JSON.<JsonNode>valueToTree(ChatbotWire.rejected(failure));
+    assertEquals("CSV_FILE_CHANGED",reply.path("code").asText());
+    assertTrue(reply.at("/next/userMessage").asText().contains("file originale"));
+    assertTrue(reply.path("terminal").asBoolean());
   }
 
   @Test void ownerResponses() throws Exception {
@@ -511,7 +628,7 @@ class ChatbotContractTest {
     var request=exchange.at("/VERIFY_ABSTAIN/request/body");
     var failure=assertThrows(CodelistPractice.Abstention.class,()->CodelistCsvV2.response(
         request.get("proposal"),request.get("evidence"),exchange.at("/VERIFY_ABSTAIN/response/body")));
-    var abstain=example("csv-vocabulary-abstain",ChatbotWire.rejected(failure));
+    var abstain=example("csv-vocabulary-abstain",ChatbotWire.rejected(failure.forPractice(draft(exchange.at("/PROPOSE/request/body/Arguments/basis")))));
     assertEquals("CODELIST_ABSTAIN",abstain.path("code").asText());
     var model=exchange.at("/CHECK_I/request/body/evidence/model");
     var summary=CodelistEvidence.summary(exchange.at("/ARTIFACT_I_receipt/response/body/content"));
@@ -519,7 +636,7 @@ class ChatbotContractTest {
     original.set("source",CodelistChatProjection.source(model.get("source")));
     RowCsvReaderBinding.references(original);
     assertEquals(model.path("revision"),original.path("revision"));
-    var controlled=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
+    var controlled=RowCsvPractice.rowStatus(BATCH,CsvContinuation.of(PRACTICE,model.get("source"),3,model.get("revision").asInt(),hash(original),RECEIPT,null));
     RowCsvPractice.verifiedRow(controlled,model,hash(original),RECEIPT,JSON.createArrayNode().add(summary));
     assertTrue(controlled.at("/codelistSummaries/0/schemeIri").isTextual());
     example("csv-row-vocabulary",controlled);
@@ -531,8 +648,11 @@ class ChatbotContractTest {
     var basis=new RowCsvAccessTest().basis;
     basis.set("source",source);
     var rows=RowCsv.freeze(basis,csv.getBytes(UTF_8),RowCsvChoices.NONE).rows();
-    var out=new LinkedHashMap<String,Object>();
-    RowCsvPractice.describeVersion(out,PRACTICE,source,"IN_REVIEW",4,1);
+    var out=CsvContinuation.of(PRACTICE,source,4,1,publicBasis(basis),RECEIPT,"CREATED").result("IN_REVIEW");
+    out.put("lockVersion",4);
+    out.put("challengeId",id("challenge"));
+    out.put("challengeExpired",false);
+    out.put("challengeRenewable",false);
     out.put("humanReviewPending",true);
     out.put("reviewUrl","https://ouf.example/trusted-human/onboarding/?challenge="+id("challenge"));
     out.put("expiresAt",UNTIL);
@@ -555,10 +675,10 @@ class ChatbotContractTest {
     RowDraft.readers(privateCopy,proofs);
     RowCsv.freeze(privateCopy,CSV.getBytes(UTF_8),RowCsvChoices.NONE,null,true,proofs.rule());
     var plan=new CsvMeaningHistory.Plan(offers,changed,1,JSON.createObjectNode());
-    var out=new LinkedHashMap<String,Object>();
-    RowCsvPractice.describeVersion(out,PRACTICE,proofs.source(),"VERIFYING",5,2);
-    out.put("next",RowCsvPractice.recorded());
-    out.put("basisHash",hash(changed));
+    var csv=CsvContinuation.of(PRACTICE,proofs.source(),5,2,hash(changed),null,null);
+    var out=csv.result("VERIFYING");
+    out.put("lockVersion",5);
+    out.put("next",csv.verification());
     out.put("meaningChange",CsvMeaningHistory.change(plan,2,original,choices,offers));
     out.put("meaningReview",new CsvMeaningHistory.Snapshot(CsvMeaningHistory.State.VERIFYING,choices).summary(offers));
     var reply=example("csv-meaning-change",ChatbotWire.workflow("review-read",CsvPracticeState.PREPARING.observe(out)));
@@ -576,19 +696,10 @@ class ChatbotContractTest {
     var compact=CodelistChatProjection.csvPin(stored,source,proofs,meta);
     var response=CodelistChatProjection.csvSource(source,proofs);
     example("csv-open",ChatbotWire.workflow("create",RowCsvPractice.opened(PRACTICE,source)));
-    var draft=new LinkedHashMap<String,Object>();
-    RowCsvPractice.describeVersion(draft,PRACTICE,source,"DRAFT",1,0);
-    draft.put("next",RowCsvPractice.recorded());
+    var draft=CsvContinuation.of(PRACTICE,source,1,0,null,null,null).result("PINNED");
+    draft.put("lockVersion",1);
+    draft.put("next",SourceApiNext.blocked("CSV_PROPOSAL_REQUIRED","AGENT",List.of(),"Prepara la proposta."));
     example("csv-read",ChatbotWire.workflow("review-read",CsvPracticeState.PREPARING.observe(draft)));
-    var renewal=new LinkedHashMap<String,Object>();
-    RowCsvPractice.describeVersion(renewal,PRACTICE,source,"IN_REVIEW",4,1);
-    renewal.put("challengeExpired",true);
-    renewal.put("challengeRenewable",true);
-    renewal.put("humanReviewPending",false);
-    renewal.put("challengeStatus","EXPIRED");
-    renewal.put("expiresAt",UNTIL);
-    renewal.put("receiptRef",RECEIPT);
-    renewal.put("next",RowCsvPractice.renewStep(PRACTICE,SOURCE,BATCH,SourceUnitProfiles.chatTable(source),4,id("expired")));
     example("csv-pin",CodelistChatProjection.csvPin(pin(source,null),source,null,meta));
     example("csv-source",CodelistChatProjection.csvSource(source,null));
     example("csv-pin-typed",compact);
@@ -629,15 +740,24 @@ class ChatbotContractTest {
     var callback=new RowCsvSemanticFixture().attest(JSON.createObjectNode().set("basis",draftModel),false);
     var model=(ObjectNode)callback.get("model");
     RowModel.validate(model,callback.get("manifest"));
-    renewal.put("basisHash",basis);
+    var renewal=CsvContinuation.of(PRACTICE,source,4,1,basis,RECEIPT,"EXPIRED").result("IN_REVIEW");
+    renewal.put("lockVersion",4);
+    renewal.put("challengeExpired",true);
+    renewal.put("challengeRenewable",true);
+    renewal.put("humanReviewPending",false);
+    renewal.put("expiresAt",UNTIL);
+    renewal.put("next",RowCsvPractice.renewStep(PRACTICE,SOURCE,BATCH,SourceUnitProfiles.chatTable(source),4,id("expired")));
     example("csv-review-renew",ChatbotWire.workflow("review-read",CsvPracticeState.IN_REVIEW.observe(renewal)));
-    example("csv-propose",RowCsvPractice.commandResult(PRACTICE,2,"VERIFYING"));
-    var lookup=RowCsvPractice.reconciliation(RowIntent.original("PROPOSE",args).digest());
+    var pending=CsvContinuation.of(PRACTICE,source,2,1,basis,null,null);
+    var verified=CsvContinuation.of(PRACTICE,source,3,1,basis,RECEIPT,null);
+    example("csv-propose",pending.result("VERIFYING"));
+    var lookup=RowCsvPractice.reconciliation(RowIntent.original("PROPOSE",args).digest(),
+        CsvContinuation.of(PRACTICE,source,1,0,null,null,null));
     example("csv-reconcile-unknown",lookup);
-    example("csv-reconcile",RowCsvPractice.reconciled(lookup,PRACTICE,3,"PASS"));
-    var row=RowCsvPractice.rowStatus(BATCH,PRACTICE,2);
+    example("csv-reconcile",RowCsvPractice.reconciled(lookup.get("requestHash").asText(),verified,3,"PASS"));
+    var row=RowCsvPractice.rowStatus(BATCH,pending);
     example("csv-row-wait",row);
-    row=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
+    row=RowCsvPractice.rowStatus(BATCH,verified);
     RowCsvPractice.verifiedRow(row,model,basis,RECEIPT,null);
     row.set("rowOutcome",new RowCsvRowOutcome.Decision(model,RowCsvRowOutcome.of(model.get("plan"),frozen.rows()),null).summary);
     example("csv-row-verified",row);
@@ -647,18 +767,16 @@ class ChatbotContractTest {
     rule.put("status","FAIL").put("severity","ERROR").put("counterexample",CELL).remove("proof");
     rule.putArray("fields").add("Quantita");
     RowModel.validate(failed,callback.get("manifest"));
-    var blocked=RowCsvPractice.rowStatus(BATCH,PRACTICE,3);
+    var blocked=RowCsvPractice.rowStatus(BATCH,verified);
     RowCsvPractice.verifiedRow(blocked,failed,basis,RECEIPT,null);
     example("csv-row-blocked",blocked);
     meaningChange(proposal,offers,proofs,other);
     partialQuarantine();
-    var review=new LinkedHashMap<String,Object>();
-    RowCsvPractice.describeVersion(review,PRACTICE,source,"CHANGES_REQUESTED",5,1);
-    review.put("basisHash",basis);
-    review.put("receiptRef",RECEIPT);
+    var review=CsvContinuation.of(PRACTICE,source,5,1,basis,RECEIPT,"CANCELLED").result("CHANGES_REQUESTED");
+    review.put("lockVersion",5);
     review.put("configurationHash",PRIVATE);
     review.put("changesRequested",true);
-    review.put("next",RowCsvPractice.recorded());
+    review.put("next",SourceApiNext.blocked("CSV_PROPOSAL_REQUIRED","AGENT",List.of(),"Prepara la proposta."));
     var notes=List.of(new Feedback("FIELD","Quantita",null,"Numero di persone"),
         new Feedback("FIELD","Codice",PRIVATE),new Feedback("FIELD","Data","Numero di persone"));
     review.put("reviewFeedback",CodelistChatProjection.feedback(JSON.readTree(RowCsvPractice.notes(model,notes))));

@@ -72,6 +72,8 @@ enum CsvPracticeState {
   }
 
   Map<String,Object> observe(Map<String,Object> body) {
+    if (this==PUBLISHED && Boolean.TRUE.equals(body.get("anomalyReviewPending")))
+      return with(body,state,reason,Action.HUMAN_RECHECK,Action.READ_AGAIN);
     return this==IN_REVIEW?ManagedMcpObservation.version(body,false):with(body,state,reason,action);
   }
 

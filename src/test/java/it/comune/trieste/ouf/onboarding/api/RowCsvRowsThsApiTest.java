@@ -78,6 +78,24 @@ class RowCsvRowsThsApiTest {
     verifyNoInteractions(reviews);
   }
 
+  @Test void continuationIsForOneVisibleReceiptInTheHumanSession() throws Exception {
+    var receipt=UUID.randomUUID();
+    var body=json.writeValueAsString(Map.of("expectedVersion",5,"revision",1,"outcomeReceiptRef",receipt));
+    var url=base+id+"/continue-visible";
+    assertThat(mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON).content(body))
+        .andReturn().getResponse().getStatus()).isIn(403,404);
+    assertThat(ask(post(url).contentType(MediaType.APPLICATION_JSON).content(body.replace("{","{\"value\":1,"))).getStatus()).isEqualTo(400);
+    verifyNoInteractions(reviews);
+    when(reviews.humanContinueVisible(actor,id,5,1,receipt)).thenReturn(Map.of("anomalyReviewPending",false))
+        .thenThrow(new DomainFailure(HttpStatus.CONFLICT,"CSV_FILE_CHANGED","private"));
+    var reply=ask(post(url).contentType(MediaType.APPLICATION_JSON).content(body));
+    assertThat(reply.getStatus()).isEqualTo(200);
+    assertThat(reply.getContentAsString()).contains("anomalyReviewPending");
+    var changed=ask(post(url).contentType(MediaType.APPLICATION_JSON).content(body));
+    assertThat(changed.getStatus()).isEqualTo(409);
+    assertThat(changed.getContentAsString()).contains("CSV_FILE_CHANGED").doesNotContain("private");
+  }
+
   @Test void aChoiceAnswersWithTheStateOfTheCheck() throws Exception {
     when(reviews.humanRowChoice(eq(actor),eq(id),any())).thenReturn(Map.of("state","VERIFYING"),Map.of("state","IN_REVIEW"));
     assertThat(ask(choice(BODY)).getStatus()).isEqualTo(202);

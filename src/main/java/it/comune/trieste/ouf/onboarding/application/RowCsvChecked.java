@@ -2,6 +2,8 @@ package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
+import org.springframework.http.HttpStatus;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -31,9 +33,11 @@ final class RowCsvChecked implements RowCsvReadings.Held {
     return new Key(a.practice(),a.staging(),hash(a.model()),a.proofHash(),a.partialRule(),local,a.choices());
   }
 
-  /** Whether these bytes are still the ones the model was verified on. */
-  static boolean same(JsonNode model,byte[] raw) {
-    return RowCsv.digest(raw).equals(model.at("/source/observed/fileHash").textValue());
+  /** Check even on a cache hit, before a THS decision and when resuming publication. */
+  static void requireOriginal(JsonNode source,byte[] raw) {
+    if (!RowCsv.digest(raw).equals(source.requiredAt("/observed/fileHash").textValue()))
+      throw new DomainFailure(HttpStatus.CONFLICT,"CSV_FILE_CHANGED",
+          "Il file è cambiato. Questa revisione richiede il file originale.");
   }
 
   ObjectNode asset() {

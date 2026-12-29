@@ -3,6 +3,8 @@ package it.comune.trieste.ouf.onboarding.api;
 import static it.comune.trieste.ouf.onboarding.api.RowCsvValuesThsApi.*;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.application.*;
@@ -66,6 +68,26 @@ public class RowCsvRowsThsApi {
   @PostMapping(value="/practices/{id}/rows",consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> answer(@PathVariable String id,@RequestBody byte[] body,HttpServletRequest request) {
     return choose(id,body,request,reviews::humanRefusedRowAnswer);
+  }
+
+  @PostMapping(value="/{id}/continue-visible",consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> continueVisible(@PathVariable String id,@RequestBody byte[] body,HttpServletRequest request) {
+    try {
+      var actor=SourceApiThs.principal(request);
+      if (!uuid(id) || body.length>512) return error(400,"THS_REVIEW_INVALID");
+      JsonNode command=json.readerFor(JsonNode.class)
+          .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+          .readValue(body);
+      if (command.size()!=3 || !command.path("expectedVersion").isInt() || !command.path("revision").isInt()
+          || !uuid(command.path("outcomeReceiptRef").asText())) return error(400,"THS_REVIEW_INVALID");
+      var result=reviews.humanContinueVisible(actor,UUID.fromString(id),command.get("expectedVersion").intValue(),
+          command.get("revision").intValue(),UUID.fromString(command.get("outcomeReceiptRef").asText()));
+      return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    } catch (java.io.IOException invalid) {
+      return error(400,"THS_REVIEW_INVALID");
+    } catch (RuntimeException failure) {
+      return RowCsvValuesThsApi.refused(failure,KIND);
+    }
   }
 
   private interface Choosing { Map<String,Object> of(PrincipalContext actor,UUID id,RowCsvChoices.Command command); }

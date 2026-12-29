@@ -85,7 +85,7 @@ public final class CodelistChatProjection {
            "NODE_KEY","NODE_SCOPE","NODE_PORTION","NODE_CYCLE","UNKNOWN_PARENT","ROOT_SHADOW","INPUT_DEPENDENCY",
            "EXCLUDED_DEPENDENCY","EXCLUDED_CONDITION","JOIN_TYPE","TRANSFORM_TYPE","LIST_TYPE","LIST_DEPENDENCY",
            "DECIMAL_CONSTRAINT","CODELIST_CODES","CODELIST_PERIOD","SEM_TERM_NOT_IN_RELEASE",
-           "ONB_CONFIGURATION_WAIT","CSV_SERVICE_WAIT","CSV_ALL_ROWS_QUARANTINED","ROW_DENIED",
+           "ONB_CONFIGURATION_WAIT","CSV_SERVICE_WAIT","CSV_ALL_ROWS_QUARANTINED","CSV_FILE_CHANGED","ROW_DENIED",
            "CODELIST_ABSTAIN","CODELIST_REVERIFY_REQUIRED","CSV_VOCABULARY_UNVERIFIED",
            "IDEMPOTENCY_KEY_REUSE","ROW_INVALID","ROW_STALE","ROW_SIZE","ACCESS_POLICY_REQUIRED" -> code;
       default -> RowCsvPractice.readerError(code)?code:"ONB_REQUEST_FAILED";
@@ -101,13 +101,20 @@ public final class CodelistChatProjection {
         next=SourceApiNext.step("POLL",code,"Un servizio è in attesa. La richiesta è conservata.");
       out.put("next",next);
     }
+    if ("CSV_FILE_CHANGED".equals(code)) {
+      out.put("terminal",true);
+      out.put("next",SourceApiConversation.done(code,"Il file è cambiato. Questa revisione richiede il file originale.","ABORTED"));
+    }
     if (body!=null && body.get("rowOutcome") instanceof RowCsvRowOutcome.Decision decision) {
       out.put("rowOutcome",decision.summary);
-      if (RowCsvRows.ALL.equals(code) && decision.reviewUrl!=null) {
+      if (decision.csv!=null) out.putAll(decision.csv.refusal(code,decision.reviewUrl));
+      else if (RowCsvRows.ALL.equals(code) && decision.reviewUrl!=null) {
         out.put("reviewUrl",decision.reviewUrl);
         out.put("next",SourceApiNext.blocked(code,"HUMAN",List.of(),"Controlla nella scheda THS le righe in quarantena."));
       }
     }
+    if ("CODELIST_ABSTAIN".equals(code) && body.get("csvPractice") instanceof CsvContinuation csv)
+      out.putAll(csv.refusal(code,null));
     if ("CODELIST_ABSTAIN".equals(code)) for (String key:List.of("codelists","codelistSummaries"))
       if (body.containsKey(key)) out.put(key,vocabularies(JSON.valueToTree(body.get(key))));
     return out;
@@ -123,6 +130,15 @@ public final class CodelistChatProjection {
       case "BLOCKED" -> RowCsvCorrection.instruction(next.path("reasonCode").asText(),next.path("userMessage").asText(),
           "Controlla lo stato in ouf prima di proseguire.");
       default -> "Controlla lo stato in ouf prima di proseguire.";
+    };
+    message=switch(next.path("reasonCode").asText()) {
+      case "CSV_VISIBLE_ANOMALIES" -> "Apri la scheda THS e verifica le anomalie prima di proseguire con i dati pubblicati.";
+      case "CSV_PROPOSAL_REQUIRED" -> "Prepara la proposta per questa pratica dopo aver verificato le colonne.";
+      case "CSV_ALL_ROWS_QUARANTINED" -> "Controlla nella scheda THS le righe in quarantena.";
+      case "CSV_READ_PRACTICE" -> "Rileggi questa pratica e verifica la revisione prima di continuare.";
+      case "CSV_REJECTED" -> "La persona ha rifiutato la proposta.";
+      case "CSV_CONTENT_CHANGED","CSV_FILE_CHANGED" -> "Il file è cambiato. Questa revisione richiede il file originale.";
+      default -> message;
     };
     out.put("userMessage",message);
     if (next.has("human")) out.set("human",select(next.path("human"),"reviewUrl","expiresAt","decisionKind"));
@@ -146,7 +162,7 @@ public final class CodelistChatProjection {
     JsonNode input=JSON.valueToTree(body);
     var out=select(input,"assetId","profileId","sourceId","onboardingVersionId","state","status","lockVersion",
         "workflowState","reasonCode","version","revision","batchId","practiceRef","analysisId","configurationHash",
-        "observationVersion","unchanged","notModified","profileHash","basisHash","accessRevision","receiptRef",
+        "observationVersion","unchanged","notModified","terminal","anomalyReviewPending","profileHash","basisHash","accessRevision","receiptRef",
         "reviewUrl","reviewVerificationUrl","challengeId","challengeStatus","expiresAt","challengeExpired",
         "challengeRenewable","humanReviewPending","humanApprovalRequired","candidateDisposition","sameFileRedraftAllowed",
         "executionProposalRequired","changesRequested","termVerificationPending","termVerificationWaiting",
@@ -211,6 +227,7 @@ public final class CodelistChatProjection {
     if (input.has("nextAction")) out.set("nextAction",select(input.get("nextAction"),"tool","candidateAction","sourceId",
         "onboardingVersionId","expectedVersion","newCommandKeyRequired","assetId","profileId"));
     if (input.has("next")) out.set("next",step(input.path("next")));
+    if (input.has("resume")) out.set("resume",step(input.path("resume")));
     return out;
   }
 

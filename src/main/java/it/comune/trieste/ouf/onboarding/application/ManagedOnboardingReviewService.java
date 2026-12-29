@@ -927,6 +927,10 @@ public class ManagedOnboardingReviewService {
     return csv.rowSheet(p,challenge,rowReview(p,challenge),line);
   }
 
+  public Map<String,Object> humanContinueVisible(PrincipalContext p,UUID challenge,int version,int revision,UUID receipt) {
+    return csv.continueVisible(p,challenge,rowReview(p,challenge),version,revision,receipt);
+  }
+
   public byte[] humanRowList(PrincipalContext p,UUID challenge) { return csv.rowList(p,challenge,rowReview(p,challenge)); }
 
   public Map<String,Object> humanRowChoice(PrincipalContext p,UUID challenge,RowCsvChoices.Command command) {

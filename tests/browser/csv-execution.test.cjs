@@ -278,6 +278,44 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     async edit(){const box=this.box();box.checked=!box.checked;box.onchange();await this.tick();}};
 }
 
+test('CSV contract opens THS on the same revision and never replays approval for visible anomalies',async()=>{
+  for (const kind of ['quarantine-partial','visible-anomalies']) {
+    const progress=require('../../src/test/resources/contract/chatbot/csv-'+kind+'.json');
+    const challenge=new URL(progress.reviewUrl).searchParams.get('challenge');
+    const data=reviewData(challenge);
+    Object.assign(data.card,{status:progress.challengeStatus,onboardingState:progress.state,
+      lockVersion:progress.version,progress});
+    data.card.rowModel.revision=progress.revision;
+    const visible=progress.state==='VISIBLE';
+    if (visible) data.card.rowModel.source.projection.header=['codice','finitura','denominazione'];
+    for (const changed of [true,false]) {
+      const ui=await page((path,o)=>{
+        if (!o.method) return response(200,data);
+        if (changed) return response(409,{code:'CSV_FILE_CHANGED'});
+        return response(200,visible?require('../../src/test/resources/contract/chatbot/csv-visible-reviewed.json'):{state:'APPROVED'});
+      },new Map(),1000,challenge);
+      const proceed=ui.nodes.find(n=>n.textContent==='Prosegui con i dati pubblicati');
+      assert.equal(!!proceed,visible);
+      if (visible) {
+        assert.ok(ui.fields.approve.disabled || ui.fields.approve.hidden);
+        assert.ok(ui.nodes.some(n=>n.textContent?.includes('finitura, denominazione')));
+        await proceed.onclick();
+      } else {
+        await ui.fields.approve.onclick();
+      }
+      const sent=posts(ui);
+      assert.equal(sent.length,1);
+      assert.equal(sent[0].path,'api/'+challenge+(visible?'/continue-visible':'/confirm'));
+      const body=JSON.parse(sent[0].options.body);
+      assert.equal(body.expectedVersion,progress.version);
+      if (visible) assert.deepEqual(body,{expectedVersion:progress.version,revision:progress.revision,
+        outcomeReceiptRef:progress.outcomeReceiptRef});
+      if (changed) assert.ok(ui.nodes.some(n=>n.textContent?.includes('file originale')));
+      else if (visible) assert.ok(ui.nodes.some(n=>n.textContent?.includes('stessa revisione')));
+    }
+  }
+});
+
 function meaningData(count=5,id=firstId) {
   const data=reviewData(id), {card}=data;
   const titles=['Inventario','Altezza','Fioritura','Tecnica','Ambiente'];

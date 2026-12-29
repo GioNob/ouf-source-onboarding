@@ -973,7 +973,7 @@ final class RowCsvExecution {
   // The stored file is read and its digest verified every time. Its rows are scanned again only if nobody has done it.
   private RowCsvChecked checked(RowCsvCompiler.Approval approval,byte[] raw) {
     boolean local=localKeyEnabled();
-    if (!RowCsvChecked.same(approval.model(),raw)) return RowCsvCompiler.check(approval,raw,local);
+    RowCsvChecked.requireOriginal(approval.model().required("source"),raw);
     return readings.read(RowCsvChecked.key(approval,local),RowCsvChecked.class,()->RowCsvCompiler.check(approval,raw,local));
   }
 
@@ -1314,6 +1314,7 @@ final class RowCsvExecution {
         throw new RowRetry.Definitive(invalid.getMessage());
       }
       catch(DomainFailure invalid) {
+        if ("CSV_FILE_CHANGED".equals(invalid.code())) throw new RowRetry.Definitive("CONTENT_CHANGED");
         if(!RuntimePublicationEnvelope.TOO_LARGE.equals(invalid.code())) throw invalid;
         throw new RowRetry.Definitive(invalid.code());
       }

@@ -11,6 +11,9 @@ final class CodelistPractice {
     /** The first column in plan order, the only one the closed exchange carries. */
     final ObjectNode summary;
     final List<ObjectNode> all;
+    CsvContinuation csv;
+    Abstention forPractice(CsvContinuation csv) { this.csv=csv; return this; }
+
     Abstention(ObjectNode summary) { this(List.of(summary)); }
     Abstention(List<ObjectNode> all) {
       super("CODELIST_ABSTAIN");
