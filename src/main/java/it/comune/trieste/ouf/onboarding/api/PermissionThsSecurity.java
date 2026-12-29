@@ -54,6 +54,7 @@ public class PermissionThsSecurity {
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
   private boolean codelistDoubts;
   static final String PUBLISHED_TOKEN=PermissionThsSecurity.class.getName()+".publishedToken";
+  static final String RECOVERY_TOKEN=PermissionThsSecurity.class.getName()+".recoveryToken";
   static final String CLIENT = "ouf-ths";
   static final String LOGIN = "/oauth2/authorization/" + CLIENT;
   static final String NOTICES_PAGE = "/trusted-human/onboarding/source-api/notices";
@@ -218,6 +219,8 @@ public class PermissionThsSecurity {
           }
           r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL, principal);
           r.setAttribute("ouf.permissionThsSession", Boolean.TRUE);
+          if (r.getRequestURI().startsWith(r.getContextPath()+RecoveriesThs.PATH+"/api/"))
+            r.setAttribute(RECOVERY_TOKEN,client.getAccessToken());
           if (publishedData && (r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/rows")
               || openData && (r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/open-data/preview")
                   || r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/open-data"))))
