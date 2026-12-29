@@ -7,7 +7,6 @@ import static it.comune.trieste.ouf.onboarding.application.RowPeriodicOwners.*;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -60,7 +59,8 @@ final class RowPeriodicRenewal {
       // Retirement is independent of IAM, positive admission and the renewal calendar.
       retire();
       if (!enabled) return;
-      for (var due:decisions()) attempt(due,"renew",()->examine(due));
+      var observed=registry.active();
+      for (var due:decisions()) attempt(due,observed);
       requestExpired();
       for (var due:wanted()) leased(due,"preflight");
       for (var due:unchecked()) leased(due,"check");
@@ -111,11 +111,11 @@ final class RowPeriodicRenewal {
     }
   }
 
-  private void attempt(Due due,String cycle,Runnable step) {
-    try { step.run(); }
+  private void attempt(Due due,Optional<AuthorizationPolicyRegistry.ActiveBundle> observed) {
+    try { examine(due); }
     catch (RuntimeException failure) { // The others go on.
-      LOG.warn("PERIODIC_RENEWAL_DELAYED publication={} cycle={} cause={}",due.publication,cycle,failure.getClass().getSimpleName());
-      postpone(due.publication,cycle,failure,null);
+      LOG.warn("PERIODIC_RENEWAL_DELAYED publication={} cycle=renew cause={}",due.publication,failure.getClass().getSimpleName());
+      postpone(due.publication,"renew",failure,null,observed);
     }
   }
 
@@ -160,7 +160,8 @@ final class RowPeriodicRenewal {
           and not exists(select from ouf_onboarding.row_install_pending i where i.publication_id=f.publication_id and not i.is_head)
           and (r.renew_at is null or r.renew_at<=clock_timestamp()
             or (r.renew_bundle,r.renew_version) is distinct from (a.bundle_id,a.version))
-        order by r.renew_at nulls first,f.publication_id limit :n
+        order by ((r.renew_bundle,r.renew_version) is distinct from (a.bundle_id,a.version)) desc,
+          r.renew_at nulls first,f.publication_id limit :n
         """);
   }
 
@@ -186,9 +187,9 @@ final class RowPeriodicRenewal {
       Instant next=null; // NULL: wait for an answer, longer and longer.
       var x=standing.publication(due.key).orElseThrow(SecurityException::new);
       if (x.ended()) return;
-      var until=registry.periodicLimits(readers.ingestion(),readers.udp(),due.key.tenant(),due.key.source(),x.ref())
-          .map(AuthorizationPolicyRegistry.PeriodicLimits::udp);
-      if (until.isEmpty()) return; // Commit the denial before examining delivery or generations.
+      var limits=registry.periodicLimits(readers.ingestion(),readers.udp(),due.key.tenant(),due.key.source(),x.ref());
+      if (limits.isEmpty()) return; // Commit the denial before examining delivery or generations.
+      var until=limits.map(AuthorizationPolicyRegistry.PeriodicLimits::udp);
       boolean drift;
       try { drift=reservations.changed(x.id()); }
       catch (SecurityException | IllegalArgumentException unproven) { drift=true; }
@@ -209,6 +210,19 @@ final class RowPeriodicRenewal {
       if (x.consent()!=null) until=until.map(end->end.isAfter(x.consent())?x.consent():end);
       var held=new RowRenewals(db,due.key.tenant(),due.key.source(),x.ref());
       if (changed) held.wake();
+      var ingestion=held.ingestion();
+      boolean pendingReduction=false;
+      if (ingestion.isPresent()) {
+        var last=ingestion.get();
+        var end=limits.get().ingestion();
+        var action=RowRenewals.plan(last,Optional.of(end),now,null,false,true).action();
+        if (action==RowRenewals.Action.SHORTEN) {
+          if (!registry.renewPeriodicRead(last.event(),readers.ingestion(),due.key.tenant(),due.key.source(),x.ref(),
+              MappingReader.INGESTION_RUNTIME,RowRenewals.SKEW)) return;
+          pendingReduction=true;
+        } else pendingReduction=action==RowRenewals.Action.RECONCILE
+            && (end.isBefore(last.until()) || end.isBefore(last.shown()));
+      }
       var publish=held.last("PUBLISH");
       var mapping=held.find("MAPPING_READ").orElse(null);
       var mirrored=db.sql("""
@@ -219,20 +233,22 @@ final class RowPeriodicRenewal {
       boolean queued=mirrored.isEmpty() && unsent(publish.event());
       if (mapping==null) {
         if (publish.settled() && mirrored.isPresent() && (publish.lost() || mirrored.get() || !publish.until().isAfter(now)))
-          held.publish(publish.event());
-      } else if (publish.settled() && mapping.settled() && (mirrored.isPresent() || queued)) {
-        // Nothing to gain when the permission itself ends with the decision.
-        boolean longer=until.get().isAfter(mapping.until().plusSeconds(1));
-        var start=planned==null || changed || failures>0?mapping.due(0.375):planned;
-        if (mapping.lost() || publish.lost() || mirrored.orElse(false) || longer && !start.isAfter(now)) {
-          if ((!queued || replaced(publish.event())) && registry.renewPeriodicRead(mapping.event(),readers.udp(),due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
-            held.publish(publish.event());
-        } else {
-          // Spread: publications approved or recovered together do not stay together.
-          next=longer?mapping.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):mapping.until();
-          if (!next.isAfter(now)) next=now.plusSeconds(60);
+          held.publish(publish.event(),until.get());
+      } else {
+        var plan=RowRenewals.plan(mapping,until,now,changed || failures>0?null:planned,
+            publish.lost() || mirrored.orElse(false),false);
+        if (plan.action()==RowRenewals.Action.SHORTEN) {
+          registry.renewPeriodicRead(mapping.event(),readers.udp(),due.key.tenant(),due.key.source(),x.ref(),
+              MappingReader.UDP,RowRenewals.SKEW);
+        } else if (publish.settled() && (mirrored.isPresent() || queued)) {
+          if (plan.issue()) {
+            if ((!queued || replaced(publish.event())) && registry.renewPeriodicRead(mapping.event(),readers.udp(),
+                due.key.tenant(),due.key.source(),x.ref(),MappingReader.UDP,RowRenewals.SKEW))
+              held.publish(publish.event(),until.get());
+          } else next=plan.next();
         }
       }
+      if (pendingReduction) next=null;
       if (next!=null) failures=0;
       else next=now.plusSeconds(RowRetry.seconds(failures++));
       db.sql("""
@@ -301,7 +317,7 @@ final class RowPeriodicRenewal {
       else if ("check".equals(cycle)) check(due,mine.get());
       else reserve(due,mine.get());
     } catch (RuntimeException failure) {
-      postpone(due.publication,cycle,failure,mine.get());
+      postpone(due.publication,cycle,failure,mine.get(),Optional.empty());
     }
   }
 
@@ -387,17 +403,19 @@ final class RowPeriodicRenewal {
         .param("next",until==null?null:java.sql.Timestamp.from(until),java.sql.Types.TIMESTAMP).update();
   }
 
-  private void postpone(UUID publication,String cycle,RuntimeException failure,java.sql.Timestamp mine) {
+  private void postpone(UUID publication,String cycle,RuntimeException failure,java.sql.Timestamp mine,
+                        Optional<AuthorizationPolicyRegistry.ActiveBundle> active) {
     standing.open(publication);
     int failures=db.sql("select "+cycle+"_failures from ouf_onboarding.row_periodic_renewal where publication_id=:p")
         .param("p",publication).query(Integer.class).single();
-    var active=registry.active();
     db.sql("update ouf_onboarding.row_periodic_renewal set "+cycle+"_at=clock_timestamp()+make_interval(secs=>:wait),"
         +cycle+"_failures=least(1000,"+cycle+"_failures+1)"
         +","+cycle+"_since=coalesce("+cycle+"_since,clock_timestamp())"
         +("preflight".equals(cycle)?",preflight_reason=:reason":"")
         +("renew".equals(cycle)?",renew_bundle=:b,renew_version=:v":"")+" where publication_id=:p"
         +(mine==null?" and (renew_at is null or renew_at<=clock_timestamp() or (renew_bundle,renew_version) is distinct from (:b,:v))"
+            +" and not exists(select from ouf_authorization.active_policy_bundle where singleton_key"
+            +" and (bundle_id,version) is distinct from (:b,:v))"
             :" and "+cycle+"_at=:mine"))
         .params(mine==null?Map.of():Map.of("mine",mine))
         .params("preflight".equals(cycle)?Map.of("reason",failure instanceof SecurityException || failure instanceof IllegalArgumentException?"CONFIGURATION":RowRetry.reason(failure)):Map.of())

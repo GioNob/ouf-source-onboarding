@@ -57,6 +57,21 @@ public final class PermissionExpiry {
       ?new Assignment(a.assignmentId(),a.roleId(),a.subjectId(),a.externalRoleRef(),a.validFrom(),until):a).toList();
   return new Plan(grants,new Snapshot(roles.issuer(),roles.roles(),assignments),from);
  }
+ private static String limits(GrantConstraints c){
+  if(c==null)return "";
+  var parts=new ArrayList<String>();
+  if("DENY".equals(c.effect()))parts.add("Divieto");
+  if(c.externalRoleRef()!=null)parts.add("Ruolo IAM "+c.externalRoleRef());
+  if(c.resourceType()!=null)parts.add("Tipo di risorsa "+c.resourceType());
+  if(c.resourceId()!=null)parts.add("Risorsa "+c.resourceId());
+  c.resourceAttributes().forEach((key,value)->parts.add("Attributo "+key+" = "+value));
+  if(!c.allowedDataLabels().isEmpty())parts.add("Etichette "+c.allowedDataLabels());
+  if(!c.allowedDetailLevels().isEmpty())parts.add("Dettaglio "+c.allowedDetailLevels());
+  if(c.requiredAcr()!=null)parts.add("Livello di accesso "+c.requiredAcr());
+  if(!c.requiredAmr().isEmpty())parts.add("Metodi di accesso "+c.requiredAmr());
+  if(c.maxAuthenticationAgeSeconds()!=null)parts.add("Accesso da non più di "+c.maxAuthenticationAgeSeconds()+" secondi");
+  return parts.isEmpty()?"":" · "+String.join(" · ",parts);
+ }
  static Summary summary(PolicyBundle base,Snapshot catalogue,String tenant,Instant at,Instant from,Instant until,List<String> revoked){
   var unchanged=new ArrayList<Unchanged>();
   var included=new ArrayList<String>();
@@ -69,6 +84,8 @@ public final class PermissionExpiry {
    if(UNTIL_REVOKED.equals(a.validUntil()))continue;
    var role=roles.get(a.roleId());
    var label=role.displayName()+" — "+Objects.requireNonNullElse(a.subjectId(),a.externalRoleRef())+" ("+role.permissions().size()+")";
+   for(var permission:role.permissions())
+    if(permission.constraints()!=null)label+=" · "+permission.capabilityId()+limits(permission.constraints());
    if(current(a.validFrom(),a.validUntil(),at)){
     if(!from.equals(a.validUntil())){unchanged.add(new Unchanged(label,a.validUntil()));continue;}
     names.add(role.displayName());
@@ -84,6 +101,8 @@ public final class PermissionExpiry {
    if(g.grantId().startsWith(OufRoleCatalogue.PREFIX))continue;
    String who=g.servicePrincipalId()!=null?"Servizio "+g.servicePrincipalId():
        g.subjectId()!=null?g.subjectId():g.constraints().externalRoleRef();
+   if(g.organizationId()!=null&&!g.organizationId().isBlank())who+=" · Organizzazione "+g.organizationId();
+   who+=limits(g.constraints());
    if(selected&&g.servicePrincipalId()!=null){
     String group=g.grantId().startsWith(CsvDraftRule.ID+":")?"Preparazione degli elenchi":
         g.grantId().startsWith(CsvExecutionRule.ID+":")?"Elaborazione e pubblicazione degli elenchi":"Scambio di dati tra servizi";

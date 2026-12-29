@@ -90,8 +90,12 @@ public class AuthorizationPolicyRegistry {
   }
 
   public CurrentRead csvRoleRead(String tenant,String source,String ref,MappingReader role) {
+    return csvRoleRead(tenant,source,ref,role,null);
+  }
+
+  public CurrentRead csvRoleRead(String tenant,String source,String ref,MappingReader role,UUID preparing) {
     var pointer=active().orElseThrow(AuthorizationPolicyRegistry::unavailable);
-    var examined=examine(tenant,source,ref,role,pointer,executionPolicy(pointer));
+    var examined=examine(tenant,source,ref,role,pointer,executionPolicy(pointer),preparing);
     return new CurrentRead(examined.actor(),examined.proof().orElseThrow(SecurityException::new));
   }
 
@@ -160,8 +164,9 @@ public class AuthorizationPolicyRegistry {
         on conflict(singleton_key) do update set bundle_id=excluded.bundle_id,version=excluded.version,activated_at=excluded.activated_at
         """)
         .param("id", bundleId).param("version", version).update();
-    // In this transaction: between the two policies no reader can find a run without its permission.
-    confirmCsvReads();
+    // A failed confirmation must leave the new pointer in place, even after a PostgreSQL statement error.
+    if (executionRule!=null && csvOwner!=null && executionRule.enabled)
+      isolatedConfirmation(this::confirmCsvReads);
     return active().orElseThrow();
   }
 
@@ -172,6 +177,21 @@ public class AuthorizationPolicyRegistry {
   }
 
   private record Read(UUID event,String source,String ref,String grant,Instant until,MappingReader role) {}
+
+  // Same connection and policy lock. Without a savepoint even a caught JDBC exception aborts the transaction.
+  private int isolatedConfirmation(java.util.function.IntSupplier work) {
+    db.sql("savepoint read_confirmation").update();
+    try {
+      return work.getAsInt();
+    } catch (RuntimeException failure) {
+      db.sql("rollback to savepoint read_confirmation").update();
+      org.slf4j.LoggerFactory.getLogger(AuthorizationPolicyRegistry.class)
+          .warn("READ_CONFIRMATION_CLOSED cause={}",failure.getClass().getSimpleName());
+      return 0;
+    } finally {
+      db.sql("release savepoint read_confirmation").update();
+    }
+  }
 
   /**
    * Evaluates again, under the active policy, the latest reading decisions of the CSV runs. Where the same
@@ -197,13 +217,12 @@ public class AuthorizationPolicyRegistry {
     var bundle=executionPolicy(pointer);
     int confirmed=0;
     for (var read:pending) {
-      Examined checked;
-      try {
-        checked=examine(tenant,read.source(),read.ref(),read.role(),pointer,bundle);
+      confirmed+=isolatedConfirmation(()->{
+        var checked=examine(tenant,read.source(),read.ref(),read.role(),pointer,bundle);
         if(checked.proof().isEmpty() || checked.proof().get().expiresAt().isBefore(read.until())
-            || MappingReader.ofGrant(executionRule.prefix(tenant),read.grant())!=read.role()) continue;
-      } catch(SecurityException | IllegalArgumentException denied) { continue; }
-      confirmed+=confirm(read.event(),pointer,checked);
+            || MappingReader.ofGrant(executionRule.prefix(tenant),read.grant())!=read.role()) return 0;
+        return confirm(read.event(),pointer,checked);
+      });
     }
     return confirmed;
   }
@@ -245,6 +264,11 @@ public class AuthorizationPolicyRegistry {
   }
 
   private Examined examine(String tenant,String source,String ref,MappingReader role,ActiveBundle pointer,PolicyBundle bundle) {
+    return examine(tenant,source,ref,role,pointer,bundle,null);
+  }
+
+  private Examined examine(String tenant,String source,String ref,MappingReader role,ActiveBundle pointer,
+                           PolicyBundle bundle,UUID preparing) {
     var scoped=executionRule.scoped(bundle,tenant);
     var resource=CsvExecutionRule.resource(tenant,source,CsvExecutionRule.READ);
     var now=Instant.now();
@@ -259,7 +283,7 @@ public class AuthorizationPolicyRegistry {
         denied=new Examined(actor,now,decision,Optional.empty());
         continue;
       }
-      var proof=csvOwner.read(actor,source,ref).bounded(now,null);
+      var proof=csvOwner.read(actor,source,ref,preparing).bounded(now,null);
       if(!grant.grantId().equals(proof.grant()) || !proof.expiresAt().isAfter(now)
           || !proves(scoped,proof,actor,resource,CsvExecutionRule.READ,"READ",now)) throw new SecurityException();
       return new Examined(actor,now,decision,Optional.of(proof));
@@ -283,6 +307,20 @@ public class AuthorizationPolicyRegistry {
 
   private boolean renew(UUID prior,String source,Examined read,java.time.Duration closing,java.time.Duration skew,boolean hide,MappingReader role) {
     boolean allowed=!hide && read.proof().isPresent();
+    var until=allowed?read.proof().orElseThrow().bounded(read.at().minus(skew),null).expiresAt():read.at().plus(closing);
+    if (!allowed) {
+      // A lost successor has a deadline too, but only the last ACK proves what UDP can still show.
+      var shown=db.sql("""
+          select e.fresh_until from ouf_onboarding.row_control_event p
+          join ouf_onboarding.row_control_event e on
+            (e.tenant_id,e.source_id,e.producer,e.stream)=(p.tenant_id,p.source_id,p.producer,p.stream)
+          join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id and d.recipient='UDP' and d.state='ACK'
+          where p.event_id=:prior and e.sequence<=p.sequence order by e.sequence desc limit 1
+          """).param("prior",prior).query((r,i)->r.getTimestamp(1).toInstant()).optional().orElseThrow(SecurityException::new);
+      if (shown.isBefore(until)) until=shown;
+      if (read.proof().isPresent() && read.proof().get().expiresAt().isBefore(until)) until=read.proof().get().expiresAt();
+      if (!until.isAfter(read.at())) return false;
+    }
     int inserted=db.sql("""
         insert into ouf_onboarding.row_control_event(event_id,tenant_id,source_id,bundle_ref,producer,operation,stream,
           sequence,version_id,authority_version,decision_ref,allowed,effective_at,fresh_until,grant_ref,grant_revision,
@@ -293,7 +331,7 @@ public class AuthorizationPolicyRegistry {
           and stream=ouf_onboarding.row_read_stream(bundle_ref,:role)
         """).param("role",role.name()).param("id",audit(read.actor(),CsvExecutionRule.READ,"READ",read.at(),read.decision()))
         .param("decision",read.decision().decisionRef()).param("at",Timestamp.from(read.at().minus(skew)))
-        .param("until",Timestamp.from(allowed?read.proof().get().bounded(read.at().minus(skew),null).expiresAt():read.at().plus(closing)))
+        .param("until",Timestamp.from(until))
         .param("grant",read.proof().map(RowAuthority.ReadProof::grant).orElse(null),java.sql.Types.VARCHAR)
         .param("revision",read.proof().map(RowAuthority.ReadProof::revision).orElse(null),java.sql.Types.BIGINT)
         .param("closing",!allowed).param("prior",prior).param("s",source).update();
@@ -501,6 +539,9 @@ public class AuthorizationPolicyRegistry {
   // transaction rollback-only before a verified denial for the other reader can be committed.
   @Transactional(propagation=org.springframework.transaction.annotation.Propagation.MANDATORY)
   public Optional<PeriodicLimits> periodicLimits(CurrentRead ingestion,CurrentRead udp,String tenant,String source,String ref) {
+    // The local policy alone can prove removal of the last slot. Missing IAM with a current slot is a wait.
+    if (ingestion==null && removed(tenant,source,ref,MappingReader.INGESTION_RUNTIME)
+        || udp==null && removed(tenant,source,ref,MappingReader.UDP)) return Optional.empty();
     Instant i=null,u=null;
     if (ingestion!=null) {
       try {
@@ -518,6 +559,34 @@ public class AuthorizationPolicyRegistry {
     }
     if (i==null || u==null) throw new SecurityException();
     return Optional.of(new PeriodicLimits(i,u));
+  }
+
+  private boolean removed(String tenant,String source,String ref,MappingReader role) {
+    var pointer=active().orElseThrow(AuthorizationPolicyRegistry::unavailable);
+    var policy=executionPolicy(pointer);
+    var now=Instant.now();
+    if (PeriodicRowAuthority.members(tenant,policy,role).stream()
+        .anyMatch(g->!now.isBefore(g.validFrom()) && now.isBefore(g.validUntil()))) return false;
+    var id=UUID.randomUUID();
+    var prior=db.sql("""
+        insert into ouf_authorization.authorization_decision_audit(decision_id,decision_ref,bundle_id,
+          bundle_version,tenant_id,subject_id,service_principal_id,capability_id,operation,allowed,
+          decision_code,authentication_context_ref,decided_at)
+        select :id,:decision,:bundle,:version,:t,a.subject_id,a.service_principal_id,a.capability_id,
+          'READ',false,'ROLE_REMOVED',a.authentication_context_ref,:now
+        from ouf_onboarding.row_control_event e
+        join ouf_authorization.authorization_decision_audit a on a.decision_id=e.event_id and a.allowed
+        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:r and e.allowed
+          and e.stream=ouf_onboarding.row_read_stream(:r,:role) and starts_with(e.grant_ref,:prefix)
+          and not exists(select from ouf_onboarding.row_control_event v where v.bundle_ref=:r and not v.allowed)
+        order by e.sequence desc limit 1 returning service_principal_id
+        """).param("t",tenant).param("s",source).param("r",ref).param("role",role.name())
+        .param("id",id).param("decision","removed:"+id).param("bundle",pointer.bundleId())
+        .param("version",pointer.version()).param("now",Timestamp.from(now))
+        .param("prefix",PeriodicRowAuthority.namespace(tenant)).query(String.class).optional();
+    if (prior.isEmpty()) return false;
+    deny(id,ref,prior.get(),source,role);
+    return true;
   }
 
   /** Writes the decision that follows {@code prior}. False: the permission has been removed, and the refusal recorded. */
@@ -601,7 +670,7 @@ public class AuthorizationPolicyRegistry {
         where tenant_id=:t and source_id=:s and bundle_ref=:ref and reader_role=:role and fresh_until<=:until
         """).param("t",tenant).param("s",source).param("ref",ref).param("role",role.name())
         .param("until",Timestamp.from(checked.proof().orElseThrow().expiresAt())).query(UUID.class).list();
-    for(var event:pending) confirm(event,pointer,checked);
+    for(var event:pending) isolatedConfirmation(()->confirm(event,pointer,checked));
   }
 
   private static ResourceContext periodicResource(boolean csv,String tenant,String source) {

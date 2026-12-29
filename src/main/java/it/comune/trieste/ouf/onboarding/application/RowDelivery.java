@@ -25,11 +25,19 @@ final class RowDelivery {
   private static final long REOPEN_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(1);
   private final java.util.concurrent.atomic.AtomicReference<Long> reopened=new java.util.concurrent.atomic.AtomicReference<>();
 
-  // UDP refuses for good a decision that arrives expired: the rest of its validity must cover the call.
+  // Keep the full dispatch margin for ordinary renewals and closures. A reduction that still has
+  // time to arrive must not leave the previous (longer) authority at the consumer by design.
   static final int MARGIN_SECONDS=20;
   private static final String RENEWAL=
       "exists(select from ouf_onboarding.row_control_event r where r.event_id=d.event_id and r.renewal "
       +"and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=r.bundle_ref))";
+  private static final String REDUCTION="""
+      (e.renewal and not e.closing and e.operation='MAPPING_READ' and e.fresh_until<(
+        select p.fresh_until from ouf_onboarding.row_control_event p
+        join ouf_onboarding.row_control_delivery a on a.event_id=p.event_id and a.recipient=d.recipient and a.state='ACK'
+        where (p.tenant_id,p.source_id,p.producer,p.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
+          and p.sequence<e.sequence order by p.sequence desc limit 1))
+      """;
   // After a revocation of the source nothing positive leaves, not even what was written before it: the decision of
   // the other producer is still live here. It is only looked up.
   // Closing is sent although nothing is readable here: the data are still visible at UDP.
@@ -38,13 +46,14 @@ final class RowDelivery {
           or e.closing and not exists(select from ouf_onboarding.row_control_event n
             where (n.tenant_id,n.source_id,n.producer,n.stream)=(e.tenant_id,e.source_id,e.producer,e.stream)
               and n.sequence>e.sequence))
-        and e.fresh_until>clock_timestamp()+case when e.renewal then interval '%d seconds' else interval '0' end
+        and e.fresh_until>clock_timestamp()+case when e.renewal and (%s) is not true
+          then interval '%d seconds' else interval '0' end
         and not exists(select from ouf_onboarding.row_periodic_stopped z where z.bundle_ref=e.bundle_ref)
         and not exists(select from ouf_onboarding.csv_practice p where (p.tenant_id,p.source_id)=(e.tenant_id,e.source_id) and (
           exists(select from ouf_authorization.row_iam_revocation r where (r.tenant_id,r.source_id)=(e.tenant_id,e.source_id) and r.closes)
           or exists(select from ouf_onboarding.row_control_event n
             where (n.tenant_id,n.source_id)=(e.tenant_id,e.source_id) and not n.allowed)))
-      """.formatted(MARGIN_SECONDS);
+      """.formatted(REDUCTION,MARGIN_SECONDS);
 
   /**
    * No longer live, but still owed to Ingestion, which reads the stream as a whole and waits for a missing number.
@@ -242,9 +251,8 @@ final class RowDelivery {
         """.formatted(closingLookup()):"""
             and (e.operation<>'WITHDRAW' or not exists(select from ouf_onboarding.row_install_drain x
               where x.bundle_ref=e.bundle_ref and x.uncertain))
-            -- Ingestion requires exact history even when confirming an older lot. Leave its positive
-            -- renewals queued until COMPLETE. Expired events can still be reconciled by lookup.
-            and (d.recipient<>'INGESTION_RUNTIME' or not e.renewal or e.fresh_until<=clock_timestamp()
+            -- Ordinary extensions wait for COMPLETE. Reductions cannot wait for the lot they limit.
+            and (d.recipient<>'INGESTION_RUNTIME' or not e.renewal or e.fresh_until<=clock_timestamp() or %2$s
               or not exists(select from ouf_onboarding.row_periodic_current c
                 join ouf_onboarding.row_mapping_bundle b using(publication_id,tenant_id,source_id)
                 where b.bundle_ref=e.bundle_ref and not exists(
@@ -270,8 +278,8 @@ final class RowDelivery {
                     or a.recipient='UDP' and (p.renewal
                     or exists(select from ouf_onboarding.csv_execution x join ouf_onboarding.row_mapping_bundle b using(publication_id)
                       where b.bundle_ref=e.bundle_ref and x.proof_generation>0 and x.incident is null))))))
-          order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,
-        """.formatted(LATE);
+          order by (e.operation='WITHDRAW') desc,e.allowed,e.closing desc,(%2$s) desc nulls last,
+        """.formatted(LATE,REDUCTION);
     if(!lot && visibility) filter="""
         and (e.operation<>'WITHDRAW' or not exists(select from ouf_onboarding.csv_practice v
           where v.source_id=e.source_id and v.tenant_id=e.tenant_id))
@@ -369,14 +377,7 @@ final class RowDelivery {
                 update {queue} set state='BLOCKED',reason='SUPERSEDED_ABSENT',
                   absent_at=clock_timestamp(),fence=null
                 """).update();
-            if(renewal) db.sql("""
-                update ouf_onboarding.csv_execution set renew_at=clock_timestamp() where phase='VISIBLE' and publication_id=
-                  (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
-                """).param("r",c.body.required("bundleRef").asText()).update(); // Write a new one now.
-            if(renewal) db.sql("""
-                update ouf_onboarding.row_periodic_renewal set renew_at=clock_timestamp() where publication_id=
-                  (select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)
-                """).param("r",c.body.required("bundleRef").asText()).update();
+            if(renewal) wakeRenewal(c,false);
             return true;
           }
         } else {
@@ -424,11 +425,22 @@ final class RowDelivery {
     settle(c,ack,recovered);
   }
 
+  private void wakeRenewal(Claim c,boolean acknowledged) {
+    for(var table:List.of("csv_execution","row_periodic_renewal"))
+      db.sql("update ouf_onboarding."+table+" set renew_at=clock_timestamp() where "
+          +(acknowledged?"renew_failures>0 and ":"")
+          +("csv_execution".equals(table)?"phase='VISIBLE' and ":"")
+          +"publication_id=(select publication_id from ouf_onboarding.row_mapping_bundle where bundle_ref=:r)")
+          .param("r",c.body.required("bundleRef").asText()).update();
+  }
+
   private void settle(Claim c,ObjectNode ack,boolean recovered) {
-    fenced(c,"""
+    int settled=fenced(c,"""
         update {queue} set state='ACK',recovered=:recovered,fence=null,reason=null,
           ack_at=clock_timestamp(),duplicate=:dup,receipt_ref=:ref
         """).param("recovered",recovered).param("dup",ack.get("duplicate").booleanValue()).param("ref",ack.get("receiptRef").asText()).update();
+    // A policy change can have overtaken the send. Re-evaluate the exact stream as soon as the ACK is known.
+    if(settled==1 && !lot && "MAPPING_READ".equals(c.body.path("operation").asText())) wakeRenewal(c,true);
     // The practice that waits for this receipt goes on now, not at the end of its own wait.
     if(lot && c.csv) db.sql("""
         update ouf_onboarding.csv_execution set next_at=clock_timestamp(),failures=0,waiting_reason=null,waiting_since=null
@@ -459,7 +471,7 @@ final class RowDelivery {
             and ouf_onboarding.row_lot_ready(j.bundle_ref,'UDP'))
         """:"""
         and exists (select from ouf_onboarding.row_control_event e where e.event_id=:id and (not e.allowed or %s))
-        """.formatted(SENDABLE);
+        """.formatted(SENDABLE.replace("d.recipient",":r"));
     var check=fenced(c,"select count(*) from {queue}",condition);
     return check.query(Integer.class).single()==1;
   }

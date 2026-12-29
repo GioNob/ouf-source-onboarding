@@ -223,6 +223,8 @@ abstract class RowCsvPracticeFixture {
           Instant.now().plusSeconds(3600)),hash(source));
       when(transport.rehearsalProfile(tenant,id)).thenReturn(route);
       when(transport.csvProfile(tenant,id)).thenReturn(route);
+      when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class),any(UUID.class))).thenAnswer(call->
+          grants.csvRoleRead(tenant,id,call.getArgument(2),call.getArgument(3)));
       when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class))).thenAnswer(call->
           new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
               new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,Instant.now().plusSeconds(7200))));

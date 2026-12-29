@@ -129,8 +129,7 @@ final class RowPeriodicEvidence {
     var current=current(key,ref);
     tx.executeWithoutResult(status->{
       lock(key);
-      registry.periodicReadUntil(current.ingestion(),key.tenant(),key.source(),ref,MappingReader.INGESTION_RUNTIME);
-      registry.periodicReadUntil(current.udp(),key.tenant(),key.source(),ref,MappingReader.UDP);
+      registry.periodicLimits(current.ingestion(),current.udp(),key.tenant(),key.source(),ref);
     });
   }
 
@@ -227,22 +226,36 @@ final class RowPeriodicEvidence {
     var u=pinned.isPresent()?registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until,pinned.get().udp())
         :registry.periodicReader(key.tenant(),key.source(),ref,MappingReader.UDP,until);
     var events=db.sql("""
-        select e.*,l.event_id is not null and
-          (select count(*)=2 from ouf_onboarding.row_control_delivery x where x.event_id=e.event_id and x.state='ACK') live
-        from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
-        where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
-          and (cast(:publish as uuid) is null and not e.renewal or exists(
-            select from ouf_onboarding.row_control_event last where last.event_id in (:publish,:ingestion)
-              and last.stream=e.stream and last.sequence>=e.sequence)
-            and exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
-              and d.recipient='INGESTION_RUNTIME' and d.state='ACK'))
-          and (e.stream='PUBLISH:'||e.bundle_ref or
-               e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
-        order by e.producer,e.sequence
+        with acknowledged as (
+          select e.event_id,e.producer,e.sequence,e.authority_version,coalesce(e.ingestion_sequence,e.sequence) wire,
+                 e.allowed,e.config_revision,e.version_id,e.withdrawal_head,e.effective_at,
+                 row_number() over stream ordinal,lag(e.authority_version,1,0) over stream previous_version
+          from ouf_onboarding.row_control_event e
+          join ouf_onboarding.row_control_delivery d on d.event_id=e.event_id
+            and d.recipient='INGESTION_RUNTIME' and d.state='ACK'
+          where e.tenant_id=:t and e.source_id=:s and e.bundle_ref=:ref
+            and (cast(:publish as uuid) is null and not e.renewal or exists(
+              select from ouf_onboarding.row_control_event pin where pin.event_id in (:publish,:ingestion)
+                and pin.stream=e.stream and pin.sequence>=e.sequence))
+            and (e.stream='PUBLISH:'||e.bundle_ref or
+                 e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
+          window stream as (partition by e.producer,e.stream order by e.sequence)
+        )
+        select e.*,a.ordinal-1 previous_sequence,a.previous_version,l.event_id is not null and
+          exists(select from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id
+            and d.recipient='UDP' and d.state='ACK') live
+        from acknowledged a join ouf_onboarding.row_control_event e using(event_id)
+        left join ouf_onboarding.row_live_decision l using(event_id)
+        where (cast(:publish as uuid) is null or e.event_id in (:publish,:ingestion))
+          and not exists(select from acknowledged p where p.producer=e.producer and
+            (p.wire<>p.ordinal or p.authority_version<=p.previous_version or not p.allowed
+              or p.config_revision is distinct from e.config_revision or p.version_id<>e.version_id
+              or p.withdrawal_head>e.withdrawal_head or p.effective_at>clock_timestamp() or p.sequence>e.sequence))
         """).param("t",key.tenant()).param("s",key.source()).param("ref",ref)
         .param("publish",pinned.map(RowPeriodicAttestations.Proof::publish).orElse(null),java.sql.Types.OTHER)
         .param("ingestion",pinned.map(RowPeriodicAttestations.Proof::ingestion).orElse(null),java.sql.Types.OTHER)
-        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.ingestionControl(r),r.getBoolean("live"))).list();
+        .query((r,n)->new RowPeriodicControl.Event(RowDelivery.ingestionControl(r),r.getBoolean("live"),
+            r.getLong("previous_sequence"),r.getLong("previous_version"))).list();
     var oEvents=new ArrayList<RowPeriodicControl.Event>();
     var aEvents=new ArrayList<RowPeriodicControl.Event>();
     for (var event:events) {
@@ -250,7 +263,7 @@ final class RowPeriodicEvidence {
       if ("ONBOARDING".equals(text(event.wire(),"producer"))) oEvents.add(event);
       else aEvents.add(event);
     }
-    check(!oEvents.isEmpty() && !aEvents.isEmpty() && !i.id().equals(u.id())
+    check(oEvents.size()==1 && aEvents.size()==1 && !i.id().equals(u.id())
         && i.id().toString().equals(text(aEvents.getLast().wire(),"eventId"))
         && approved.decision().equals(text(oEvents.getLast().wire(),"decisionRef")));
     var history=new RowPeriodicControl.History(approved.withdrawal(),false,oEvents,aEvents);

@@ -1324,7 +1324,7 @@ final class RowCsvExecution {
       String ref=candidate.at("/mapping/scope/bundleRef").asText();
       for(var readerRole:MappingReader.values()) {
         require(current(w),"CSV_FENCE");
-        var current=registry.csvRoleRead(tenant,w.source,ref,readerRole);
+        var current=registry.csvRoleRead(tenant,w.source,ref,readerRole,w.id);
         var proof=current.proof();
         if(proof==null || proof.grant().isBlank() || proof.revision()<1 || !proof.expiresAt().isAfter(Instant.now()))
           throw new SecurityException();
@@ -1745,6 +1745,8 @@ final class RowCsvExecution {
           select e.*,l.event_id is not null and
             (select count(*)=2 from ouf_onboarding.row_control_delivery d where d.event_id=e.event_id and d.state='ACK') live
           from ouf_onboarding.row_control_event e left join ouf_onboarding.row_live_decision l using(event_id)
+          join ouf_onboarding.row_control_delivery ack on ack.event_id=e.event_id
+            and ack.recipient='INGESTION_RUNTIME' and ack.state='ACK'
           where e.bundle_ref=:ref and not e.renewal and (e.operation='PUBLISH' or
             e.stream=ouf_onboarding.row_read_stream(e.bundle_ref,'INGESTION_RUNTIME'))
           order by e.sequence
@@ -1758,8 +1760,10 @@ final class RowCsvExecution {
       }
       if(o.isEmpty() || a.isEmpty() || !o.getLast().live() || !a.getLast().live()) throw pending();
       var facts=p.deepCopy().put("expiresAt",until.toString());
-      var events=RowPeriodicControl.events(facts,check.required("mapping"),
-          new RowPeriodicControl.History(0L,false,o,a),Instant.now());
+      var saved=current.get("pair")==null?null:renewal==null && current.get("technical")!=null
+          ?doc(current,"technical").required("events"):doc(current,"pair").at("/grant/events");
+      var events=RowPeriodicControl.csvEvents(facts,check.required("mapping"),
+          new RowPeriodicControl.History(0L,false,o,a),Instant.now(),saved);
       var result=renewal==null && current.get("technical")==null?RowCsvGrant.pair(p,request,approved,proofs,events,until,Instant.now())
           :doc(current,"pair");
       if(current.get("pair")!=null) {

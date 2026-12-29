@@ -3029,6 +3029,8 @@ class RowCsvPersistenceTest {
   private void healthy(RowControlGateway channel) {
     doReturn(new RowControlGateway.PreflightRoute(new RowPeriodicGrant.Profile("test-onboarding",hash(source),
         RowCsvGrant.CONTENT,java.time.Instant.now().plusSeconds(3600)),hash(pin))).when(channel).csvProfile(tenant,id);
+    when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class),any(UUID.class))).thenAnswer(call->
+        grants.csvRoleRead(tenant,id,call.getArgument(2),call.getArgument(3)));
     when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class))).thenAnswer(call->
         new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));
@@ -5897,6 +5899,76 @@ class RowCsvPersistenceTest {
     assertThat(udp.readable(ref)).isTrue();
   }
 
+  @Test void newApprovedVersionCannotSupplyConsentForThePublishedOne() throws Exception {
+    promoted();
+    var practice=UUID.randomUUID();
+    var params=Map.<String,Object>of("p",practice,"old",scope.practiceRef(),"c",UUID.randomUUID());
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("""
+          insert into ouf_onboarding.csv_practice(practice_id,tenant_id,issuer,subject_id,source_id,asset_id,
+            profile_id,staging_ref,source_document,policy_hash,command_key,request_hash,list_version)
+          select :p,tenant_id,issuer,subject_id,source_id,gen_random_uuid(),gen_random_uuid(),staging_ref,
+            source_document,policy_hash,gen_random_uuid(),request_hash,list_version+1
+          from ouf_onboarding.csv_practice where practice_id=:old
+          """).params(params).update();
+      db.sql("""
+          insert into ouf_onboarding.approval_challenge(challenge_id,onboarding_version_id,source_id,
+            configuration_hash,status,expires_at,confirmed_at)
+          select :c,:p,source_id,configuration_hash,'CONFIRMED',expires_at,confirmed_at
+          from ouf_onboarding.approval_challenge where onboarding_version_id=:old and status='CONFIRMED'
+          """).params(params).update();
+      db.sql("""
+          insert into ouf_onboarding.approval_decision(decision_id,challenge_id,onboarding_version_id,
+            actor_subject,decision,target_hash,authentication_context_ref,consent_until)
+          select gen_random_uuid(),:c,:p,actor_subject,decision,target_hash,authentication_context_ref,now()+interval '1 minute'
+          from ouf_onboarding.approval_decision where onboarding_version_id=:old and decision='APPROVE'
+          """).params(params).update();
+      db.sql("""
+          insert into ouf_onboarding.csv_execution(practice_id,challenge_id,binding)
+          select :p,:c,binding from ouf_onboarding.csv_execution where practice_id=:old
+          """).params(params).update();
+      status.setRollbackOnly();
+      var registry=permissions.registry;
+      assertThat(registry.csvRead(tenant,id,ref,"worker-u").proof().expiresAt()).isAfter(java.time.Instant.now().plusSeconds(60));
+      assertThat(registry.csvRoleRead(tenant,id,"candidate",MappingReader.UDP,practice).proof().expiresAt())
+          .isBefore(java.time.Instant.now().plusSeconds(61));
+      assertThatThrownBy(()->registry.csvRead(tenant,id,"unknown","worker-u")).isInstanceOf(SecurityException.class);
+      permissions.activate(2,permissions.members);
+      assertThat(registry.active().orElseThrow().version()).isEqualTo(2);
+      assertThat(registry.csvRead(tenant,id,ref,"worker-u").proof().expiresAt()).isAfter(java.time.Instant.now().plusSeconds(60));
+    });
+  }
+
+  @Test void failedConfirmationCannotRollBackTheNewPolicy() throws Exception {
+    promoted();
+    transactions.executeWithoutResult(status->{
+      status.setRollbackOnly();
+      db.sql("alter table ouf_onboarding.csv_read_confirmation add constraint test_confirmation_failure "
+          +"check (bundle_version<>2) not valid").update();
+      permissions.activate(2,permissions.members);
+      assertThat(permissions.registry.active().orElseThrow().version()).isEqualTo(2);
+      assertThat(db.sql("select count(*) from ouf_onboarding.row_live_decision where bundle_ref=:r and operation='MAPPING_READ'")
+          .param("r",ref).query(Integer.class).single()).isZero();
+    });
+  }
+
+  @Test void aShorterPolicyReplacesTheDeliveredProofOnTheFirstPass() throws Exception {
+    promoted();
+    pass();
+    var end=java.time.Instant.now().plusSeconds(600).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    List<Grant> shorter=org.springframework.test.util.ReflectionTestUtils.invokeMethod(permissions.compiler,
+        "compile",tenant,permissions.now.minusSeconds(60),end);
+    permissions.activate(2,shorter);
+    pass();
+    assertThat(java.time.Instant.parse(udp.wire.getLast().required("freshUntil").asText())).isEqualTo(end);
+    travel(java.time.Duration.ofSeconds(575));
+    permissions.activate(3,List.of(permissions.unrelated));
+    pass();
+    assertThat(db.sql("select fresh_until from ouf_onboarding.row_control_event where bundle_ref=:r and closing")
+        .param("r",ref).query((r,i)->r.getTimestamp(1).toInstant()).single()).isBeforeOrEqualTo(end.minusSeconds(575));
+  }
+
   @Test void promotedDataStayReadableForDaysWithFewDecisions() throws Exception {
     promoted();
     for(int hours=0;hours<8*24;hours++) {
@@ -7079,6 +7151,8 @@ class RowCsvPersistenceTest {
         insert into ouf_authorization.active_policy_bundle(singleton_key,bundle_id,version)
         values(true,'csv-test',1) on conflict do nothing
         """).update();
+    when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class),any(UUID.class))).thenAnswer(call->
+        grants.csvRoleRead(tenant,id,call.getArgument(2),call.getArgument(3)));
     when(grants.csvRoleRead(eq(tenant),eq(id),anyString(),any(MappingReader.class))).thenAnswer(call->
         new AuthorizationPolicyRegistry.CurrentRead(worker("ouf.onboarding.configuration.read"),
           new it.comune.trieste.ouf.onboarding.authorization.RowAuthority.ReadProof("fixture",1,java.time.Instant.now().plusSeconds(7200))));

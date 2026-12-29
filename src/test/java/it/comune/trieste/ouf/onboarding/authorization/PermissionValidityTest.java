@@ -18,6 +18,17 @@ class PermissionValidityTest {
   final Instant start=Instant.parse("2026-01-01T00:00:00Z");
   final String tenant="tenant";
 
+  @Test void utcBoundaryIsExclusiveForBothEndsAndBothOffsetDirections() throws Exception {
+    var node=json.valueToTree(new Grant("g","read",tenant,"alice",null,null,start,UNTIL_REVOKED));
+    var grant=(com.fasterxml.jackson.databind.node.ObjectNode)node;
+    for(String field:List.of("validFrom","validUntil")){
+      var dated=grant.deepCopy().put(field,"2099-01-01T00:30:00+01:00");
+      assertDoesNotThrow(()->json.treeToValue(dated,Grant.class));
+      dated.put(field,"2098-12-31T23:30:00-00:30");
+      assertThrows(JsonMappingException.class,()->json.treeToValue(dated,Grant.class));
+    }
+  }
+
   @Test void rolesAndProposalsRoundTripAndFailClosed() throws Exception {
     var assignment=new OufRoleCatalogue.Assignment("a","r","alice",null,start,UNTIL_REVOKED);
     var role=new OufRoleCatalogue.Role("r","Lettore",List.of(new OufRoleCatalogue.Permission("read",null)));

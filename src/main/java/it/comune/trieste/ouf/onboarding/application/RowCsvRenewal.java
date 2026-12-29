@@ -3,7 +3,6 @@ package it.comune.trieste.ouf.onboarding.application;
 import it.comune.trieste.ouf.onboarding.authorization.AuthorizationPolicyRegistry;
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -69,8 +68,11 @@ final class RowCsvRenewal {
   void renew() {
     if(!connected || tenant.isBlank()) return;
     List<UUID> due;
+    Optional<AuthorizationPolicyRegistry.ActiveBundle> observed;
     try {
-      due=db.sql("select x.practice_id "+DUE+"order by x.renew_at nulls first,x.practice_id limit "+BATCH)
+      observed=registry.active();
+      due=db.sql("select x.practice_id "+DUE+"order by ((x.renew_bundle,x.renew_version) is distinct from "
+          +"(a.bundle_id,a.version)) desc,x.renew_at nulls first,x.practice_id limit "+BATCH)
           .param("t",tenant).query(UUID.class).list();
     } catch(RuntimeException unavailable) {
       LOG.warn("CSV_RENEWAL_DELAYED cause={}",unavailable.getClass().getSimpleName());
@@ -80,19 +82,20 @@ final class RowCsvRenewal {
       try { tx.executeWithoutResult(status->examine(practice)); }
       catch(RuntimeException failure) { // The others go on.
         LOG.warn("CSV_RENEWAL_DELAYED practice={} cause={}",practice,failure.getClass().getSimpleName());
-        try { postpone(practice,failure); }
+        try { postpone(practice,failure,observed); }
         catch(RuntimeException unavailable) { return; }
       }
     }
   }
 
-  private void postpone(UUID practice,RuntimeException failure) {
+  private void postpone(UUID practice,RuntimeException failure,Optional<AuthorizationPolicyRegistry.ActiveBundle> active) {
     int failures=db.sql("select renew_failures from ouf_onboarding.csv_execution where practice_id=:p")
         .param("p",practice).query(Integer.class).single();
-    var active=registry.active();
     db.sql("""
         update ouf_onboarding.csv_execution set renew_at=clock_timestamp()+make_interval(secs=>:wait),
           renew_failures=least(1000,renew_failures+1),renew_bundle=:b,renew_version=:v where practice_id=:p
+          and (renew_at is null or renew_at<=clock_timestamp() or (renew_bundle,renew_version) is distinct from (:b,:v))
+          and exists(select from ouf_authorization.active_policy_bundle where singleton_key and bundle_id=:b and version=:v)
         """).param("wait",RowRetry.seconds(failures,failure)).param("p",practice)
         .param("b",active.map(AuthorizationPolicyRegistry.ActiveBundle::bundleId).orElse(null),java.sql.Types.VARCHAR)
         .param("v",active.map(AuthorizationPolicyRegistry.ActiveBundle::version).orElse(null),java.sql.Types.BIGINT).update();
@@ -127,34 +130,26 @@ final class RowCsvRenewal {
     int failures=changed?0:x.failures;
     Instant next=null; // NULL: wait for an answer, longer and longer.
     boolean expired=visibility!=null && (read.from().isBefore(visibility.epoch) || publish.from().isBefore(visibility.epoch));
-    if(until.isEmpty() || gate==VisibilityDelivery.Gate.HIDE) {
-      if(!read.shown().isAfter(now) || read.shown().isBefore(visibility==null?Instant.EPOCH:visibility.epoch)) {
-        next=now.plusSeconds(900);
-        if(gate==VisibilityDelivery.Gate.HIDE) visibility.closing(x.source);
-      } else if(read.closing() && read.received()) {
-        next=read.until();
-        if(gate==VisibilityDelivery.Gate.HIDE) visibility.closing(x.source);
+    boolean hide=gate==VisibilityDelivery.Gate.HIDE;
+    var plan=RowRenewals.plan(read,hide?Optional.empty():until,now,changed || x.failures>0?null:x.next,
+        expired || publish.lost(),false);
+    if(hide || until.isEmpty()) {
+      next=plan.next();
+      if(plan.action()==RowRenewals.Action.CLOSE && queued()) next=now.plusSeconds(1);
+      else if(plan.action()!=RowRenewals.Action.RECONCILE) {
+        if(plan.action()==RowRenewals.Action.CLOSE)
+          registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW,hide);
+        if(hide) visibility.closing(x.source);
       }
-      else if(read.settled()) {
-        if(queued()) next=now.plusSeconds(1);
-        else if(gate==VisibilityDelivery.Gate.HIDE) {
-          registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW,true);
-          visibility.closing(x.source);
-        } else registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW);
-      }
+    } else if(plan.action()==RowRenewals.Action.SHORTEN) {
+      registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW);
     } else if(gate==VisibilityDelivery.Gate.WAIT) {
       next=now.plusSeconds(2);
-    } else if(read.settled() && publish.settled()) {
-      // Nothing to gain when the permission itself ends with the decision.
-      boolean longer=until.get().isAfter(read.until().plusSeconds(1));
-      var planned=x.next==null || changed || x.failures>0?read.due(0.375):x.next;
-      if(expired || read.closing() || read.lost() || publish.lost() || longer && !planned.isAfter(now)) {
-        if(registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW)) decisions.publish(publish.event());
-      } else {
-        // Spread: publications approved or recovered together do not stay together.
-        next=longer?read.due(0.375+ThreadLocalRandom.current().nextDouble(0.125)):read.until();
-        if(!next.isAfter(now)) next=now.plusSeconds(60);
-      }
+    } else if(publish.settled()) {
+      if(plan.issue()) {
+        if(registry.renewCsvRead(read.event(),x.source,x.ref,CLOSING,RowRenewals.SKEW))
+          decisions.publish(publish.event(),until.get());
+      } else next=plan.next();
     }
     if(next!=null) failures=gate==VisibilityDelivery.Gate.WAIT?Math.max(1,failures):0;
     else next=now.plusSeconds(RowRetry.seconds(failures++));
