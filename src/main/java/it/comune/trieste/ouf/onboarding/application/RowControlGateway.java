@@ -644,7 +644,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       case QUARANTINE -> {
         require("$CSV".equals(key.source) && lookup==null,"ROW_ROUTE");
         base+=to.equals("udp")?"lot-quarantine/ONBOARDING":"operations/quarantines";
-        expected=to.equals("udp")?"ouf.udp.lot.onboarding.quarantine.read":"ingestion.operations.read";
+        expected=to.equals("udp")?"ouf.udp.lot.onboarding.quarantine.read":"ouf.ingestion.onboarding.quarantines.read";
       }
       case VERSION -> {
         require("$CSV".equals(key.source) && to.equals("udp") && lookup==null,"ROW_ROUTE");

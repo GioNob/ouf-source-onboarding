@@ -2,9 +2,9 @@
   {
     "ownerRef": "ingestion",
     "descriptor": {
-      "capabilityId": "ingestion.operations.read",
+      "capabilityId": "ouf.ingestion.onboarding.quarantines.read",
       "operation": "READ",
-      "requiredScope": "ingestion.operations.read",
+      "requiredScope": "ouf.ingestion.onboarding.quarantines.read",
       "allowedActors": [
         "SERVICE"
       ]

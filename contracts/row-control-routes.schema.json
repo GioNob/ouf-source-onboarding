@@ -406,7 +406,7 @@
                 "sourceId": {"const": "$CSV"},
                 "recipient": {"const": "INGESTION_RUNTIME"},
                 "producer": {"const": "ONBOARDING"},
-                "scope": {"const": "ingestion.operations.read"},
+                "scope": {"const": "ouf.ingestion.onboarding.quarantines.read"},
                 "url": {"pattern": "/api/internal/v1/ingestion/operations/quarantines$"}
               }
             },

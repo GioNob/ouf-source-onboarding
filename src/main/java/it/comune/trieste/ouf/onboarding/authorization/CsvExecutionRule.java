@@ -18,7 +18,7 @@ public final class CsvExecutionRule extends CsvRule {
   private final String onboarding,ingestion,udp;
   private final ObjectProvider<Clients> clients;
   @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
-  private static final List<String> REMINDERS=List.of("ingestion.operations.read","ouf.udp.lot.onboarding.quarantine.read");
+  private static final List<String> REMINDERS=List.of("ouf.ingestion.onboarding.quarantines.read","ouf.udp.lot.onboarding.quarantine.read");
   private static final List<String> OUTBOUND=List.of(
       "ouf.ingestion.lot-preflight.write",
       "ouf.ingestion.mapping.check",

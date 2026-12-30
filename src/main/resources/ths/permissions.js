@@ -62,7 +62,7 @@
    'ouf.udp.lot.onboarding.install':'Installare in UDP la configurazione del lotto',
    'ouf.udp.lot.onboarding.installed.read':'Leggere la configurazione installata in UDP',
    'ouf.udp.lot.onboarding.quarantine.read':'Leggere i conteggi delle righe ferme in UDP',
-   'ingestion.operations.read':'Leggere i conteggi delle righe ferme in Ingestion',
+   'ouf.ingestion.onboarding.quarantines.read':'Leggere i conteggi delle righe ferme in Ingestion',
    'ouf.udp.lot.onboarding.head.read':'Verificare la versione corrente del lotto in UDP',
    'ouf.ingestion.authorization.decisions.write':'Inviare le decisioni sui permessi a Ingestion',
    'ouf.udp.authorization.decisions.write':'Inviare le decisioni sui permessi a UDP',

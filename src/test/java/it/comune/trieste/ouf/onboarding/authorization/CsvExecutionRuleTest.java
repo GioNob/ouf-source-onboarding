@@ -121,12 +121,12 @@ class CsvExecutionRuleTest {
     var start=now.minusSeconds(1);
     var end=now.plusSeconds(600);
     var compiled=rule.compile("town",start,end);
-    var summary=Set.of("ingestion.operations.read","ouf.udp.lot.onboarding.quarantine.read");
+    var summary=Set.of("ouf.ingestion.onboarding.quarantines.read","ouf.udp.lot.onboarding.quarantine.read");
     var previous=compiled.stream().filter(g->!summary.contains(g.capabilityId())).toList();
     assertTrue(rule.complete("town",previous));
     assertEquals(List.of("onb","onb"),compiled.stream().filter(g->summary.contains(g.capabilityId()))
         .map(Grant::servicePrincipalId).toList());
-    assertFalse(rule.complete("town",compiled.stream().filter(g->!"ingestion.operations.read".equals(g.capabilityId())).toList()));
+    assertFalse(rule.complete("town",compiled.stream().filter(g->!"ouf.ingestion.onboarding.quarantines.read".equals(g.capabilityId())).toList()));
     assertEquals(List.of("onb"),compiled.stream().filter(g->g.capabilityId().equals("ouf.udp.onboarding.visibility.write"))
         .map(Grant::servicePrincipalId).toList());
     assertFalse(compiled.stream().anyMatch(g->g.capabilityId().equals("ouf.onboarding.visibility.close-others")));

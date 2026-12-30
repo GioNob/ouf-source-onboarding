@@ -26,7 +26,7 @@ class QuarantineRemindersTest {
     for(boolean udp:List.of(false,true)) {
       var key=new RowControlGateway.Key("tenant","$CSV","ONBOARDING",udp?"UDP":"INGESTION_RUNTIME","QUARANTINE");
       var url=java.net.URI.create("https://gateway/api/internal/v1/"+(udp?"udp/lot-quarantine/ONBOARDING":"ingestion/operations/quarantines"));
-      RowControlGateway.validate(key,url,null,udp?"ouf.udp.lot.onboarding.quarantine.read":"ingestion.operations.read");
+      RowControlGateway.validate(key,url,null,udp?"ouf.udp.lot.onboarding.quarantine.read":"ouf.ingestion.onboarding.quarantines.read");
       assertThatThrownBy(()->RowControlGateway.validate(key,url,null,"ouf.udp.lot.onboarding.head.read"))
           .isInstanceOf(IllegalArgumentException.class);
     }
