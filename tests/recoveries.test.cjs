@@ -27,6 +27,13 @@ async function page(read, write, confirm = () => true) {
 const denied = {status:403,ok:false};
 const reply = items => ({ok:true,status:200,json:async()=>({items,canWrite:true,csrfHeader:'X-Test',csrfToken:'test'})});
 const item = {id,version:3,reason:'Formato non valido'};
+test('promemoria parziale visibile anche senza conteggi confermati',async()=>{
+  const views=await page(async url=>url==='api/reminders'?{ok:true,json:async()=>({
+    month:'2026-12',partial:true,items:[]
+  })}:denied);
+  assert.match(views.reminders.text,/parziale/i);
+  assert.doesNotMatch(views.reminders.text,/0 righe/);
+});
 test('un promemoria mensile, collegamenti solo alle schede e nessun comando',async()=>{
   const path='/trusted-human/onboarding/?practice='+id;
   const views=await page(async url=>url==='api/reminders'?{ok:true,json:async()=>({

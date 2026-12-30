@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const sections = {
-    reminders: {title:'Promemoria mensile · Righe CSV in quarantena'},
+    reminders: {title:'Promemoria mensile · Righe ferme per fonte'},
     quarantine: {
       title:'Righe in quarantena', action:'Rendi pronta la riga',
       effect:'La riga sarà pronta per un nuovo tentativo. Questa scelta non avvia la rielaborazione.',
@@ -62,21 +62,43 @@
   function reminder(panel,page) {
     const delivery={PENDING:'Da consegnare',DELIVERED:'Consegnato',WITHHELD:'Invio sospeso per variazione dei dati o dei permessi',
       BLOCKED:'Invio bloccato',EXHAUSTED:'In attesa di verifica del canale'};
-    if (!page.items.length) return refused(panel);
+    if (!page.items.length && !page.partial) return refused(panel);
+    panel.truncated=!!page.partial;
+    if (page.partial) {
+      const wait=Number.isSafeInteger(page.retryAfter) && page.retryAfter>0;
+      panel.root.append(element('p',wait
+        ? 'Promemoria parziale. Un servizio non risponde. Aggiornerò i conteggi automaticamente.'
+        : 'Promemoria parziale. Non è stato possibile verificare tutte le righe.'));
+      if (wait) {
+        const version=panel.version;
+        panel.timer=setTimeout(()=>{
+          if (panel.version===version && !ThsSession.denied) load(panel);
+        },Math.min(2147483647,Math.max(5,page.retryAfter)*1000));
+      }
+    }
     panel.root.append(element('p',page.month+' · Invio esterno · '+(delivery[page.delivery] || 'Da verificare')),
       element('p','Le righe restano qui fino alla correzione, allo scarto autorizzato o alla sostituzione con una nuova versione.'));
+    const sources=new Map();
     for (const item of page.items) {
-      const article=element('article');
-      article.append(element('h3','Fonte '+item.source),element('p',item.reason+' · '+item.count+
-        (item.count===1?' riga':' righe')+' dal '+new Date(item.since).toLocaleDateString('it-IT',{timeZone:'Europe/Rome'})));
-      for (const path of item.links) {
-        if (!/^\/trusted-human\/onboarding\/\?(practice|challenge)=[0-9a-f-]{36}$/.test(path)) continue;
-        const link=element('a','Esamina le righe');
-        link.href=path;
-        article.append(link);
+      if (!sources.has(item.source)) sources.set(item.source,[]);
+      sources.get(item.source).push(item);
+    }
+    for (const [source,items] of sources) {
+      const total=page.totals?.[source] ?? items.reduce((sum,item)=>sum+item.count,0);
+      panel.root.append(element('h3','Fonte '+source+' · '+total+(total===1?' riga':' righe')+
+        (page.partial?(total===1?' confermata finora':' confermate finora'):'')));
+      for (const item of items) {
+        const article=element('article');
+        article.append(element('p',item.reason+' · '+item.count+
+          (item.count===1?' riga':' righe')+' dal '+new Date(item.since).toLocaleDateString('it-IT',{timeZone:'Europe/Rome'})));
+        for (const path of item.links) {
+          if (!/^\/trusted-human\/onboarding\/\?(practice|challenge)=[0-9a-f-]{36}$/.test(path)) continue;
+          const link=element('a','Esamina le righe');
+          link.href=path;
+          article.append(link);
+        }
+        panel.root.append(article);
       }
-      if (!item.links.length) article.append(element('p','La scheda di verifica non è ancora disponibile.'));
-      panel.root.append(article);
     }
     panel.state='ready';
   }
@@ -159,6 +181,7 @@
 
   async function send(panel,page,item,command) {
     sending=panel.sending=true;
+    if (panel.timer) { clearTimeout(panel.timer); panel.timer=null; }
     panel.version={};
     panel.page=null;
     ThsSession.turn('saving');

@@ -8,6 +8,35 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 class SourceApiRecoveryTest {
   @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints={128,3})
+  void monthlyReadCannotReopenAnExhaustedIncidentOnRestart(int attempts) {
+    var db=mock(JdbcClient.class);
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    var clock=mock(JdbcClient.MappedQuerySpec.class);
+    when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query(java.sql.Timestamp.class)).thenReturn(clock);
+    var now=java.time.Instant.now();
+    when(clock.single()).thenReturn(java.sql.Timestamp.from(now));
+    var row=new HashMap<String,Object>();
+    row.put("incident_id",UUID.randomUUID());
+    row.put("generation",1L);
+    row.put("binding_ref",SourceApiRecovery.REMINDER+"UDP");
+    row.put("paused",false);
+    row.put("attempts",attempts);
+    row.put("maximum_attempts",128);
+    row.put("deadline",java.sql.Timestamp.from(now.plusSeconds(attempts==128?7200:30)));
+    row.put("retry_at",java.sql.Timestamp.from(now));
+    for(boolean paused:List.of(false,true)) {
+      row.put("paused",paused);
+      var replica=new SourceApiRecovery(db,null,null);
+      SourceApiRecovery.Lease lease=org.springframework.test.util.ReflectionTestUtils.invokeMethod(replica,"reserve",row);
+      assertThat(lease.failure().status().value()).isEqualTo(409);
+    }
+    verify(statement).param("outcome","EXHAUSTED");
+    verify(db,never()).sql(contains("generation=generation+1"));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"csv-assessment-v1",SourceApiRecovery.TYPED,"csv-assessment-v3"})
   void continuousAssessmentKeepsItsFenceAndIncidentBeyondBothLegacyLimits(String binding) {
     var db=mock(JdbcClient.class);

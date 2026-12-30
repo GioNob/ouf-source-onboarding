@@ -32,6 +32,27 @@ import org.springframework.security.oauth2.jwt.*;
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
 final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.Clients, Configured.Owner {
   record Key(String tenant,String source,String producer,String recipient,String operation) {}
+  static final String QUARANTINE="QUARANTINE";
+
+  QuarantineReminders.Summary quarantines(String tenant,String source,boolean udp,ObjectNode query) {
+    var target=udp?"UDP":"INGESTION_RUNTIME";
+    var route=resolve(new Key(tenant,source,"ONBOARDING",target,QUARANTINE));
+    require(route.template,"ROW_ROUTE");
+    var scope=udp?query.required("scope"):query;
+    require(source.equals(scope.path("sourceId").textValue()) && (!udp || tenant.equals(scope.path("tenant").textValue())),"ROW_ROUTE");
+    if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+      throw new IllegalStateException("ROW_PROOF_TX");
+    return recovery.fetch(tenant,SourceApiRecovery.REMINDER+target,recoveryResource(QUARANTINE,source),()->{
+      try {
+        var reply=send(route,route.post,null,query,4096,65536,()->true);
+        return QuarantineReminders.summary(source,udp,reply);
+      } catch(RowDelivery.Transient wait) { throw unavailable(wait); }
+      catch(SourceApiFetchPort.Failure classified) { throw classified; }
+      catch(SecurityException denied) { throw new SourceApiFetchPort.Failure("SOURCE_ADMISSION_DENIED",null); }
+      catch(RuntimeException invalid) { throw new SourceApiFetchPort.Failure("SOURCE_RESPONSE_INVALID",null); }
+    });
+  }
+
   /**
    * Asks UDP whether it keeps the original of a run. The practice may have ended long ago, so the question needs an
    * ordinary permission and not the approval of a load. For the same reason its route is optional and is not
@@ -131,7 +152,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   private static boolean load(Key k) {
-    return "$CSV".equals(k.source) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA,VERSION).contains(k.operation);
+    return "$CSV".equals(k.source) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA,VERSION,QUARANTINE).contains(k.operation);
   }
 
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
@@ -489,7 +510,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         } else require(!key.source.startsWith("$") && !CUSTODY.equals(operation),"sourceId deve essere $CSV o una fonte API");
         var post=endpoint(item.get("url").asText());
         boolean preflight="PREFLIGHT".equals(operation);
-        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY,VERSION).contains(operation);
+        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY,VERSION,QUARANTINE).contains(operation);
         var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
         boolean negotiable=item.has("exchangeUrl");
         require(!negotiable || preflight || "CHECK".equals(operation),"ROW_ROUTE");
@@ -619,6 +640,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         require("$CSV".equals(key.source) && to.equals("udp") && lookup!=null,"ROW_ROUTE");
         base+="row-model/onboarding/visibility";
         expected="ouf.udp.onboarding.visibility.write";
+      }
+      case QUARANTINE -> {
+        require("$CSV".equals(key.source) && lookup==null,"ROW_ROUTE");
+        base+=to.equals("udp")?"lot-quarantine/ONBOARDING":"operations/quarantines";
+        expected=to.equals("udp")?"ouf.udp.lot.onboarding.quarantine.read":"ingestion.operations.read";
       }
       case VERSION -> {
         require("$CSV".equals(key.source) && to.equals("udp") && lookup==null,"ROW_ROUTE");

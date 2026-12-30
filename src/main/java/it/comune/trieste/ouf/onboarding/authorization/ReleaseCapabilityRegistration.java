@@ -53,6 +53,7 @@ public class ReleaseCapabilityRegistration {
         var catalogues = new java.util.ArrayList<>(CATALOGUES);
         if (rowModel) catalogues.add("catalogue/row-model-capabilities.json");
         if (rowModel && v2) catalogues.add("catalogue/row-model-v2-capabilities.json");
+        if (rowModel && v2) catalogues.add("catalogue/quarantine-reminder-capabilities.json");
         if (rowModel && v2 && openData) catalogues.add("catalogue/open-data-capabilities.json");
         if (codelistDoubts) catalogues.add(CODELIST_DOUBTS);
         if (certificateSettings) catalogues.add("catalogue/certificate-settings-capabilities.json");

@@ -604,6 +604,17 @@ async function resumeHour(p) {
   timers[0][0]();
   await tick();
 }
+test('Promemoria · il totale parziale si completa da solo nella stessa pagina',async()=>{
+  const item={source:'csv-a',reason:'Righe ferme in Ingestion',count:3,since:'2026-01-03T08:30:00Z',links:[]};
+  const page={month:'2026-12',partial:true,retryAfter:5,items:[item]};
+  const p=await surface('recoveries','',path=>path==='api/reminders'?page:403);
+  assert.ok(p.find('Promemoria parziale. Un servizio non risponde. Aggiornerò i conteggi automaticamente.'));
+  p.answer(()=>({...page,partial:false,totals:{"csv-a":5},items:[item,{...item,reason:'Righe ferme in UDP',count:2}]}));
+  await p.retry();
+  assert.ok(p.find('Fonte csv-a · 5 righe'));
+  assert.ok(!p.find('Promemoria parziale. Un servizio non risponde. Aggiornerò i conteggi automaticamente.'));
+  assert.equal(p.timers.size,0);
+});
 const udp={...csrf,canWrite:true,items:[{id,version:1,reason:'SENTINEL'}]};
 test('UDP · al ritorno durante il dettaglio sospeso verifica la lista e cancella il motivo',async()=>{
   const p=await surface('recoveries','',path=>path==='api/materialization'?udp:path.endsWith(id)?hour():403);

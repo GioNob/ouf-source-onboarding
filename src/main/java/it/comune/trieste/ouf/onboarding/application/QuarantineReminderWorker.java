@@ -17,6 +17,7 @@ import org.springframework.stereotype.Service;
 @ConditionalOnProperty(name={"ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 final class QuarantineReminderWorker {
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(QuarantineReminderWorker.class);
+  private final AtomicBoolean preparing=new AtomicBoolean();
   private final AtomicBoolean working=new AtomicBoolean();
   private final JdbcClient db;
   private final QuarantineReminders notices;
@@ -35,6 +36,13 @@ final class QuarantineReminderWorker {
 
   @Scheduled(fixedDelay=3600000,initialDelayString="${ouf.onboarding.row-model.csv-resume-initial-ms:5000}")
   void prepare() {
+    if(!preparing.compareAndSet(false,true)) return;
+    Thread.startVirtualThread(()->{
+      try { discover(); } finally { preparing.set(false); }
+    });
+  }
+
+  private void discover() {
     try {
       for (int i=0;i<16 && notices.enqueue()==512;i++);
     } catch (RuntimeException unavailable) {
@@ -84,7 +92,7 @@ final class QuarantineReminderWorker {
     var w=claim.get();
     try {
       if (w.probe()) {
-        if (w.dependency()!=null && channel.healthy(Dependency.valueOf(w.dependency()))) renew(w);
+        if (w.dependency()!=null && !Dependency.SUMMARY.name().equals(w.dependency()) && channel.healthy(Dependency.valueOf(w.dependency()))) renew(w);
         else finish(w,"EXHAUSTED",3600,w.dependency());
       } else {
         finish(w,send(w,channel),0,w.dependency());
