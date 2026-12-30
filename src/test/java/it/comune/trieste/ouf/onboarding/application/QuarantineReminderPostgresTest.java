@@ -72,6 +72,19 @@ class QuarantineReminderPostgresTest {
         .param(id).query(String.class).list()).containsSubsequence("PENDING","CLAIMED","EXHAUSTED","PROBE_CONFIRMED","DELIVERED");
   }
 
+  @Test void summaryWaitSurvivesRestartWithoutSendingAnIncompleteNotice() {
+    insert(0);
+    var complete=notices.current(user);
+    when(notices.current(user)).thenThrow(new Unavailable(Dependency.SUMMARY,7200)).thenReturn(complete);
+    assertThat(step()).isFalse();
+    assertThat(row()).containsEntry("state","PENDING").containsEntry("paused",true);
+    verify(channel,never()).deliver(any(),any(),any(),any(),any());
+    due();
+    step();
+    assertThat(row()).containsEntry("state","DELIVERED");
+    verify(channel).deliver(eq(id),any(),eq(owner),any(),any());
+  }
+
   @Test void revocationWhileWaitingPreventsAnotherDelivery() {
     insert(0);
     when(channel.current(owner)).thenThrow(new Unavailable(Dependency.IDENTITY,7200)).thenReturn(Optional.empty());

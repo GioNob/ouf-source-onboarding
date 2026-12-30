@@ -6422,6 +6422,33 @@ class RowCsvPersistenceTest {
         .param("r",ref).query((r,i)->r.getTimestamp(1).toInstant()).single()).isBeforeOrEqualTo(end.minusSeconds(575));
   }
 
+  @Test void monthlyReminderFindsAnOwnerWithOnlyRemoteRows() throws Exception {
+    promoted();
+    var head=JSON.createObjectNode().put("partitionKey","part-0");
+    head.set("scope",executionDocument("facts").required("scope"));
+    transactions.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("update ouf_onboarding.csv_execution set visible_head=? where practice_id=?")
+          .param(canonical(head)).param(scope.practiceRef()).update();
+    });
+    var gateway=mock(RowControlGateway.class);
+    var empty=new QuarantineReminders.Summary(List.of(),false,0);
+    var held=new QuarantineReminders.Group(id,"Righe ferme in UDP",2,"2026-01-01T00:00:00Z",List.of());
+    when(gateway.quarantines(anyString(),anyString(),anyBoolean(),any())).thenReturn(empty);
+    when(gateway.quarantines(tenant,id,true,head)).thenReturn(new QuarantineReminders.Summary(List.of(held),false,0));
+    var notices=new QuarantineReminders(db,csv,Optional.of(gateway));
+    notices.enqueue();
+    notices.enqueue();
+    assertThat(db.sql("""
+        select count(*) from ouf_onboarding.quarantine_reminder where tenant_id=? and issuer=? and subject_id=?
+          and period=%s
+        """.formatted(QuarantineReminders.PERIOD)).param(tenant).param(human.issuer()).param(human.subjectId())
+        .query(Integer.class).single()).isOne();
+    assertThat(notices.current(human)).containsExactly(held);
+    assertThat(notices.page(human).partial()).isFalse();
+    assertThatThrownBy(()->notices.page(user)).isInstanceOf(SecurityException.class);
+  }
+
   @Test void promotedDataStayReadableForDaysWithFewDecisions() throws Exception {
     promoted();
     for(int hours=0;hours<8*24;hours++) {

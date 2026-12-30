@@ -452,6 +452,14 @@ public class SourceApiRecovery {
     return reserve(row);
   }
 
+  static final String REMINDER="quarantine-summary:";
+  private DomainFailure exhaust(UUID id) {
+    signal(id);
+    archive(id,"EXHAUSTED");
+    db.sql("update "+TABLE+" set paused=true,fence=null"+ID).param("id",id).update();
+    return new DomainFailure(HttpStatus.CONFLICT,"REMINDER_EXHAUSTED","Lettura in attesa di autorizzazione");
+  }
+
   private Lease reserve(Map<String,Object> current) {
     var row=current;
     String binding=(String)row.get("binding_ref");
@@ -460,7 +468,8 @@ public class SourceApiRecovery {
     UUID id=(UUID)row.get("incident_id");
     long measured=System.nanoTime();
     Instant now=db.sql("select clock_timestamp()").query(java.sql.Timestamp.class).single().toInstant();
-    if ((boolean)row.get("paused") && !now.isBefore(time(row,"retry_at")) &&
+    boolean bounded=binding.startsWith(REMINDER);
+    if (!bounded && (boolean)row.get("paused") && !now.isBefore(time(row,"retry_at")) &&
         (automatic || row.get("last_code")==null || Set.of("SOURCE_UNAVAILABLE","SOURCE_OUTCOME_UNKNOWN",
          "CATALOG_UNAVAILABLE","SOURCE_RATE_LIMITED").contains(row.get("last_code"))))
       row=reopen(row);
@@ -468,7 +477,12 @@ public class SourceApiRecovery {
     Instant deadline=time(row,"deadline"), retry=time(row,"retry_at");
     var fence=UUID.randomUUID();
     DomainFailure error=null;
-    if ((boolean)row.get("paused")) {
+    if (bounded && (boolean)row.get("paused")) {
+      error=new DomainFailure(HttpStatus.CONFLICT,"REMINDER_PAUSED","Lettura da verificare");
+    } else if (bounded && (row.get("fence")==null || !now.isBefore(retry))
+        && ((int)row.get("attempts")>=(int)row.get("maximum_attempts") || !now.plus(allowed).isBefore(deadline))) {
+      error=exhaust(id);
+    } else if ((boolean)row.get("paused")) {
       if (!unattended(binding) && row.get("last_code") instanceof String code &&
           !(probed(binding) && ("SOURCE_OUTCOME_UNKNOWN".equals(code) || "CATALOG_UNAVAILABLE".equals(code)))) {
         if (SourceApiSchema.Unreadable.CODE.equals(code)) throw new SourceApiSchema.Unreadable();
@@ -482,7 +496,9 @@ public class SourceApiRecovery {
     else if (now.isBefore(retry)) error=waiting(deadline,now,retry);
     else {
       String counter="attempts=least(attempts::bigint+1,2147483647),deadline=clock_timestamp()+:lease * interval '1 second'";
-      deadline=now.plus(allowed).plusSeconds(5);
+      if(bounded) counter="attempts=attempts+1";
+      var leaseEnd=now.plus(allowed).plusSeconds(5);
+      if(!bounded || leaseEnd.isBefore(deadline)) deadline=leaseEnd;
       db.sql("update "+TABLE+" set "+counter+",fence=:f,"+
           "last_code=case when :probed then 'SOURCE_OUTCOME_UNKNOWN' else last_code end,"+
           "reader_catalog=:catalog,retry_at=clock_timestamp()+:lease * interval '1 second'"+ID)
@@ -510,6 +526,10 @@ public class SourceApiRecovery {
     var now=time(row,"now");
     var deadline=time(row,"deadline");
     boolean automatic=automatic(row);
+    boolean bounded=((String)row.get("binding_ref")).startsWith(REMINDER);
+    if(bounded && !now.isBefore(deadline)) return exhaust(lease.id());
+    if(bounded && !now.isBefore(time(row,"retry_at"))) missedDispatch=true;
+    if(bounded && failureCode!=null && retryAfter==null) signal(lease.id());
     if (missedDispatch) {
       failureCode="SOURCE_UNAVAILABLE";
       retryAfter=Duration.ZERO;
@@ -539,6 +559,8 @@ public class SourceApiRecovery {
     long delay=Math.max(slow?900:Math.min(900,ordinary),RowRetry.credible(retryAfter.toSeconds()));
     db.sql("update "+TABLE+" set last_code=:code,credential_rejected=:rejected,fence=null,retry_at=clock_timestamp()+ :delay * interval '1 second'"+ID)
         .param("rejected",rejected).param("code",failureCode).param("delay",delay).param("id",lease.id()).update();
+    if(bounded && (attempt>=(int)row.get("maximum_attempts") || !now.plusSeconds(delay).plus(MAX_CALL).isBefore(deadline)))
+      return exhaust(lease.id());
     boolean limited=probed(binding) && "SOURCE_RATE_LIMITED".equals(failureCode);
     if (limited) return pressure(Duration.ofSeconds(delay));
     return waiting(deadline,now,now.plusSeconds(delay));

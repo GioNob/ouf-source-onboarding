@@ -46,6 +46,7 @@
             "enum": [
               "PREFLIGHT",
               "CHECK",
+              "QUARANTINE",
               "CSV_VERSION",
               "PUBLISH",
               "WITHDRAW",
@@ -172,6 +173,7 @@
                 "enum": [
                   "CHECK",
                   "INSTALLED",
+                  "QUARANTINE",
                   "HEAD",
                   "DISTINCT",
                   "CUSTODY"
@@ -382,6 +384,30 @@
                 "url": {
                   "pattern": "/api/internal/v1/udp/mapping-compatibility/installed/ONBOARDING$"
                 }
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "QUARANTINE"
+                },
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "UDP"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.udp.lot.onboarding.quarantine.read"},
+                "url": {"pattern": "/api/internal/v1/udp/lot-quarantine/ONBOARDING$"}
+              }
+            },
+            {
+              "properties": {
+                "operation": {
+                  "const": "QUARANTINE"
+                },
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "INGESTION_RUNTIME"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ingestion.operations.read"},
+                "url": {"pattern": "/api/internal/v1/ingestion/operations/quarantines$"}
               }
             },
             {

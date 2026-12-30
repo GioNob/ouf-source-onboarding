@@ -11,8 +11,10 @@ import static it.comune.trieste.ouf.onboarding.application.QuarantineReminders.*
  * acceptance deadline, and enforce current recipient authority at acceptance.
  */
 public interface QuarantineChannel {
-  record Message(String month,String page,List<Group> groups) {}
-  enum Dependency { IDENTITY, CHANNEL }
+  record Message(String month,String page,List<Group> groups) {
+    public Map<String,Long> totals() { return QuarantineReminders.totals(groups); }
+  }
+  enum Dependency { IDENTITY, CHANNEL, SUMMARY }
   final class Unavailable extends RuntimeException {
     final Dependency dependency;
     final long retryAfter;

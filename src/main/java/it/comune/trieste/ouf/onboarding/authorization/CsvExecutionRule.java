@@ -18,6 +18,7 @@ public final class CsvExecutionRule extends CsvRule {
   private final String onboarding,ingestion,udp;
   private final ObjectProvider<Clients> clients;
   @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
+  private static final List<String> REMINDERS=List.of("ingestion.operations.read","ouf.udp.lot.onboarding.quarantine.read");
   private static final List<String> OUTBOUND=List.of(
       "ouf.ingestion.lot-preflight.write",
       "ouf.ingestion.mapping.check",
@@ -120,6 +121,9 @@ public final class CsvExecutionRule extends CsvRule {
     // Turning publication on or off must not stop the ordinary files until someone approves the rule again.
     boolean internet=actual.stream().anyMatch(g->INTERNET.equals(g.capabilityId()));
     var expected=compile(target,first.validFrom(),first.validUntil(),slots,internet);
+    // A prior approval remains valid for loads, without granting either new read.
+    if(actual.stream().noneMatch(g->REMINDERS.contains(g.capabilityId())))
+      expected=expected.stream().filter(g->!REMINDERS.contains(g.capabilityId())).toList();
     return actual.size()==expected.size() && new HashSet<>(actual).equals(new HashSet<>(expected));
   }
 
@@ -136,6 +140,7 @@ public final class CsvExecutionRule extends CsvRule {
       boolean a=cap.contains(".authorization.");
       grants.add(member(prefix(tenant)+(a?"authorization":"onboarding")+":"+cap,a?auth:onboarding,cap,start,end));
     }
+    for(String cap:REMINDERS) grants.add(member(prefix(tenant)+"onboarding:"+cap,onboarding,cap,start,end));
     for(var slot:slots) {
       String client=slot.client();
       if(client==null || client.isBlank() || client.contains(",") || !ids.add(client)
