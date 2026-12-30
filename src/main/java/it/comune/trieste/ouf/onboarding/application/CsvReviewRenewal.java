@@ -7,8 +7,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Origin of the live card, only through uninterrupted automatic expiry renewals.
  * A receipt and its public basis are immutable for (practice, revision). */
 record CsvReviewRenewal(UUID requestId,UUID replacementChallengeId,int replacementVersion) {
-  static Optional<CsvReviewRenewal> find(JdbcClient db,UUID practice,int revision,int version,UUID current) {
-    return db.sql("""
+  private static final String CHAIN="""
         with recursive chain as (
           select challenge_id,review_version,command_key from ouf_onboarding.csv_review
           where practice_id=:p and revision=:r and review_version=:v and challenge_id=:c
@@ -20,6 +19,17 @@ record CsvReviewRenewal(UUID requestId,UUID replacementChallengeId,int replaceme
           join ouf_onboarding.approval_challenge expired on expired.challenge_id=prev.challenge_id
             and expired.onboarding_version_id=:p and expired.status='EXPIRED'
         )
+        """;
+
+  static boolean continues(JdbcClient db,RowCsvPractice.TermContext c,UUID previous,int version) {
+    return db.sql(CHAIN+"""
+        select exists(select from chain where challenge_id=:old and review_version=:version)
+        """).param("p",c.practice()).param("r",c.revision()).param("v",c.version()).param("c",c.challenge())
+        .param("old",previous).param("version",version).query(Boolean.class).single();
+  }
+
+  static Optional<CsvReviewRenewal> find(JdbcClient db,UUID practice,int revision,int version,UUID current) {
+    return db.sql(CHAIN+"""
         select origin.challenge_id,origin.review_version,origin.command_key
         from chain origin join ouf_onboarding.csv_transition prior
           on prior.practice_id=:p and prior.revision=:r and prior.version=origin.review_version-1

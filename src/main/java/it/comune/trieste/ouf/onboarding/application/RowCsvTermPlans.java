@@ -55,6 +55,10 @@ public final class RowCsvTermPlans {
   private static void permit(boolean ok) { if(!ok) throw new SecurityException(); }
 
   private ObjectNode latest(UUID practice) {
+    return latest(db,practice);
+  }
+
+  static ObjectNode latest(JdbcClient db,UUID practice) {
     return db.sql("""
         select document::text,version from ouf_onboarding.csv_term_plan
         where practice_id=:p order by version desc limit 1
@@ -71,10 +75,27 @@ public final class RowCsvTermPlans {
     return state(p)==PUBLISHING && p.has("sent") && !p.has("decisionProof");
   }
 
+  private static boolean sameContent(ObjectNode p,TermContext c) {
+    return c.editable() && c.binding().equals(p.path("binding").asText())
+        && c.revision()==p.path("originRevision").asInt() && c.basis().equals(p.path("originBasisHash").asText());
+  }
+
   private static boolean bound(ObjectNode p,TermContext c) {
-    return c.editable() && c.binding().equals(p.path("binding").asText()) && c.version()==p.path("practiceVersion").asInt()
-        && c.revision()==p.path("originRevision").asInt() && c.basis().equals(p.path("originBasisHash").asText())
+    return sameContent(p,c) && c.version()==p.path("practiceVersion").asInt()
         && c.challenge().toString().equals(p.path("challenge").asText());
+  }
+
+  // Also project renewals that predate automatic plan transfer. GET never writes.
+  static boolean reopen(JdbcClient db,ObjectNode p,TermContext c) {
+    if(ended(p) || p.has("meaningTargets") || !sameContent(p,c) || c.version()<=p.path("practiceVersion").asInt()
+        || !CsvReviewRenewal.continues(db,c,UUID.fromString(p.required("challenge").asText()),p.get("practiceVersion").asInt())) return false;
+    bind(p,c);
+    if(state(p)==PUBLISHING && !p.has("sent")) {
+      p.remove(List.of("choice","decision"));
+      p.put("reconfirm",true);
+      move(p,READY);
+    }
+    return true;
   }
 
   static void matches(ObjectNode p,TermContext c) {
@@ -92,9 +113,11 @@ public final class RowCsvTermPlans {
     tx.executeWithoutResult(status->{
       var current=csv.termContext(actor,context.challenge(),true);
       var old=latest(context.practice());
+      reopen(db,old,current);
       // A sent decision can be observed independently of the CSV card. Never enqueue on this path.
       if(unresolved(old) && enqueue==null) {
         permit(allowed(actor,"review"));
+        require(old.path("challenge").equals(p.path("challenge")),CHANGED);
         if(!bound(old,current) && !unresolved(p)) {
           if(!ended(p)) move(p,CANCELLED);
           p.put("detached",true);
@@ -102,22 +125,26 @@ public final class RowCsvTermPlans {
         }
       } else if(!ended(p) || p.has("decisionProof") && !p.has("detached")) matches(p,current);
       require(v==old.get("version").asLong(),CHANGED);
-      boolean insert=v==0 || ended(old);
-      var sql=insert?"""
-          insert into ouf_onboarding.csv_term_plan(practice_id,plan_id,challenge_id,version,state,reason,retry_at,document)
-          values(:p,:id,:c,:v+1,:s,:reason,:due,cast(:doc as jsonb))
-          """:"""
-          update ouf_onboarding.csv_term_plan set version=version+1,state=:s,reason=:reason,retry_at=:due,document=cast(:doc as jsonb)
-          where practice_id=:p and plan_id=:id and challenge_id=:c and version=:v
-          """;
-      require(db.sql(sql).param("p",context.practice()).param("id",UUID.fromString(p.get("planId").asText()))
-          .param("c",UUID.fromString(p.required("challenge").asText())).param("v",v).param("s",state(p).name())
-          .param("reason",p.path("reason").textValue(),java.sql.Types.VARCHAR)
-          .param("due",p.has("retryAt")?OffsetDateTime.parse(p.get("retryAt").asText()):null,java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
-          .param("doc",canonical(p)).update()==1,CHANGED);
+      persist(db,context.practice(),p,v==0 || ended(old));
       if(enqueue!=null) enqueue.run();
     });
     p.put("version",v+1);
+  }
+
+  static void persist(JdbcClient db,UUID practice,ObjectNode p,boolean insert) {
+    long v=p.required("version").asLong();
+    var sql=insert?"""
+        insert into ouf_onboarding.csv_term_plan(practice_id,plan_id,challenge_id,version,state,reason,retry_at,document)
+        values(:p,:id,:c,:v+1,:s,:reason,:due,cast(:doc as jsonb))
+        """:"""
+        update ouf_onboarding.csv_term_plan set version=version+1,challenge_id=:c,state=:s,reason=:reason,retry_at=:due,document=cast(:doc as jsonb)
+        where practice_id=:p and plan_id=:id and version=:v
+        """;
+    require(db.sql(sql).param("p",practice).param("id",UUID.fromString(p.get("planId").asText()))
+        .param("c",UUID.fromString(p.required("challenge").asText())).param("v",v).param("s",state(p).name())
+        .param("reason",p.path("reason").textValue(),java.sql.Types.VARCHAR)
+        .param("due",p.has("retryAt")?OffsetDateTime.parse(p.get("retryAt").asText()):null,java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
+        .param("doc",canonical(p)).update()==1,CHANGED);
   }
 
   private static ObjectNode view(ObjectNode p,Rights r) {
@@ -204,6 +231,7 @@ public final class RowCsvTermPlans {
   private ObjectNode execute(PrincipalContext actor,UUID challenge,String action,byte[] bytes,Gateway gateway) {
     var c=csv.termContext(actor,challenge,false);
     var p=latest(c.practice());
+    reopen(db,p,c);
     var r=rights(actor);
     // Older journals may have no due time after reaching the former cutoff.
     if("RETRY_EXHAUSTED".equals(p.path("reason").asText()))
@@ -344,11 +372,20 @@ public final class RowCsvTermPlans {
     Runnable enqueue=null;
     try {
       if(confirmRetry) p.put("confirmedRetry",true);
-      RowCsvTermCommands.step(p,gateway,checkpoint->{
+      if(!p.has("verifiedTargets")) RowCsvTermCommands.step(p,gateway,checkpoint->{
         require(leased(checkpoint),CHANGED);
         save(actor,c,checkpoint,null);
       });
-      if(p.has("meaningTargets")) enqueue=csv.requestTargets(actor,c,(ObjectNode)p.get("meaningTargets"));
+      if(p.has("meaningTargets")) {
+        p.set("verifiedTargets",p.remove("meaningTargets"));
+        save(actor,c,p,null);
+      }
+      if(p.has("verifiedTargets")) {
+        ObjectNode targets=p.required("verifiedTargets").deepCopy();
+        enqueue=Objects.requireNonNull(csv.requestTargets(actor,c,targets));
+        p.set("meaningTargets",targets);
+        p.remove("verifiedTargets");
+      }
       if(!p.has("repair")) clearWait(p);
       else p.remove(List.of("retryAt","reason"));
     } catch(Refusal f) {

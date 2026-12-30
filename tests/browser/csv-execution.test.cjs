@@ -2944,6 +2944,19 @@ test('accesso colonne · conferma esplicita sullo stesso contenuto conserva la c
 });
 
 const termView=extra=>response(200,{contract:'ouf.csv.term-plan.v1',version:7,originalChallenge:firstId,...extra});
+test('piano · la nuova sessione mostra perché serve la persona senza decidere al suo posto',async()=>{
+  for(const [plan,message] of [
+    [{state:'PREPARING',reason:'LOGIN_REQUIRED'},/Accedi di nuovo per riprendere la proposta/],
+    [{state:'READY',canDecide:true,reconfirm:true},/Controllala e conferma di nuovo/],
+    [{state:'READY',canDecide:false},/Serve una persona autorizzata a decidere/]
+  ]) {
+    const ui=await page(()=>response(200,meaningData(2,nextId)),new Map(),1000,nextId,{
+      termPlan:()=>termView({...plan,originalChallenge:nextId})});
+    assert.match(ui.nodes.map(n=>n.textContent).join(' '),message);
+    assert.equal(posts(ui).length,0);
+    assert.equal(ui.timers.size,0);
+  }
+});
 test('piano · la vecchia pagina segue lo stop MCP senza avanzare ancora',async()=>{
   let destination;
   const location=new URL('https://example.invalid/trusted-human/onboarding/?challenge='+firstId);

@@ -1867,7 +1867,11 @@ public class RowCsvPractice {
       expireChallenge(current);
       saveReview(current,UUID.randomUUID(),current.terms(),"expiry:"+current.challenge(),configuration(current));
       db.sql("delete from ouf_onboarding.csv_review_reopen where practice_id=:p").param("p",h.id()).update();
-      return head(h.tenant(),h.id(),false);
+      var renewed=head(h.tenant(),h.id(),false);
+      var plan=RowCsvTermPlans.latest(db,h.id());
+      if(plan.has("binding") && RowCsvTermPlans.reopen(db,plan,termContext(renewed,renewed.challenge())))
+        RowCsvTermPlans.persist(db,h.id(),plan,false);
+      return renewed;
     });
   }
 
@@ -1956,6 +1960,8 @@ public class RowCsvPractice {
 
   void resumeOne(String tenant) {
     reopenExpired(tenant);
+    try { resumeTargets(tenant); }
+    catch(RuntimeException unavailable) { LOG.warn("CSV_TARGET_RECOVERY_UNAVAILABLE"); }
     reviveRefused(tenant);
     var work=recovery.nextAssessment(tenant);
     if (work!=null) {
@@ -3836,6 +3842,11 @@ public class RowCsvPractice {
     if(lock) db.sql("select lock_version from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
         .param("p",id).query(Integer.class).single();
     var h=reviewer(actor,id);
+    return termContext(h,challenge);
+  }
+
+  private TermContext termContext(Head h,UUID challenge) {
+    var id=h.id();
     mandate(h,h.batch());
     require(!h.withdrawn() && h.meaning()!=null && h.eligible(),RowCsvTermPlan.CONTEXT);
     boolean editable=h.phase()==Phase.IN_REVIEW && challenge.equals(h.challenge()) && !h.expired()
@@ -3855,6 +3866,10 @@ public class RowCsvPractice {
   // Read the new release and verify every reference outside the transaction that changes the CSV.
   Runnable requestTargets(PrincipalContext actor,TermContext context,ObjectNode targets) {
     var h=valuesOwner(actor,context.challenge(),context.practice());
+    return requestTargets(h,context,targets);
+  }
+
+  private Runnable requestTargets(Head h,TermContext context,ObjectNode targets) {
     var epoch=catalogEpoch(h.tenant(),false);
     var release=catalog(h);
     pinTargets(targets,context.domain(),h.meaning().references(),release,
@@ -3872,6 +3887,61 @@ public class RowCsvPractice {
       if(repin) savePin(h.id(),h.pin().deepCopy().put("version",h.pinVersion()+1),release);
       advance(h.id(),current,Phase.CHANGES_REQUESTED,null,repin);
     };
+  }
+
+  // Only release lookup and the local handoff are covered by the table mandate.
+  // The published revisions have already been read and verified through HUMAN.
+  void resumeTargets(String tenant) {
+    record Work(UUID practice,ObjectNode plan) {}
+    var work=db.sql("""
+        select t.practice_id,t.document::text,t.version
+        from ouf_onboarding.csv_term_plan t join ouf_onboarding.csv_practice p using(practice_id)
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=t.practice_id and v.state='DRAFT'
+        where p.tenant_id=:tenant and t.state='REFRESHING' and jsonb_exists(t.document,'verifiedTargets')
+          and (t.reason is null or t.reason='WAITING') and (t.retry_at is null or t.retry_at<=clock_timestamp())
+          and coalesce(cast(t.document->>'busyUntil' as timestamptz),'-infinity')<=clock_timestamp()
+        order by t.retry_at nulls first,t.practice_id limit 1
+        """).param("tenant",tenant).query((r,i)->new Work(r.getObject(1,UUID.class),
+            document(r.getString(2)).put("version",r.getLong(3)))).optional().orElse(null);
+    if(work==null) return;
+    var p=work.plan();
+    var now=Instant.now();
+    RowCsvTermPlan.beginAttempt(p,now);
+    var until=now.plusSeconds(120);
+    p.put("busyUntil",until.toString());
+    RowCsvTermPlans.persist(db,work.practice(),p,false);
+    p.put("version",p.required("version").asLong()+1);
+    try {
+      var h=head(tenant,work.practice(),false);
+      UploadedFileExpiry.requireAvailable(db,h.asset());
+      var context=termContext(h,h.challenge());
+      RowCsvTermPlans.reopen(db,p,context);
+      RowCsvTermPlans.matches(p,context);
+      ObjectNode targets=p.required("verifiedTargets").deepCopy();
+      var enqueue=requestTargets(h,context,targets);
+      tx.executeWithoutResult(status->{
+        var current=lock(h);
+        UploadedFileExpiry.requireAvailable(db,current.asset());
+        RowCsvTermPlans.matches(p,termContext(current,current.challenge()));
+        require(Instant.now().isBefore(until),RowCsvTermPlan.CHANGED);
+        var done=p.deepCopy();
+        done.remove(List.of("verifiedTargets","busyUntil"));
+        done.set("meaningTargets",targets);
+        RowCsvTermPlan.clearWait(done);
+        RowCsvTermPlans.persist(db,work.practice(),done,false);
+        enqueue.run();
+      });
+    } catch(RuntimeException failure) {
+      if(!Instant.now().isBefore(until) || RowCsvTermPlan.CHANGED.equals(failure.getMessage())) return;
+      p.remove("busyUntil");
+      var delay=retryDelay(failure);
+      if(delay!=null) RowCsvTermPlan.pause(p,Instant.now(),delay);
+      else {
+        RowCsvTermPlan.clearWait(p);
+        p.put("reason",failure instanceof SecurityException?"REVOKED":RowCsvTermPlan.CONTEXT);
+      }
+      RowCsvTermPlans.persist(db,work.practice(),p,false);
+    }
   }
 
   static void pinTargets(ObjectNode targets,String domain,JsonNode original,RowSemantic.Release release,
