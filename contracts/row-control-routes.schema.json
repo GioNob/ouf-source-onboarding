@@ -39,7 +39,8 @@
           "recipient": {
             "enum": [
               "INGESTION_RUNTIME",
-              "UDP"
+              "UDP",
+              "SEMANTIC"
             ]
           },
           "operation": {
@@ -48,6 +49,9 @@
               "CHECK",
               "QUARANTINE",
               "CSV_VERSION",
+              "REFERENCES",
+              "REFERENCE_PREVIEW",
+              "REFERENCE_DEFINITION",
               "PUBLISH",
               "WITHDRAW",
               "VISIBILITY",
@@ -119,6 +123,14 @@
           "tokenFile",
           "scope"
         ],
+        "not": {
+          "properties": {
+            "recipient": {"const": "SEMANTIC"},
+            "operation": {
+              "not": {"const": "REFERENCE_DEFINITION"}
+            }
+          }
+        },
         "oneOf": [
           {
             "properties": {
@@ -164,6 +176,34 @@
               "operation": {"const": "CSV_VERSION"},
               "sourceId": {"const": "$CSV"},
               "url": {"pattern": "^https://[^/?#@\\s]+/api/internal/v1/udp/csv-version$"}
+            },
+            "maxProperties": 10
+          },
+          {
+            "properties": {
+              "operation": {"const": "REFERENCES"},
+              "sourceId": {"const": "$CSV"},
+              "url": {"pattern": "^https://[^/?#@\\s]+/api/internal/v1/udp/row-model/onboarding/references$"},
+              "lookupUrl": {"pattern": "^https://[^/?#@\\s]+/api/internal/v1/udp/row-model/onboarding/references/lookup$"}
+            },
+            "maxProperties": 11,
+            "required": [
+              "lookupUrl"
+            ]
+          },
+          {
+            "properties": {
+              "operation": {"const": "REFERENCE_PREVIEW"},
+              "sourceId": {"const": "$CSV"},
+              "url": {"pattern": "^https://[^/?#@\\s]+/api/internal/v1/udp/row-model/onboarding/references/preview$"}
+            },
+            "maxProperties": 10
+          },
+          {
+            "properties": {
+              "operation": {"const": "REFERENCE_DEFINITION"},
+              "sourceId": {"const": "$CSV"},
+              "url": {"pattern": "^https://[^/?#@\\s]+/api/internal/v1/semantic/reference-definitions/read$"}
             },
             "maxProperties": 10
           },
@@ -526,6 +566,37 @@
                 "scope": {"const": "ouf.udp.mapping.check"},
                 "url": {"pattern": "/api/internal/v1/udp/csv-version$"},
                 "tokenFile": {"description": "Use a dedicated file, distinct from CHECK and every other route. The gateway checks path uniqueness."}
+              }
+            },
+            {
+              "properties": {
+                "operation": {"const": "REFERENCES"},
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "UDP"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.udp.onboarding.references.write"},
+                "url": {"pattern": "/api/internal/v1/udp/row-model/onboarding/references$"},
+                "lookupUrl": {"pattern": "/api/internal/v1/udp/row-model/onboarding/references/lookup$"}
+              }
+            },
+            {
+              "properties": {
+                "operation": {"const": "REFERENCE_PREVIEW"},
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "UDP"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.udp.onboarding.references.preview"},
+                "url": {"pattern": "/api/internal/v1/udp/row-model/onboarding/references/preview$"}
+              }
+            },
+            {
+              "properties": {
+                "operation": {"const": "REFERENCE_DEFINITION"},
+                "sourceId": {"const": "$CSV"},
+                "recipient": {"const": "SEMANTIC"},
+                "producer": {"const": "ONBOARDING"},
+                "scope": {"const": "ouf.semantic.reference-definition.read"},
+                "url": {"pattern": "/api/internal/v1/semantic/reference-definitions/read$"}
               }
             },
             {
