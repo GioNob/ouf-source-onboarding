@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Keep the module startup barrier and leave its control scheduler free during private HTTP calls. */
 @Component
-@ConditionalOnProperty(name={"ouf.onboarding.references.enabled","ouf.onboarding.row-model.enabled",
+@ConditionalOnProperty(name={"ouf.onboarding.row-model.references-enabled","ouf.onboarding.row-model.enabled",
     "ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 final class ReferenceScheduler {
   private final ReferenceDelivery delivery;

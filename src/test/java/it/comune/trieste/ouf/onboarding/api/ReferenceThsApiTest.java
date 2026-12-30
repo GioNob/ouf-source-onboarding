@@ -13,7 +13,7 @@ class ReferenceThsApiTest {
     var runner=new ApplicationContextRunner().withUserConfiguration(ReferenceThsApi.class,ReferenceDoubtsThsApi.class)
         .withPropertyValues("ouf.authorization.ths.enabled=true","ouf.onboarding.row-model.enabled=true",
             "ouf.onboarding.row-model.v2-enabled=true");
-    for(var context:List.of(runner,runner.withPropertyValues("ouf.onboarding.references.enabled=false")))
+    for(var context:List.of(runner,runner.withPropertyValues("ouf.onboarding.row-model.references-enabled=false")))
       context.run(ctx->{
         assertNull(ctx.getStartupFailure());
         assertTrue(ctx.getBeansOfType(ReferenceThsApi.class).isEmpty());

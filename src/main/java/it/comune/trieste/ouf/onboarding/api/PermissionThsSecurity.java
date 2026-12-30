@@ -53,7 +53,7 @@ public class PermissionThsSecurity {
   private boolean openData;
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
   private boolean codelistDoubts;
-  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.references.enabled:false}")
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.references-enabled:false}")
   private boolean references;
   static final String PUBLISHED_TOKEN=PermissionThsSecurity.class.getName()+".publishedToken";
   static final String RECOVERY_TOKEN=PermissionThsSecurity.class.getName()+".recoveryToken";

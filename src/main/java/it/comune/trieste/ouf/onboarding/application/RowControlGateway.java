@@ -65,7 +65,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   static final String VERSION="CSV_VERSION";
   static final String REFERENCES="REFERENCES", PREVIEW="REFERENCE_PREVIEW", DEFINITION="REFERENCE_DEFINITION";
   private static final Set<String> REFERENCE_ROUTES=Set.of(REFERENCES,PREVIEW,DEFINITION);
-  @Value("${ouf.onboarding.references.enabled:false}") private boolean references;
+  @Value("${ouf.onboarding.row-model.references-enabled:false}") private boolean references;
 
   ObjectNode reference(String tenant,String source,String operation,ObjectNode body,boolean lookup,
       java.util.function.BooleanSupplier valid,java.util.function.BiFunction<byte[],String,String> delegation) {

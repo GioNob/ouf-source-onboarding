@@ -10,7 +10,7 @@ import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
-@ConditionalOnProperty(name={"ouf.onboarding.references.enabled","ouf.authorization.ths.enabled",
+@ConditionalOnProperty(name={"ouf.onboarding.row-model.references-enabled","ouf.authorization.ths.enabled",
     "ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 @RequestMapping("/trusted-human/onboarding/api")
 class ReferenceThsApi {

@@ -37,7 +37,7 @@ public class ReleaseCapabilityRegistration {
     private boolean openData;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
     private boolean codelistDoubts;
-    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.references.enabled:false}")
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.references-enabled:false}")
     private boolean references;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.certificate-settings.enabled:false}")
     private boolean certificateSettings;

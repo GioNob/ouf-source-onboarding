@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 
 /** Reserve before transport. An expired lease can only lead to lookup, never a blind POST. */
 @Component
-@ConditionalOnProperty(name={"ouf.onboarding.references.enabled","ouf.onboarding.row-model.enabled",
+@ConditionalOnProperty(name={"ouf.onboarding.row-model.references-enabled","ouf.onboarding.row-model.enabled",
     "ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 final class ReferenceDelivery {
   private final JdbcClient db;

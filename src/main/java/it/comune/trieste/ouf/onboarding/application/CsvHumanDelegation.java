@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 
 @Component
 @org.springframework.boot.autoconfigure.condition.ConditionalOnExpression(
-    "${ouf.onboarding.row-model.csv-version-enabled:false} or ${ouf.onboarding.references.enabled:false}")
+    "${ouf.onboarding.row-model.csv-version-enabled:false} or ${ouf.onboarding.row-model.references-enabled:false}")
 final class CsvHumanDelegation implements Configured.Owner {
   static final String PATH="/api/internal/v1/udp/csv-version/differences";
   static final String DOMAIN="ouf-onboarding-human-delegation-v1.";

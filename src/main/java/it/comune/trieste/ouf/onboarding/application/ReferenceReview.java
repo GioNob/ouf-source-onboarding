@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
-@ConditionalOnProperty(name={"ouf.onboarding.references.enabled","ouf.authorization.ths.enabled",
+@ConditionalOnProperty(name={"ouf.onboarding.row-model.references-enabled","ouf.authorization.ths.enabled",
     "ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled"},havingValue="true")
 public class ReferenceReview {
   @org.springframework.beans.factory.annotation.Autowired

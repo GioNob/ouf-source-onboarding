@@ -19,7 +19,7 @@ public final class CsvExecutionRule extends CsvRule {
   private final ObjectProvider<Clients> clients;
   @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
   private static final List<String> REMINDERS=List.of("ouf.ingestion.onboarding.quarantines.read","ouf.udp.lot.onboarding.quarantine.read");
-  @Value("${ouf.onboarding.references.enabled:false}") private boolean references;
+  @Value("${ouf.onboarding.row-model.references-enabled:false}") private boolean references;
   private static final List<String> REFERENCES=List.of("ouf.udp.onboarding.references.preview",
       "ouf.udp.onboarding.references.write","ouf.semantic.reference-definition.read");
   private static final List<String> OUTBOUND=List.of(
