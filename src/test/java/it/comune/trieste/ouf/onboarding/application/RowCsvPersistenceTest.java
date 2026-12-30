@@ -6425,7 +6425,7 @@ class RowCsvPersistenceTest {
   @Test void monthlyReminderFindsAnOwnerWithOnlyRemoteRows() throws Exception {
     promoted();
     var head=JSON.createObjectNode().put("partitionKey","part-0");
-    head.set("scope",executionDocument("facts").required("scope"));
+    head.set("scope",JSON.valueToTree(java.util.Map.of("tenant",tenant,"sourceId",id,"typeCode","t","bundleRef",ref,"bundleVersion","1")));
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update();
       db.sql("update ouf_onboarding.csv_execution set visible_head=? where practice_id=?")

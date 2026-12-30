@@ -94,7 +94,7 @@ public class CsvPolicyTest {
    if(entry.roleCatalogue()!=null)roles=entry.roleCatalogue();
   }
   assertThat(both).isEqualTo(new PolicyBundle("test",2,time,current.capabilities(),current.grants()));
-  assertThat(both.grants()).hasSize(41);
+  assertThat(both.grants()).hasSize(43);
   execution.overlap("second","");
   assertThat(compile(service,p,base,change,empty)).isNotEqualTo(both);
   entries.add(entries.get(1));
