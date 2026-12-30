@@ -1032,6 +1032,54 @@ public class RowCsvPractice {
     mandate(h,h.batch());
   }
 
+  private void metadataAuthority(PrincipalContext actor,Head h,MeaningMetadata.Query query) {
+    delegated(actor);
+    h.owner(actor);
+    authorize(actor,READ,h.sourceId(),"READ");
+    authorize(actor,"ouf.managed-source.preview",null,"READ");
+    query.matches(h.revision(),h.analysis(),h.batch(),JSON.valueToTree(h.unit().asMap()));
+    if(h.batch()==null || h.pin()==null || !files.confirmed(h.asset(),h.source().at("/projection/header")))
+      throw new SecurityException();
+    mandate(h,h.batch(),false);
+    if(h.phase()==Phase.IN_REVIEW && (h.expired() || !"CREATED".equals(h.challengeStatus()))
+        || h.phase().decided() && h.phase()!=Phase.APPROVED || h.phase()==Phase.STALE) throw stale();
+  }
+
+  ObjectNode meaningMetadata(PrincipalContext actor,MeaningMetadata.Query query,MeaningMetadata metadata) {
+    var h=head(actor.tenantId(),query.practice(),false);
+    metadataAuthority(actor,h,query);
+    if(!columnAccess || !h.eligible() || h.receipt()==null || h.terms()==null || h.termWait()!=null
+        || h.phase()!=Phase.IN_REVIEW && h.phase()!=Phase.APPROVED)
+      return MeaningMetadata.local("PROFILE_CLASSIFICATION_PENDING");
+    if(!h.source().equals(h.model().get("source")) || !RowDraft.basis(h.model()).equals(h.basis())
+        || !h.pin().get("catalog").equals(h.model().get("catalog")) || h.revision()!=h.model().path("revision").asInt()
+        || !"PASS".equals(h.model().at("/result/status").textValue())) throw stale();
+    var choice=h.meaning()==null?null:snapshot(h);
+    if(choice!=null && !choice.settled()) return MeaningMetadata.local("PROFILE_CLASSIFICATION_PENDING");
+    var epoch=catalogEpoch(h.tenant(),false);
+    var release=catalog(h);
+    if(!release.matches(h.pin()) || !reviewBindingsMatch(h,release)) throw stale();
+    var result=metadata.project(h.pin(),h.model(),h.challenge(),h.terms(),query.ordinal(),
+        choice,()->storage.getObject().get(h.staging()));
+    return tx.execute(status->{
+      var current=lock(h);
+      metadataAuthority(actor,current,query);
+      if(current.termWait()!=null || !h.challenge().equals(current.challenge()) || catalogEpoch(h.tenant(),true)!=epoch)
+        throw stale();
+      if(h.phase()==Phase.APPROVED) {
+        var active=new VisibilityStore(db).published(h.tenant(),h.sourceId(),h.id()).orElseThrow(RowModelArchive::stale);
+        if(!"CONFIRMED".equals(current.challengeStatus()) || active.busy() || active.log.has("hidden")
+            || active.log.has("confirm") || active.log.has("restoreLimit") || active.current()==null
+            || active.current().path("withdrawn").asBoolean(true)) throw stale();
+        var field=h.source().at("/projection/header").path(query.ordinal()).asText();
+        var leaf=RowModel.index(h.model().at("/plan/leaves"),"field").get(field);
+        if(leaf==null || !VisibilityWire.iris(active.current().at("/open/columns")).contains(leaf.at("/target/propertyIri").asText()))
+          return MeaningMetadata.local("COLUMN_RESTRICTED");
+      }
+      return result;
+    });
+  }
+
   public ObjectNode row(PrincipalContext actor,Scope scope,JsonNode args) {
     require("ROW_MODEL".equals(args.path("view").textValue()) && RowV2.is(args),"ROW_CONTRACT");
     // A withdrawn publication keeps its verified model for its owner, without the link to the data and with nothing to lock.

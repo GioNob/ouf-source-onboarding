@@ -225,6 +225,44 @@ test('la conferma della formula segue la scelta della colonna',async()=>{
 });
 const draft={...view,rule:{title:'Titolo',person:{reason:'Motivo'},columns:[]},input:{},cardHash:'card',ready:true,
   state:{...view.state,draft:{draftHash:'draft',rows:1,notIncluded:1,toDecide:1,signals:[],unique:[],unread:[]}}};
+test('object_url riservata resta segnalata sul campo finché si corregge il nome',async()=>{
+  const data=online();
+  Object.assign(data.form,{objectUrl:true,stableIdentity:true});
+  data.form.columns[0].describesRow=true;
+  const p=start(data);
+  await wait();
+  p.click('Cambia');
+  completeCatalog(p);
+  const header=p.items().find(n=>n['aria-label']==='Nome nel file · prima');
+  const submit=()=>p.items().find(n=>n.tag==='form').onsubmit({preventDefault(){}});
+  header.value='object_url';
+  submit();
+  assert.equal(p.calls.length,0);
+  assert.equal(header['aria-invalid'],'true');
+  assert.match(p.items().find(n=>n.id===header['aria-describedby']).textContent,/riservato/);
+  header.value='descrizione';
+  submit();
+  await wait();
+  assert.equal(p.calls[0].sent.input.columns[0].header,'descrizione');
+});
+test('object_url: ordine del CSV e solo i collegamenti ammessi',async()=>{
+  const data=require('../../src/test/resources/d245/c-preview.json');
+  const linked=col('campo',{node:'linked',label:'Comune',publicPath:'Luogo'});
+  const model={...draft,state:{...draft.state,draft:{...draft.state.draft,draftHash:data.draftHash}},form:{...view.form,objectUrl:true,base:'https://p.invalid/opendata',columns:[linked]},
+    rule:{...draft.rule,columns:[{...linked,header:'etichetta'}]}};
+  const p=start(model,{}, {previewPage:({part})=>part==='FILE'?data:
+    {...data,items:[{...data.items[0],values:['','Alfa']}]}});
+  await wait();
+  assert.deepEqual(p.items().filter(i=>i.tag==='th').slice(0,3).map(i=>i.textContent),data.header);
+  assert.deepEqual(p.items().filter(i=>i.tag==='td').slice(0,3).map(i=>i.children[0]?.textContent ?? i.textContent),
+    [data.items[0].id,...data.items[0].values]);
+  assert.match(p.text(),/Collegamenti pubblici.*Luogo → .*Comune/);
+  assert.ok(p.items().some(i=>i.tag==='a' && i.href===data.items[0].values[0]));
+  for (const section of ['Righe escluse','Righe da decidere']) {
+    await p.click(section);
+    assert.ok(!p.items().some(i=>i.tag==='a'));
+  }
+});
 test('dieci errori e recupero',async()=>{
   let failed=false;
   const p=start(draft,{}, {read:()=>{if(failed) throw 503; return draft;}});
@@ -569,7 +607,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
     '4d2585178105881b0076c8992382e981be1f547e707930b395f7a02a0238a2db');
   same(page,'8248d0928436678a0db7d627d9bfcc4eb726ae2e130d6443155ad4c8bf5f038c',
     'dc3dd585270197fd1a7d658e0678e3f8766afe404055353b3498f571612df92a');
-  same(raw('open-data.js'),'8085ba9e2578e4e2176370e5c444e0818e12fec5c77af105279d0567da411f69',
+  const previous=raw('open-data.js').toString('utf8').replace(/^  \/\/ BEGIN OBJECT URL.*?^  \/\/ END OBJECT URL\r?\n/gms,'');
+  same(Buffer.from(previous),'8085ba9e2578e4e2176370e5c444e0818e12fec5c77af105279d0567da411f69',
     'adf8e6aa6e836b1325092f900c2a840a200d9df6dfc066730c4df974f431a265');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));

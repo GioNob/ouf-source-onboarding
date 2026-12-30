@@ -201,6 +201,9 @@ function internetNotice(parent,kind,count) {
         if (!action) readAfter=Date.now()+bounded;
         else retryHint=bounded;
       }
+  // BEGIN OBJECT URL
+      if (response.status===412 && page?.form?.objectUrl) throw 409;
+  // END OBJECT URL
       throw response.status;
     }
     if (!action) readAfter=0;
@@ -427,6 +430,11 @@ function internetNotice(parent,kind,count) {
     add(columns,'p','Le colonne riservate non escono. Anche un segnale in una colonna riservata può fermare una riga.');
     const checks=[], accepts=[];
     const headers=new Set(['id',...(saved.columns || []).map(c=>c.header)]);
+  // BEGIN OBJECT URL
+    if (f.objectUrl) headers.add('object_url');
+    if (f.objectUrl && !f.stableIdentity)
+      add(columns,'p','Per pubblicare gli indirizzi servono identità stabili delle righe. Controlla la chiave della tabella.','notice');
+  // END OBJECT URL
     const localHeaders=local?.headers;
     f.columns.forEach(c=>{
       const row=add(columns,'div',undefined,'column');
@@ -570,8 +578,18 @@ function internetNotice(parent,kind,count) {
         if (exclude.length) checkField(values,'Scegli quali voci lasciare fuori e quali tenere.',!count || count===exclude.length);
       }
       checkField(columns,'Scegli almeno una colonna.',!checks.some(x=>x.box.checked));
+  // BEGIN OBJECT URL
+      if (f.objectUrl) {
+        checkField(columns,'Seleziona almeno una descrizione pubblica della riga con identità stabile.',
+          !f.stableIdentity || !checks.some(x=>x.box.checked && x.c.describesRow));
+      }
+  // END OBJECT URL
       for (const {box,header} of checks) if (box.checked)
         checkField(header,'Controlla il nome della colonna nel file.');
+  // BEGIN OBJECT URL
+      if (f.objectUrl) for (const {box,header} of checks) if (box.checked && header.value==='object_url')
+        checkField(header,'Il nome object_url è riservato. Scegli un altro nome.',true);
+  // END OBJECT URL
       const prompts={title:'Scrivi il titolo.',description:'Scrivi la descrizione.',name:'Controlla il nome nell’indirizzo internet.',
         theme:'Scegli il tema.',office:'Scegli l’ufficio.',frequency:'Indica ogni quanto cambia la tabella.',
         territorial:'Indica se la tabella descrive dove si trovano le cose.',
@@ -648,6 +666,15 @@ function internetNotice(parent,kind,count) {
       add(summary,'p','Voci escluse · '+input.out.map(x=>entries?.[x]).join(', '));
     }
     add(summary,'p','Righe nel file · '+d.rows+' · Fuori · '+d.notIncluded+' · Da decidere · '+d.toDecide);
+  // BEGIN OBJECT URL
+    if (f.objectUrl) {
+      add(summary,'p','Ogni riga inclusa avrà un indirizzo pubblico nella colonna object_url. Le righe escluse o in attesa non avranno un indirizzo nel file.');
+      const linked=f.columns.filter(c=>c.open && !c.personal && !c.linkClosed && c.node!=='record'
+        && r.columns.some(s=>same(c,s)));
+      add(summary,'p',linked.length?'Collegamenti pubblici · '+linked.map(c=>[c.publicPath,caption(c)].filter(Boolean).join(' → ')).join(' · '):
+        'Nessun collegamento ad altri oggetti nel file.');
+    }
+  // END OBJECT URL
     for (const c of r.columns) add(summary,'p',c.header+' · '+label(c));
     for (const s of d.signals) add(summary,'p',label(s)+' · '+(reasons[s.signal] || 'Da verificare')+' · '+s.rows);
     for (const c of d.unique) add(summary,'p',label(c)+' · Righe con un valore unico · '+c.rows);
@@ -712,11 +739,29 @@ function internetNotice(parent,kind,count) {
       box.setAttribute('role','region');
       box.setAttribute('aria-label',held?'Righe da decidere':'Anteprima delle righe');
       const grid=add(box,'table'), heading=add(add(grid,'thead'),'tr');
+  // BEGIN OBJECT URL
+      if (f.objectUrl) {
+        add(heading,'th',data.header[0]);
+        rows=rows.map(({values,...row})=>({...row,address:values[0],values:values.slice(1)}));
+      }
+  // END OBJECT URL
       for (const h of data.header.slice(1)) add(heading,'th',h);
       add(heading,'th',held?'Pubblicare?':'Motivo e scelta');
       const lines=add(grid,'tbody'), controls=[];
       for (const row of rows) {
         const tr=add(lines,'tr');
+  // BEGIN OBJECT URL
+        if (f.objectUrl) {
+          add(tr,'td',row.id);
+          const address=add(tr,'td');
+          if (part==='FILE') {
+            const link=add(address,'a',row.address);
+            link.href=row.address;
+            link.rel='noreferrer noopener';
+            link.target='_blank';
+          }
+        }
+  // END OBJECT URL
         for (const value of row.values) add(tr,'td',value ?? '');
         const cell=add(tr,'td');
         const name=row.values.filter(x=>x!=null && x!=='').join(' · ').slice(0,160) || 'senza valori visibili';
@@ -788,6 +833,11 @@ function internetNotice(parent,kind,count) {
         });
         if (v!==version || turn!==generation) return;
         position.pending=false;
+  // BEGIN OBJECT URL
+        if (f.objectUrl && (data.header[0]!=='id' || data.header[1]!=='object_url'
+            || part==='FILE' && fromStart && !data.items.length && !data.nextCursor
+            || data.items.some(row=>part==='FILE'?!row.values[0]?.startsWith(f.base+'/'):row.values[0]!==''))) throw 409;
+  // END OBJECT URL
         if (data.draftHash!==d.draftHash || (data.nextCursor && positions.has(data.nextCursor))) throw 409;
         if (data.nextCursor) positions.add(data.nextCursor);
         if (!data.items.length && data.nextCursor && skipped<8) {

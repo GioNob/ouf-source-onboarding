@@ -28,6 +28,7 @@ public class PublishedDataThsApi {
   @Value("${ouf.onboarding.row-model.links-choice:false}") private boolean linksChoice;
   @Value("${ouf.onboarding.row-model.visibility-enabled:false}") private boolean visibility;
   @Value("${ouf.onboarding.open-data.enabled:false}") private boolean internet;
+  @Value("${ouf.onboarding.open-data.object-url-enabled:false}") private boolean objectUrl;
   private static final String V2="ouf.published-data.v2";
   private static final String ROW_TOO_LARGE="PUBLISHED_DATA_ROW_TOO_LARGE";
   private final RowCsvPractice csv;
@@ -77,7 +78,7 @@ public class PublishedDataThsApi {
     } else bytes.write(base.getBody());
     bytes.write('\n');
     if(extension.equals("js")) bytes.write(';');
-    bytes.write(ThsAssets.read("open-data."+extension));
+    bytes.write(ThsAssets.openData(extension,objectUrl));
     return ResponseEntity.ok().headers(base.getHeaders()).body(bytes.toByteArray());
   }
 

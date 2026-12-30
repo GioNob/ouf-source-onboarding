@@ -11,7 +11,17 @@ import org.springframework.context.annotation.Configuration;
 record OpenDataSettings(Set<String> personRoots,Set<String> organizationRoots,Set<String> addressRoots,
     String publicBaseUrl,Map<String,String> offices,Map<String,String> themes,Map<String,String> frequencies,
     Map<String,String> hvdCategories,String reviewOffice,String license,
-    Map<String,Map<String,String>> indexedChoices) {
+    Map<String,Map<String,String>> indexedChoices,
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+    boolean objectUrlEnabled) {
+  @Configuration(proxyBeanMethods=false)
+  @ConditionalOnProperty(name="ouf.onboarding.open-data.object-url-enabled",havingValue="true")
+  static class ObjectsRequireOpenData {
+    ObjectsRequireOpenData(OpenDataSettings settings) {
+      require(settings.objectUrlEnabled(),"OPEN_DATA_SETTINGS");
+    }
+  }
+
   @Configuration(proxyBeanMethods=false)
   @ConditionalOnProperty(name="ouf.onboarding.open-data.enabled",havingValue="true")
   @EnableConfigurationProperties(OpenDataSettings.class)
@@ -23,7 +33,7 @@ record OpenDataSettings(Set<String> personRoots,Set<String> organizationRoots,Se
   OpenDataSettings {
     var roots=roots(personRoots,organizationRoots,addressRoots);
     var base=URI.create(publicBaseUrl);
-    require(!personRoots.isEmpty() && !organizationRoots.isEmpty() && !addressRoots.isEmpty()
+    require((!objectUrlEnabled || "/opendata".equals(base.getRawPath())) && !personRoots.isEmpty() && !organizationRoots.isEmpty() && !addressRoots.isEmpty()
         && roots.size()<=32 && roots.stream().allMatch(s->URI.create(s).isAbsolute())
         && "https".equals(base.getScheme()) && base.getHost()!=null && base.getUserInfo()==null
         && base.getRawFragment()==null && base.getRawQuery()==null && base.normalize().equals(base)

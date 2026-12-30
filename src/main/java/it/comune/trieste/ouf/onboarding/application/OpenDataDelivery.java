@@ -110,6 +110,7 @@ final class OpenDataDelivery {
   }
 
   static void forget(ObjectNode j) {
+    j.remove(List.of("objectBase","objectSlug","objectCursor","objectFirst"));
     j.remove(List.of("prepareId","expires","seen","seenOut","FILE","HELD","removed","draftHash","flight","prepared"));
   }
 
@@ -324,7 +325,7 @@ final class OpenDataDelivery {
   // A positive command may be reconciled after a policy change, but cannot be sent on the old authority.
   private boolean authorized(Work w) {
     var j=w.journal;
-    return current(w) && w.practice.toString().equals(j.path("practice").asText())
+    return OpenDataObjects.compatible(j,config) && current(w) && w.practice.toString().equals(j.path("practice").asText())
         && policy().equals(j.path("policy").asText())
         && Instant.now().isBefore(Instant.parse(j.required("expires").asText()))
         && db.sql("""

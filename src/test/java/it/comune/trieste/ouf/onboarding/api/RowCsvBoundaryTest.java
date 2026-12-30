@@ -176,11 +176,75 @@ class RowCsvBoundaryTest {
     var receipt=new PermissionDelegationVerifier.Receipt(1,purpose,method,target,
         HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest()),capability,now,now+30,
         issuer,"gateway","mcp","owner","tenant","1","",scope,null);
+    return signed(receipt,domain);
+  }
+
+  private String signed(PermissionDelegationVerifier.Receipt receipt,String domain) throws Exception {
     var encoder=Base64.getUrlEncoder().withoutPadding();
     var body=encoder.encodeToString(json.writeValueAsBytes(receipt));
     var mac=Mac.getInstance("HmacSHA256");
     mac.init(new SecretKeySpec(key.getBytes(),"HmacSHA256"));
     return body+"."+encoder.encodeToString(mac.doFinal((domain+body).getBytes()));
+  }
+
+  private MockHttpServletRequest metadataRequest(byte[] raw,String tenant,long expiry,byte[] certificate) throws Exception {
+    var req=request("meaning-metadata/verify","gateway",MeaningMetadata.VERIFY,null,certificate);
+    req.setMethod("POST");
+    req.setQueryString(null);
+    req.removeAllParameters();
+    req.setContent(raw);
+    var receipt=new PermissionDelegationVerifier.Receipt(1,"source-api-owner","POST",req.getRequestURI(),
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw)),MeaningMetadata.VERIFY,expiry-30,expiry,
+        issuer,"gateway","mcp","owner",tenant,"1","",ManagedOnboardingReviewService.READ+" "+preview,null);
+    req.addHeader(SourceApiMcpApi.HEADER,signed(receipt,"ouf-source-api-owner-v1."));
+    return req;
+  }
+
+  @Test void metadataIsReauthorizedOnEachReadAndItsServiceScopeIsSeparate() throws Exception {
+    var document=(com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(
+        getClass().getResourceAsStream("/d245/d-meaning-metadata.json"));
+    var query=document.deepCopy().retain("practiceRef","revision","ordinal","evidenceHash");
+    var raw=json.writeValueAsBytes(query);
+    long now=Instant.now().getEpochSecond();
+    assertThat(api.verifyMeaning(metadataRequest(raw,"tenant",now+30,peer)).getStatusCode().value()).isEqualTo(404);
+    var metadata=mock(MeaningMetadata.class);
+    ReflectionTestUtils.setField(api,"metadata",metadata);
+    assertThat(api.verifyMeaning(metadataRequest(raw,"tenant",now,peer)).getStatusCode().value()).isEqualTo(403);
+    assertThat(api.verifyMeaning(metadataRequest(raw,"other",now+30,peer)).getStatusCode().value()).isEqualTo(403);
+    assertThat(api.verifyMeaning(metadataRequest(raw,"tenant",now+30,new byte[]{4})).getStatusCode().value()).isEqualTo(403);
+    var altered=metadataRequest(raw,"tenant",now+30,peer);
+    altered.setContent(json.writeValueAsBytes(query.deepCopy().put("ordinal",2)));
+    assertThat(api.verifyMeaning(altered).getStatusCode().value()).isEqualTo(403);
+    verifyNoInteractions(metadata);
+    when(metadata.read(any(),eq(query),eq(true))).thenReturn(document).thenThrow(new SecurityException());
+    var response=api.verifyMeaning(metadataRequest(raw,"tenant",now+30,peer));
+    assertThat(response.getStatusCode().value()).isEqualTo(200);
+    assertThat(json.readTree((byte[])response.getBody())).isEqualTo(document);
+    assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+    var denied=api.verifyMeaning(metadataRequest(raw,"tenant",now+30,peer));
+    assertThat(denied.getStatusCode().value()).isEqualTo(403);
+    assertThat(json.readTree((byte[])denied.getBody()).path("code").asText()).isEqualTo("MEANING_ORIGIN_DENIED");
+  }
+
+  @Test void temporaryMetadataFailuresReturnClosedWaitAndNoData() throws Exception {
+    var errors=new ArrayList<RuntimeException>();
+    errors.add(new org.springframework.transaction.TransactionTimedOutException("private"));
+    errors.add(new RuntimeException(new javax.net.ssl.SSLException("private")));
+    errors.add(new RuntimeException(new java.net.SocketTimeoutException("private")));
+    for(var status:List.of(408,425,429,500,502,503,504))
+      errors.add(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+          org.springframework.http.HttpStatus.valueOf(status),"MEANING_ORIGIN_DENIED","private",Map.of("retryAfter",75)));
+    for(var error:errors) {
+      var reply=RowModelApi.meaningError(error);
+      assertThat(reply.getStatusCode().value()).isEqualTo(503);
+      var body=json.readTree((byte[])reply.getBody());
+      assertThat(body.size()).isEqualTo(3);
+      assertThat(body.path("status").asText()).isEqualTo("WAITING");
+      assertThat(body.path("code").asText()).isEqualTo("MEANING_VERIFICATION_UNAVAILABLE");
+      assertThat(reply.getHeaders().getFirst("Retry-After")).isEqualTo(body.get("retryAfterSeconds").asText());
+      assertThat(body.get("retryAfterSeconds").asInt()).isEqualTo(error instanceof
+          it.comune.trieste.ouf.onboarding.domain.DomainFailure?75:5);
+    }
   }
 
   @Test void accessIsPrivateAndReturnsOnlyTheCommandReceipt() throws Exception {

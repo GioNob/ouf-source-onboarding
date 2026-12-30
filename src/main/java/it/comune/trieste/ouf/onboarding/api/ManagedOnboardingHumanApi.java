@@ -31,6 +31,8 @@ public class ManagedOnboardingHumanApi {
   private final ReviewTermsReader terms;
   private final ObjectMapper json;
   private final CanonicalHash hashes;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private it.comune.trieste.ouf.onboarding.application.MeaningMetadata metadata;
 
   ManagedOnboardingHumanApi(ManagedOnboardingReviewService service,TrustedActorResolver actors,
       ManagedActivationCoordinator activation,ReviewTermsReader terms,ObjectMapper json) {
@@ -192,6 +194,7 @@ public class ManagedOnboardingHumanApi {
       }
     }
     if (complete && "CREATED".equals(status)) {
+      if(metadata!=null && card.path("csvPractice").asBoolean()) metadata.remember(person,id,card);
       var contents=json.createObjectNode().put("tenant",person.tenantId()).put("issuer",person.issuer())
           .put("subject",person.subjectId()).put("challenge",id.toString());
       for (String field:List.of("configuration_hash","lockVersion","configuration","rowModel","comparisonFingerprint","verifiedTerms"))

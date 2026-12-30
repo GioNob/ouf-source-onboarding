@@ -110,6 +110,12 @@ public class PermissionDelegationVerifier implements Configured.Owner {
  private Delegated verifyBound(String proof,String path,String capability,byte[] body,String purpose,String macDomain,int maxBodyBytes){
   return verifyBound(proof,path,capability,body,purpose,macDomain,maxBodyBytes,"POST",capability);
  }
+ public PrincipalContext verifyMeaning(String proof,String path,byte[] body){
+  var delegated=verifyBound(proof,path,it.comune.trieste.ouf.onboarding.application.MeaningMetadata.VERIFY,
+      body,"source-api-owner","ouf-source-api-owner-v1.",DEFAULT_MAX_BODY_BYTES,"POST",
+      it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.READ);
+  return delegated.principal();
+ }
  public PrincipalContext verifyCsvGet(String proof,String target){
   if(target==null)throw denied();
   String pin=it.comune.trieste.ouf.onboarding.application.RowCsvPractice.PIN;

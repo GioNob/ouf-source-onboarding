@@ -30,6 +30,14 @@ final class ThsAssets {
     return body;
   }
 
+  static byte[] openData(String extension,boolean objectUrl) throws IOException {
+    var body=read("open-data."+extension);
+    if(objectUrl || !"js".equals(extension)) return body;
+    var charset=java.nio.charset.StandardCharsets.UTF_8;
+    return new String(body,charset).replaceAll("(?ms)^  // BEGIN OBJECT URL.*?^  // END OBJECT URL\\r?\\n","")
+        .getBytes(charset);
+  }
+
   private static byte[] join(byte[] session,byte[] body) {
     byte[] separator = {10, ';', 10}; // newline, statement terminator, newline
     byte[] out = new byte[session.length + separator.length + body.length];

@@ -42,12 +42,14 @@ ouf:
     codelist-doubts.enabled: ${OUF_ONB_CODELIST_DOUBTS_ENABLED:false}
     open-data:
       enabled: ${OUF_ONB_OPEN_DATA_ENABLED:false}
+      object-url-enabled: ${OUF_ONB_OPEN_DATA_OBJECT_URL_ENABLED:false}
     row-control:
       csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}
       enabled: ${OUF_ONB_ROW_CONTROL_ENABLED:false}
       routes-file: ${OUF_ONB_ROW_CONTROL_ROUTES_FILE:}
       poll-ms: ${OUF_ONB_ROW_CONTROL_POLL_MS:1000}
     row-model:
+      meaning-metadata-enabled: ${OUF_ONB_ROW_MODEL_MEANING_METADATA_ENABLED:false}
       codelist-v1-enabled: ${OUF_ONB_ROW_CODELIST_V1_ENABLED:false}
       codelist-v3-enabled: ${OUF_ONB_ROW_CODELIST_V3_ENABLED:false}
       codelist-v2-enabled: ${OUF_ONB_ROW_CODELIST_V2_ENABLED:false}

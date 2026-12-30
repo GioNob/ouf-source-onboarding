@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 class OpenDataRuleTest {
   static final OpenDataSettings SETTINGS=new OpenDataSettings(Set.of("urn:person"),Set.of("urn:company"),Set.of("urn:address"),
       "https://public.example",Map.of("u","Ufficio"),Map.of("A","Tema"),Map.of("IRREG","Irregolare"),
-      Map.of("B","Categoria"),"u","Attribuzione",Map.of());
+      Map.of("B","Categoria"),"u","Attribuzione",Map.of(),false);
   final ObjectNode model=JSON.createObjectNode(), input=JSON.createObjectNode();
   final ObjectNode empty=JSON.createObjectNode();
   final RowSemantic.Release release;
@@ -160,13 +160,36 @@ class OpenDataRuleTest {
   }
 
   /** An installation without European categories writes no line for them: the properties cannot say "empty". */
+  @Test void publicHeaderIsReservedOnlyInTheNewRepresentation() {
+    assertFalse(JSON.valueToTree(SETTINGS).has("objectUrlEnabled"));
+    var enabled=new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),SETTINGS.addressRoots(),
+        SETTINGS.publicBaseUrl()+"/opendata",SETTINGS.offices(),SETTINGS.themes(),SETTINGS.frequencies(),
+        SETTINGS.hvdCategories(),"u",SETTINGS.license(),Map.of(),true);
+    var group=model.withArray("/plan/groups").addObject().put("action","INCLUDE");
+    group.putArray("key").add("reserved");
+    var plan=new VisibilityPlan(model,null);
+    var old=new OpenDataRule(plan,visible,families(),empty);
+    var active=new OpenDataRule(plan,visible,new OpenDataFamilies(model,enabled,release,this::familyReply),empty);
+    assertFalse(old.form.has("objectUrl"));
+    assertTrue(active.form.path("objectUrl").asBoolean());
+    input.withObject("/columns/0").put("header","object_url");
+    old.build(input,empty,empty);
+    var error=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->active.build(input,empty,empty));
+    assertEquals("OPEN_DATA_RESERVED_HEADER",error.code());
+    input.withObject("/columns/0").put("header","test");
+    active.build(input,empty,empty);
+    group.putArray("key");
+    var numbered=new OpenDataRule(plan,visible,new OpenDataFamilies(model,enabled,release,this::familyReply),empty);
+    assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->numbered.build(input,empty,empty));
+  }
+
   @Test void categoriesAreOptional() {
     var settings=new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),SETTINGS.addressRoots(),
-        SETTINGS.publicBaseUrl(),SETTINGS.offices(),SETTINGS.themes(),SETTINGS.frequencies(),null,"u",SETTINGS.license(),null);
+        SETTINGS.publicBaseUrl(),SETTINGS.offices(),SETTINGS.themes(),SETTINGS.frequencies(),null,"u",SETTINGS.license(),null,false);
     assertEquals(Map.of(),settings.hvdCategories());
     assertThrows(RuntimeException.class,()->new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),
         SETTINGS.addressRoots(),SETTINGS.publicBaseUrl(),SETTINGS.offices(),Map.of(),SETTINGS.frequencies(),null,"u",
-        SETTINGS.license(),null));
+        SETTINGS.license(),null,false));
   }
 
   @Test void prepareFromModelAndAnswersMatchesTheWholeContract() throws Exception {
@@ -178,7 +201,7 @@ class OpenDataRuleTest {
     var criterion=answers.requiredAt("/person/rowCriteria/0");
     var settings=new OpenDataSettings(SETTINGS.personRoots(),SETTINGS.organizationRoots(),SETTINGS.addressRoots(),
         SETTINGS.publicBaseUrl(),Map.of("dati","Ufficio"),Map.of("ECON","Tema"),SETTINGS.frequencies(),
-        SETTINGS.hvdCategories(),"dati",SETTINGS.license(),Map.of());
+        SETTINGS.hvdCategories(),"dati",SETTINGS.license(),Map.of(),false);
     roots.put("urn:place","urn:company");
     var leaves=((ObjectNode)model.get("plan")).putArray("leaves");
     var header=((ObjectNode)model.at("/source/projection")).putArray("header");

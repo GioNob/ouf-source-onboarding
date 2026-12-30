@@ -8,6 +8,27 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void verificationRequiresGatewayEvenWithAWellFormedEvidence() throws Exception {
+    var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"metadata",
+        mock(it.comune.trieste.ouf.onboarding.application.MeaningMetadata.class));
+    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(api).build();
+    var evidence=new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+        getClass().getResourceAsStream("/d245/d-meaning-metadata.json"));
+    ((com.fasterxml.jackson.databind.node.ObjectNode)evidence).retain("practiceRef","revision","ordinal","evidenceHash");
+    mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        .post(RowModelApi.PATH+"/meaning-metadata/verify").contentType("application/json").content(evidence.toString()))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden());
+  }
+
+  @Test void previousThsBytesWhenObjectAddressesAreOff() throws Exception {
+    var bytes=ThsAssets.openData("js",false);
+    var digest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    assertThat(digest).isIn("8085ba9e2578e4e2176370e5c444e0818e12fec5c77af105279d0567da411f69",
+        "adf8e6aa6e836b1325092f900c2a840a200d9df6dfc066730c4df974f431a265");
+    assertThat(ThsAssets.openData("js",true)).isEqualTo(ThsAssets.read("open-data.js")).isNotEqualTo(bytes);
+  }
+
   @Test void disabledCodelistDoesNotReadMandatesOrProbes() throws Exception {
     var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
     var request=mock(jakarta.servlet.http.HttpServletRequest.class);

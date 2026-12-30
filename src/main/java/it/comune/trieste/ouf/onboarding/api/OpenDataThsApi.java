@@ -31,6 +31,7 @@ final class OpenDataThsApi {
   private final ReviewTermsReader terms;
   private final ObjectMapper json;
   private final URI preview;
+  @Value("${ouf.onboarding.open-data.object-url-enabled:false}") private boolean objectUrl;
   private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
       .followRedirects(HttpClient.Redirect.NEVER).build();
 
@@ -66,7 +67,8 @@ final class OpenDataThsApi {
     if(page.get("form") instanceof ObjectNode form && auth!=null) {
       try {
         var card=json.createObjectNode().put("csvPractice",true);
-        card.set("configuration",csv.published(actor,practice).configuration());
+        var published=csv.published(actor,practice);
+        card.set("configuration",published.configuration());
         terms.verify(card,"Bearer "+auth.getTokenValue(),wait);
         var labels=card.path("verifiedTerms");
         form.put("meaning",labels.path(form.get("root").asText()).path("labelIt").asText(""));
@@ -76,6 +78,14 @@ final class OpenDataThsApi {
           if(name.isBlank()) name=c.get("field").asText();
           if(!"record".equals(c.get("node").asText()))
             name+=" · "+(object.isBlank()?"oggetto collegato":object);
+          if(form.path("objectUrl").asBoolean() && c.path("open").asBoolean() && !c.path("personal").asBoolean()) {
+            var path=new StringJoiner(" → ");
+            for(var step:published.routes().getOrDefault(c.path("node").asText(),List.of())) {
+              var label=labels.path(step).path("labelIt").asText();
+              if(!label.isBlank()) path.add(label);
+            }
+            if(path.length()>0) ((ObjectNode)c).put("publicPath",path.toString());
+          }
           var verified=labels.path(c.get("iri").asText());
           ((ObjectNode)c).put("label",name).put("termCaption",PublishedReviewTerms.caption(verified));
         }
@@ -131,13 +141,23 @@ final class OpenDataThsApi {
       })));
       if(response.statusCode()!=200) {
         int status=response.statusCode();
+        if(objectUrl && (status==409 || status==412)) throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"OPEN_DATA_DRAFT_CHANGED","OPEN_DATA_DRAFT_CHANGED");
         String code=status==409?"OPEN_DATA_DRAFT_CHANGED":"OPEN_DATA_PREVIEW";
         throw new DomainFailure(Set.of(400,403,404,409,422,429).contains(status)?HttpStatus.valueOf(status):
             HttpStatus.SERVICE_UNAVAILABLE,code,code,
             Map.of("retryAfter",ThsRetryAfter.seconds(response)));
       }
-      return json.readerFor(ObjectNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
-          DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readValue(bytes.toByteArray());
+      var reader=json.readerFor(ObjectNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+          DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+      if(!objectUrl) return reader.readValue(bytes.toByteArray());
+      try {
+        var text=java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes.toByteArray()));
+        ObjectNode page=reader.readValue(text.toString());
+        if(page!=null) return page;
+      } catch(IOException invalid) {
+        // A broken success response is not a transport outage. Never retain the parser message.
+      }
+      throw new DomainFailure(HttpStatus.PRECONDITION_FAILED,"OPEN_DATA_DRAFT_CHANGED","OPEN_DATA_DRAFT_CHANGED");
     } catch(IOException | InterruptedException unavailable) {
       if(unavailable instanceof InterruptedException) Thread.currentThread().interrupt();
       throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"OPEN_DATA_PREVIEW","OPEN_DATA_PREVIEW");

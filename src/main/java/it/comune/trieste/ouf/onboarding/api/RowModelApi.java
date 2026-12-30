@@ -25,6 +25,8 @@ public class RowModelApi {
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private CodelistSource preliminary;
   private final RowModelService service;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private MeaningMetadata metadata;
 
   private static final String CODE="[A-Z][A-Z_0-9]{2,79}";
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowModelApi.class);
@@ -229,6 +231,55 @@ public class RowModelApi {
     return RowModelService.READ;
   }
 
+  @PostMapping(value="/meaning-metadata/verify",consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> verifyMeaning(HttpServletRequest request) throws IOException {
+    if(metadata==null) return ResponseEntity.notFound().build();
+    return meaning(request,read(request,65536),true);
+  }
+
+  private ResponseEntity<?> meaning(HttpServletRequest request,byte[] raw,boolean verification) {
+    try {
+      String path=request.getRequestURI();
+      if(request.getQueryString()!=null || !(PATH+(verification?"/meaning-metadata/verify":"/read")).equals(path))
+        throw new SecurityException();
+      privateHeaders(request,true);
+      var service=verification?csvActor(request,MeaningMetadata.VERIFY):null;
+      var proof=request.getHeader(SourceApiMcpApi.HEADER);
+      java.util.function.Supplier<PrincipalContext> delegated=()->verification?receipts.verifyMeaning(proof,path,raw)
+          :receipts.verifySourceApi(proof,path,ManagedOnboardingReviewService.READ,raw).principal();
+      var actor=delegated.get();
+      if(verification && !service.tenantId().equals(actor.tenantId())) throw new SecurityException();
+      var body=RowModelService.request(raw);
+      var args=verification?body:body.required("Arguments");
+      var result=OwnerWindow.csv(request).call(()->csvResponse(metadata.read(actor,args,verification)));
+      if(!actor.equals(delegated.get()) || verification && !service.equals(csvActor(request,MeaningMetadata.VERIFY)))
+        throw new SecurityException();
+      return result;
+    } catch(RuntimeException failure) {
+      return meaningError(failure);
+    }
+  }
+
+  static ResponseEntity<?> meaningError(RuntimeException failure) {
+    var delay=ThsRetryAfter.csvDelay(failure);
+    if(delay!=null || failure instanceof DomainFailure f && RowRetry.temporary(f.status().value())
+        || failure instanceof org.springframework.dao.DataAccessResourceFailureException && failure.getCause()==null
+        || failure.getCause() instanceof javax.net.ssl.SSLException || RowRetry.interruptedTransport(failure)) {
+      long seconds=Math.clamp(ThsRetryAfter.seconds(delay),5L,86400L);
+      return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).header("Retry-After",Long.toString(seconds))
+          .contentType(MediaType.APPLICATION_JSON).body(RowModelService.csvBytes(
+              com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("status","WAITING")
+                  .put("code","MEANING_VERIFICATION_UNAVAILABLE").put("retryAfterSeconds",seconds)));
+    }
+    boolean malformed=failure instanceof IllegalArgumentException;
+    boolean denied=failure instanceof SecurityException || failure instanceof DomainFailure f
+        && (f.status()==HttpStatus.FORBIDDEN || f.status()==HttpStatus.UNAUTHORIZED);
+    return ResponseEntity.status(malformed?400:denied?403:409).cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_JSON).body(RowModelService.csvBytes(
+            com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("status","REJECTED")
+                .put("code",malformed?"SEM_DISCOVERY_ARGUMENTS_INVALID":denied?"MEANING_ORIGIN_DENIED":"MEANING_METADATA_STALE")));
+  }
+
   @PostMapping(value="/project", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> project(HttpServletRequest request) throws IOException {
     var raw = read(request,65536);
@@ -252,7 +303,15 @@ public class RowModelApi {
   ResponseEntity<?> read(HttpServletRequest request) throws IOException {
     var window=OwnerWindow.csv(request);
     var raw = read(request,65536);
-    String capability=readCapability(raw);
+    String capability;
+    try { capability=readCapability(raw); }
+    catch(IllegalArgumentException invalid) {
+      if(metadata!=null) return meaningError(invalid);
+      throw invalid;
+    }
+    if(metadata!=null && ManagedOnboardingReviewService.READ.equals(capability)
+        && MeaningMetadata.VIEW.equals(RowModelService.request(raw).at("/Arguments/view").textValue()))
+      return meaning(request,raw,false);
     var p = verify(request,raw,capability);
     var args = RowModelService.request(raw).required("Arguments");
     if (ManagedOnboardingReviewService.READ.equals(capability)) {

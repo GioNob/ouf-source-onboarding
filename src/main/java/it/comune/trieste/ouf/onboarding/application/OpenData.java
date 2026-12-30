@@ -97,7 +97,7 @@ public final class OpenData {
       out.set("form",choices.form);
       out.put("draftVersion",draftVersion(j));
       out.put("visibilityHash",state.required("stateHash").asText());
-      if(prepared(j) && model.generation.equals(j.path("generation").asText()) && !model.unsafe(j.get("rule")) && state.get("stateHash").equals(j.get("visibilityHash"))) {
+      if(prepared(j) && OpenDataObjects.compatible(j,delivery.config) && model.generation.equals(j.path("generation").asText()) && !model.unsafe(j.get("rule")) && state.get("stateHash").equals(j.get("visibilityHash"))) {
         out.set("input",j.required("input"));
         if(j.has("removed")) out.set("removed",j.get("removed"));
         out.put("cardHash",card(j)).put("expires",j.get("expires").asText())
@@ -150,6 +150,7 @@ public final class OpenData {
     var plan=prepare || approve?visibility.plan(initial):null;
     var families=plan==null?null:delivery.families(plan.model);
     var terms=plan==null?null:verify.apply(practice);
+    var checkedCard=approve && delivery.config.objectUrlEnabled()?reviewedCard(actor,initial,body,fetch):null;
     var checked=prepare && fetch!=null && !body.at("/input/rows").isEmpty()
         ? recheck(actor,initial,body,fetch) : null;
     CsvResponseTime.check();
@@ -199,6 +200,7 @@ public final class OpenData {
           if("UNKNOWN".equals(input.path("territorial").asText()) || "UNKNOWN".equals(input.path("hvd").asText()))
             review=delivery.config.reviewOffice();
           forget(j);
+          if(delivery.config.objectUrlEnabled()) j.put("objectBase",delivery.config.publicBaseUrl());
           j.set("removed",removed);
           var evidence=j.putObject("evidence");
           for(var row:rule.get("rows")) evidence.set(row.get("id").asText(),row.get("valueHash"));
@@ -210,6 +212,10 @@ public final class OpenData {
           j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,Math.addExact(state.path("number").asLong(),1),
               "PREPARE",rule,null,id,now));
         } else {
+          if(approve && (delivery.config.objectUrlEnabled() || j.has("objectBase")))
+            OpenDataObjects.current(prepared(j) && OpenDataObjects.compatible(j,delivery.config)
+                && card(j).equals(checkedCard) && visible.get("stateHash").equals(j.get("visibilityHash"))
+                && families.generation.equals(j.path("generation").asText()));
           fresh(prepared(j) && card(j).equals(body.path("cardHash").asText()));
           if(approve) {
             fresh(OpenDataRows.reviewed(j) && visible.get("stateHash").equals(j.get("visibilityHash"))
@@ -219,6 +225,7 @@ public final class OpenData {
             var rebuilt=new OpenDataRule(plan,visible,families,j.path("signals"))
                 .build(input,j.path("signals"),proof);
             if(terms!=null) OpenDataRule.bindTerms(rebuilt,plan.model,terms);
+            if(delivery.config.objectUrlEnabled()) OpenDataObjects.current(rebuilt.equals(j.get("rule")));
             fresh(rebuilt.equals(j.get("rule")) && OpenDataRule.ready(rebuilt,state.path("draft")));
             j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,state.at("/draft/number").asLong(),
                 "APPROVE",null,j.get("draftHash").asText(),id,now));
@@ -249,15 +256,24 @@ public final class OpenData {
     require(body.size()==5 && Set.of("FILE","HELD","OUT").contains(part)
         && (cursor.isNull() || cursor.isTextual() && !cursor.asText().isBlank() && cursor.asText().length()<=4096),OpenDataRule.INVALID);
     var j=delivery.read(p.source(),false);
-    fresh(prepared(j) && card(j).equals(body.path("cardHash").textValue())
-        && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText()));
+    boolean matches=prepared(j) && card(j).equals(body.path("cardHash").textValue())
+        && body.path("draftHash").equals(j.get("draftHash")) && p.ref().equals(j.at("/state/bundleRef").asText());
+    if(delivery.config.objectUrlEnabled() || j.has("objectBase"))
+      OpenDataObjects.current(matches && OpenDataObjects.compatible(j,delivery.config));
+    else fresh(matches);
     var page=readPage(actor,p,j,part,cursor,fetch);
     delivery.tx.executeWithoutResult(status->{
       var current=owner(actor,practice,true);
+      var visibilityState=delivery.config.objectUrlEnabled()?visible(current,true):null;
       var journal=delivery.read(p.source(),true);
       fresh(current.ref().equals(p.ref()) && prepared(journal) && card(journal).equals(card(j)));
       var items=page.get("items");
-      OpenDataRows.view(journal,part,cursor.isNull(),items);
+      boolean first=cursor.isNull();
+      if(delivery.config.objectUrlEnabled()) {
+        OpenDataObjects.current(visibilityState.get("stateHash").equals(journal.get("visibilityHash")));
+        first=OpenDataObjects.seen(journal,page,part,cursor);
+      }
+      OpenDataRows.view(journal,part,first,items);
       if(!"OUT".equals(part) && !items.isEmpty()) {
         var ids=new StringJoiner(",","{","}");
         for(var row:items) ids.add(row.get("id").asText());
@@ -274,6 +290,27 @@ public final class OpenData {
           .param("j",canonical(journal)).param("t",delivery.tenant).param("s",p.source()).update();
     });
     return page;
+  }
+
+  // Check UDP before taking any lock. A replay after consumption still reaches its durable receipt.
+  private String reviewedCard(PrincipalContext actor,RowVisibility.Publication p,ObjectNode body,
+                              Function<ObjectNode,ObjectNode> fetch) {
+    var draft=delivery.read(p.source(),false);
+    if(!prepared(draft) || !card(draft).equals(body.path("cardHash").textValue())) return null;
+    OpenDataObjects.current(fetch!=null && draft.has("objectFirst") && OpenDataRows.reviewed(draft));
+    var cursor=JSON.nullNode();
+    var visited=new HashSet<JsonNode>();
+    while(true) {
+      CsvResponseTime.check();
+      OpenDataObjects.current(visited.add(cursor) && visited.size()<=CsvLimits.ROWS);
+      var page=readPage(actor,p,draft,"FILE",cursor,fetch);
+      if(!page.get("items").isEmpty()) {
+        OpenDataObjects.current(hash(page.at("/items/0")).equals(draft.path("objectFirst").textValue()));
+        return card(draft);
+      }
+      cursor=page.get("nextCursor");
+      OpenDataObjects.current(cursor.isTextual());
+    }
   }
 
   private OpenDataRows.Rechecked recheck(PrincipalContext actor,RowVisibility.Publication p,ObjectNode body,
@@ -311,6 +348,9 @@ public final class OpenData {
     query.set("cursor",cursor);
     query.set("draftHash",j.get("draftHash"));
     require(size(query)<=4096,OpenDataRule.INVALID);
+    OpenDataObjects.current(OpenDataObjects.compatible(j,delivery.config));
+    if(delivery.config.objectUrlEnabled())
+      return OpenDataObjects.validate(j,fetch.apply(query),part,cursor);
     return page(fetch.apply(query),j.at("/rule/columns"),part,cursor,query.get("draftHash"));
   }
 
@@ -325,6 +365,10 @@ public final class OpenData {
         headers.add(name+"_uri").add(name+"_fino_al");
       }
     }
+    return checkedPage(page,headers,part,cursor,draftHash);
+  }
+
+  static ObjectNode checkedPage(ObjectNode page,JsonNode headers,String part,JsonNode cursor,JsonNode draftHash) {
     fresh(headers.equals(page.get("header")) && CONTRACT.equals(page.path("contract").asText()) && draftHash.equals(page.get("draftHash"))
         && page.size()==6 && page.path("partial").isBoolean() && page.path("header").isArray() && page.path("items").isArray() && page.get("items").size()<=50
         && (page.path("nextCursor").isNull() || page.path("nextCursor").isTextual()

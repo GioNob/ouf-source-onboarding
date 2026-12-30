@@ -3175,6 +3175,46 @@ class RowCsvPersistenceTest {
     assertThat(executionDocument("candidate")).isEqualTo(candidate);
   }
 
+  @Test @Tag("columnAccess") void verifiedMeaningFollowsTheActiveReviewAndMandate() {
+    var review=controlledCard();
+    var old=(UUID)review.get("challengeId");
+    var practice=scope.practiceRef();
+    var edit=selection(review,List.of(1));
+    csv.access(human,old,practice,edit);
+    csv.resumeOne(tenant);
+    var next=csv.access(human,old,practice,edit);
+    var challenge=(UUID)next.get("challengeId");
+    var original=csv.card(human,challenge,practice);
+    var card=JSON.createObjectNode().put("configuration_hash",(String)next.get("configurationHash"))
+        .put("termVerification","COMPLETE");
+    card.set("rowModel",(JsonNode)original.get("rowModel"));
+    var labels=card.putObject("verifiedTerms");
+    for(var binding:((JsonNode)original.get("configuration")).required("semanticReferenceBindings")) {
+      var label="CLASS".equals(binding.get("artifactType").asText())?"oggetto":"colore";
+      labels.set(binding.get("semanticId").asText(),binding.<ObjectNode>deepCopy().put("labelIt",label)
+          .put("descriptionIt","Descrizione interna"));
+    }
+    var metadata=new MeaningMetadata(db,csv);
+    assertThatThrownBy(()->metadata.remember(user,challenge,card)).isInstanceOf(SecurityException.class);
+    metadata.remember(human,challenge,card);
+    metadata.remember(human,challenge,card);
+    var stored=db.sql("select labels::text from ouf_onboarding.csv_meaning_metadata where challenge_id=:c")
+        .param("c",challenge).query(String.class).single();
+    assertThat(stored).doesNotContain("Descrizione interna");
+    var projected=pin.deepCopy();
+    projected.set("unitProfileRef",open.get("unitProfileRef"));
+    var document=MeaningMetadata.document(projected,card.get("rowModel"),(JsonNode)original.get("configuration"),
+        parseFile(stored),1,false,()->store.get("object://staging/"+asset));
+    assertThat(document.at("/meaningTerms/0").asText()).isEqualTo("colore");
+    var proof=document.deepCopy().retain("practiceRef","revision","ordinal","evidenceHash");
+    assertThat(new MeaningMetadata(db,csv).read(user,proof,true)).isEqualTo(document);
+    assertThatThrownBy(()->metadata.read(user,proof.deepCopy().put("ordinal",0),true)).isInstanceOf(DomainFailure.class);
+    var other=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",user.scopes());
+    assertThatThrownBy(()->metadata.read(other,proof,true)).isInstanceOf(SecurityException.class);
+    doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),eq(false));
+    assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(SecurityException.class);
+  }
+
   @Test @Tag("columnAccess") void concurrentSelectionRestartAndCloseWithOneDecision() throws Exception {
     var review=controlledCard();
     var old=(UUID)review.get("challengeId");
@@ -4797,9 +4837,25 @@ class RowCsvPersistenceTest {
   }
 
   @Test void openDataSecondWindowCannotReplaceACompletedPreparation() throws Exception {
+    openDataPreview(false);
+  }
+
+  @Test void publicAddressRequiresViewedCurrentDistribution() throws Exception {
+    openDataPreview(true);
+  }
+
+  private void openDataPreview(boolean addresses) throws Exception {
     promoted();
     var f=new OpenDataRuleTest();
-    var worker=internet();
+    var config=OpenDataRuleTest.SETTINGS;
+    if(addresses) {
+      f.model.withArray("/plan/groups").addObject().put("action","INCLUDE").putArray("key").add("reserved");
+      config=new OpenDataSettings(config.personRoots(),config.organizationRoots(),config.addressRoots(),
+          "https://p.invalid/opendata",config.offices(),config.themes(),config.frequencies(),config.hvdCategories(),
+          config.reviewOffice(),config.license(),Map.of(),true);
+    }
+    var worker=new OpenDataDelivery(db,transactions,config,new RowVisibility(db,transactions,grants,60),
+        channel,semantic,tenant,java.time.Instant.EPOCH.toString());
     var practice=scope.practiceRef();
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update();
@@ -4829,6 +4885,7 @@ class RowCsvPersistenceTest {
           .put("receiptRef",UUID.randomUUID().toString());
       reply.set("eventId",event.get("eventId"));
       state.putObject("draft").put("number",1).put("status","READY").put("draftHash",hash(event)).putArray("signals");
+      if(addresses) state.withObject("/draft").put("rows",1);
       reply.set("state",state);
       return reply;
     });
@@ -4843,6 +4900,39 @@ class RowCsvPersistenceTest {
     body.set("input",f.input);
     api.post(user,"prepare",VisibilityTest.bytes(body));
     assertThat(worker.step(false)).isTrue();
+    if(addresses) {
+      var ready=api.page(user,practice);
+      var reader=mock(RowCsvPractice.class);
+      when(reader.published(user,practice)).thenReturn(new RowCsvPractice.Published(id,"type",ref,"",Map.of(),f.empty,List.of()));
+      var preview=new OpenData(worker,reader);
+      var request=JSON.createObjectNode().put("practice",practice.toString()).put("part","FILE").putNull("cursor");
+      request.set("cardHash",ready.required("cardHash"));
+      request.set("draftHash",ready.requiredAt("/state/draft/draftHash"));
+      var approve=JSON.createObjectNode().put("practice",practice.toString()).put("commandId",UUID.randomUUID().toString())
+          .put("decision","APPROVE");
+      approve.set("cardHash",ready.get("cardHash"));
+      var distribution=parse(getClass().getResourceAsStream("/d245/c-preview.json").readAllBytes());
+      distribution.withArray("header").set(2,JSON.getNodeFactory().textNode("a"));
+      distribution.set("draftHash",request.get("draftHash"));
+      distribution.withArray("/items/0/values").set(0,JSON.getNodeFactory().textNode(
+          "https://p.invalid/opendata/test/oggetti/"+distribution.at("/items/0/id").asText()));
+      java.util.function.Function<ObjectNode,ObjectNode> udp=query->{
+        assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        assertThat(query.size()).isEqualTo(8);
+        return distribution.deepCopy();
+      };
+      assertThatThrownBy(()->preview.post(user,"decide",VisibilityTest.bytes(approve),ignored->null,udp))
+          .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(412));
+      preview.preview(user,VisibilityTest.bytes(request),udp);
+      var restarted=new OpenData(worker,reader);
+      assertThatThrownBy(()->restarted.post(user,"decide",VisibilityTest.bytes(approve),ignored->null,
+          q->udp.apply(q).put("draftHash",hash(f.model))))
+          .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.status().value()).isEqualTo(412));
+      assertThat(worker.read(id,false).has("flight")).isFalse();
+      restarted.post(user,"decide",VisibilityTest.bytes(approve),ignored->null,udp);
+      assertThat(worker.read(id,false).at("/flight/draftHash")).isEqualTo(request.get("draftHash"));
+      return;
+    }
     state.putObject("waiting").put("code","EXCLUDED_ROWS_UNKNOWN").put("rows",7);
     db.sql("""
         update ouf_onboarding.csv_open_data set journal=jsonb_set(journal,'{state,waiting}',

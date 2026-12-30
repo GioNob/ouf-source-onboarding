@@ -62,6 +62,12 @@ jobs:
         with: {distribution: temurin, java-version: '21'}
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
+      - name: Verify shared codelist exchanges and THS public preview
+        if: matrix.part == 1
+        run: |
+          node contracts/ouf.codelist-exchange.v1/verify.mjs
+          node contracts/ouf.codelist-exchange.v3/verify.mjs
+          node --test tests/browser/open-data.test.cjs
       - name: Verify Surefire partition
         run: python -B tests/test_surefire_shards.py
       - uses: actions/cache/restore@v4
@@ -95,12 +101,20 @@ jobs:
           import xml.etree.ElementTree as ET
           from scripts.ci.surefire_shards import shards
           parts = shards(Path("src/test/java"))
-          for name in ("RowCsvHumanTest", "RowCsvVersionThsApiTest", "RowCsvComparisonTest", "RowCsvUpdateTest", "RowCsvVersionTest"):
+          for name in ("RowCsvHumanTest", "RowCsvVersionThsApiTest", "RowCsvComparisonTest", "RowCsvUpdateTest", "RowCsvVersionTest",
+                       "OpenDataObjectsTest", "OpenDataRuleTest", "OpenDataWireTest", "MeaningMetadataTest",
+                       "RowModelApiTest", "RowCsvBoundaryTest"):
               [(part, cls)] = [(i, c) for i, group in enumerate(parts, 1) for c in group if c.endswith("." + name)]
               if part == int(sys.argv[1]):
                   suite = ET.parse(f"target/surefire-reports/TEST-{cls}.xml").getroot()
                   assert int(suite.attrib["tests"]) > 0 and int(suite.attrib["skipped"]) == 0, name
                   print(name, suite.attrib["tests"])
+          if int(sys.argv[1]) == 1:
+              cls = "it.comune.trieste.ouf.onboarding.application.RowCsvPersistenceTest"
+              suite = ET.parse(f"target/surefire-reports/TEST-{cls}.xml").getroot()
+              for case in ("verifiedMeaningFollowsTheActiveReviewAndMandate", "publicAddressRequiresViewedCurrentDistribution"):
+                  [result] = [test for test in suite.findall("testcase") if test.get("name") == case]
+                  assert result.find("skipped") is None, case
           PY
       - name: Transfer reports and fixtures to the packaging job
         if: always()

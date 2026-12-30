@@ -31,6 +31,13 @@ final class OpenDataRule {
     form.put("person",families.person).put("organization",families.organization).put("root",families.root)
         .put("base",config.publicBaseUrl()).put("license",config.license())
         .put("reviewOffice",config.offices().get(config.reviewOffice()));
+    if(config.objectUrlEnabled()) {
+      form.put("objectUrl",true);
+      boolean stable=false;
+      for(var group:plan.model.at("/plan/groups")) if("INCLUDE".equals(group.path("action").asText())
+          && group.path("key").isArray() && !group.get("key").isEmpty()) stable=true;
+      form.put("stableIdentity",stable && !RowCsvNumbers.keyless(plan.model));
+    }
     form.set("themes",JSON.valueToTree(config.themes()));
     form.set("frequencies",JSON.valueToTree(config.frequencies()));
     form.set("offices",JSON.valueToTree(config.offices()));
@@ -54,6 +61,8 @@ final class OpenDataRule {
           .put("previousWarning",plan.warnings.has(field.asText()))
           .put("location",families.reaches(node,iri,config.addressRoots())
               || ValueReader.DATATYPES.get("geometry").equals(RowCsvCompiler.materializedType(leaf)));
+      if(config.objectUrlEnabled() && "record".equals(node))
+        c.put("describesRow",!Set.of("IDENTITY","METADATA").contains(leaf.at("/target/role").asText()));
       var map=maps.get(leaf.path("valueMapRef").asText());
       if(map!=null) {
         var entries=c.putObject("entries");
@@ -98,6 +107,10 @@ final class OpenDataRule {
 
   ObjectNode build(JsonNode input,JsonNode signals,JsonNode evidence) {
     require(!families.person && input.isObject(),INVALID);
+    if(config.objectUrlEnabled()) {
+      OpenDataObjects.current(form.path("stableIdentity").asBoolean());
+      for(var column:input.path("columns")) OpenDataObjects.header(column.path("header").textValue());
+    }
     var fields=Set.of("name","title","description","office","frequency","theme","territorial","hvd","category",
         "answer","reason","criterion","out","columns","accepted","rows");
     input.fieldNames().forEachRemaining(field->require(fields.contains(field),INVALID));
@@ -165,6 +178,12 @@ final class OpenDataRule {
       columns.add(key.json().put("header",header));
     }
     require(!columns.isEmpty() && selected.isEmpty(),INVALID);
+    if(config.objectUrlEnabled()) {
+      boolean described=false;
+      for(var c:form.get("columns")) if(c.path("describesRow").asBoolean())
+        for(var included:columns) if(new Key(c).equals(new Key(included))) described=true;
+      require(described,INVALID);
+    }
     for(var a:accepts) if("FORMULA".equals(a.get("signal").asText())) {
       boolean included=false;
       for(var c:columns) if(new Key(a).equals(new Key(c))) included=true;
