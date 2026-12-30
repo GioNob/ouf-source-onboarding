@@ -46,7 +46,7 @@ public class QuarantineReminders {
     @com.fasterxml.jackson.annotation.JsonProperty public Map<String,Long> totals() { return QuarantineReminders.totals(items); }
   }
   record Summary(List<Group> items,boolean partial,long retryAfter) {}
-  record Publication(Recipient owner,String source,UUID practice,ObjectNode head) {}
+  record Publication(Recipient owner,String source,UUID practice,JsonNode head) {}
 
   // Owners return one aggregate per reason. Never forward a free-form reason or a row.
   static Summary summary(String source,boolean udp,JsonNode reply) {
@@ -105,7 +105,15 @@ public class QuarantineReminders {
         +" order by p.tenant_id,p.issuer,p.subject_id,p.source_id,p.practice_id");
     if(owner!=null) sql=sql.param(owner.tenant()).param(owner.issuer()).param(owner.subject());
     return sql.query((r,i)->new Publication(new Recipient(r.getString(1),r.getString(2),r.getString(3)),
-        r.getString(4),r.getObject(5,UUID.class),r.getString(6)==null?null:RowCsvGrant.headQuery(parseFile(r.getString(6))))).list();
+        r.getString(4),r.getObject(5,UUID.class),r.getString(6)==null?null:head(r.getString(6)))).list();
+  }
+
+  /** One unreadable head makes its own source partial. It never stops the reminders of the others. */
+  private static JsonNode head(String raw) {
+    try { return RowCsvGrant.headQuery(parseFile(raw)); }
+    catch(IllegalArgumentException | IllegalStateException unreadable) {
+      return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+    }
   }
 
   Summary owners(List<Publication> publications) {
@@ -117,11 +125,12 @@ public class QuarantineReminders {
     for(var p:publications) for(boolean udp:List.of(false,true)) {
       // Ingestion is source-wide, even when the first load has yet to reach UDP.
       if(udp) {
+        if(p.head()!=null && p.head().isMissingNode()) { partial=true; continue; }
         if(p.head()==null || !partitions.add(List.of(p.source(),p.head().at("/scope/typeCode").asText(),
             p.head().path("partitionKey").asText()))) continue;
       } else if(!sources.add(p.source())) continue;
       try {
-        var query=udp?p.head():JSON.createObjectNode().put("sourceId",p.source());
+        var query=udp?(ObjectNode)p.head():JSON.createObjectNode().put("sourceId",p.source());
         var result=gateway.orElseThrow(SecurityException::new).quarantines(p.owner().tenant(),p.source(),udp,query);
         items.addAll(result.items());
         partial|=result.partial();

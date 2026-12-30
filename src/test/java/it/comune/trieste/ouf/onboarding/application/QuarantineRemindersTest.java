@@ -59,6 +59,10 @@ class QuarantineRemindersTest {
     var complete=service.owners(List.of(p,p));
     assertThat(complete.partial()).isFalse();
     assertThat(complete.items()).extracting(Group::count).containsExactly(3L,2L);
+    var unreadable=new Publication(owner,"csv-one",practice,com.fasterxml.jackson.databind.node.MissingNode.getInstance());
+    var isolated=service.owners(List.of(unreadable,p));
+    assertThat(isolated.partial()).isTrue();
+    assertThat(isolated.items()).extracting(Group::count).containsExactly(3L,2L);
     var all=new ArrayList<>(complete.items());
     all.add(group);
     assertThat(new QuarantineChannel.Message("2026-12",PAGE,all).totals()).containsExactlyEntriesOf(Map.of("csv-one",7L));
