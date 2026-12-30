@@ -14,10 +14,10 @@ class MandateRecoveryTest {
   private final AnalysisMandateRegistry registry=mock(AnalysisMandateRegistry.class);
   private final JdbcClient db=mock(JdbcClient.class,RETURNS_DEEP_STUBS);
   private final MandateRecovery service;
+  private final AnalysisMandateSettings settings=mock(AnalysisMandateSettings.class);
   private final UUID id=UUID.randomUUID();
 
   MandateRecoveryTest() {
-    var settings=mock(AnalysisMandateSettings.class);
     when(settings.local()).thenReturn(new AnalysisMandateSettings.Local("tenant","plan","aud","operator","revoke","probe",1,null));
     when(settings.issuer()).thenReturn("issuer");
     when(settings.thsClient()).thenReturn("ths");
@@ -73,5 +73,59 @@ class MandateRecoveryTest {
     assertThat(request.mandateRef()).isEqualTo(id.toString());
     assertThat(request.generation()).isEqualTo(4);
     assertThat(request.expectedVersion()).isEqualTo(8);
+  }
+
+  @Test void newPlanSessionNeedsOnlyItsCurrentBearerAndAnEmptyCursor() throws Exception {
+    var person=new MandateIam.Person("subject","tenant",List.of("reader"));
+    when(iam.authenticate("Bearer fresh")).thenReturn(new MandateIam.Authentication(person,"plan",List.of(),Long.MAX_VALUE));
+    var query=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    when(db.sql(anyString())).thenReturn(query);
+    var items=mock(JdbcClient.MappedQuerySpec.class);
+    when(query.query(any(org.springframework.jdbc.core.RowMapper.class))).thenReturn(items);
+    var held=new MandateRecovery.Item(id,7,1,null,UUID.randomUUID(),Long.MAX_VALUE);
+    when(items.list()).thenReturn(List.of(held));
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var cert=mock(java.security.cert.X509Certificate.class);
+    when(cert.getEncoded()).thenReturn(new byte[]{1,2,3});
+    var pin=it.comune.trieste.ouf.onboarding.application.TlsIdentity.of(cert);
+    when(settings.gatewayCertSha256()).thenReturn(pin);
+    when(settings.isLocal()).thenReturn(true);
+    var type=it.comune.trieste.ouf.onboarding.api.AnalysisMandateApi.class;
+    var controller=org.springframework.beans.BeanUtils.instantiateClass(type.getDeclaredConstructor(
+        AnalysisMandateSettings.class,AnalysisMandateRegistry.class,com.fasterxml.jackson.databind.ObjectMapper.class),
+        settings,registry,json);
+    org.springframework.test.util.ReflectionTestUtils.setField(controller,"recovery",service);
+    var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+    var path="/api/internal/v1/authorization/analysis-mandates/";
+    java.util.function.Function<String,org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder> call=
+        action->org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path+action).secure(true)
+            .requestAttr("jakarta.servlet.request.X509Certificate",new java.security.cert.X509Certificate[]{cert})
+            .header("Authorization","Bearer fresh").contentType("application/json");
+    var result=mvc.perform(call.apply("mine").content("{}")).andReturn().getResponse();
+    assertThat(result.getStatus()).isEqualTo(200);
+    var selected=json.readTree(result.getContentAsByteArray()).at("/items/0");
+    assertThat(selected.required("id").asText()).isEqualTo(id.toString());
+    verify(query).param("operator",false);
+    verify(query).param("subject","subject");
+    verify(query).param("tenant","tenant");
+    verifyNoInteractions(registry);
+    var rights=new LocalMandateRights(settings,iam,new MandateClock(System::currentTimeMillis,System::nanoTime,
+        now->true,2000,10000),null,null);
+    var binding=new AnalysisMandate.Binding("analysis","","profile","schema","issuer","tenant","subject",
+        "plan","work","start","command","epoch",List.of(),null,null,null,null);
+    var revoke=new AnalysisMandate.Revoke(selected.get("id").asText(),selected.get("generation").longValue(),
+        selected.get("version").longValue(),UUID.randomUUID().toString());
+    when(registry.revoke(eq(revoke),eq("Bearer fresh"))).thenAnswer(invocation->{
+      var decision=(LocalMandateRights.LocalEvidence)rights.fetch(binding,1,7,"revoke",null,"Bearer fresh");
+      assertThat(decision.revoker().id()).isEqualTo("subject");
+      return new AnalysisMandate.View(id.toString(),7,2,"REVOKED","analysis",Long.MAX_VALUE,null);
+    });
+    var response=mvc.perform(call.apply("revoke").content(json.writeValueAsBytes(revoke))).andReturn().getResponse();
+    assertThat(json.readTree(response.getContentAsByteArray()).required("state").asText()).isEqualTo("REVOKED");
+    verify(iam,times(2)).authenticate("Bearer fresh");
+    current("subject","operator");
+    assertThatThrownBy(()->service.mine("Bearer fixture",new MandateRecovery.Cursor(null,0)))
+        .isInstanceOf(SecurityException.class);
+    verify(db,times(1)).sql(anyString());
   }
 }

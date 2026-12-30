@@ -14,6 +14,7 @@ import it.comune.trieste.ouf.onboarding.application.DatabaseFailure;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateRegistry;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandateSettings;
+import it.comune.trieste.ouf.onboarding.authorization.MandateRecovery;
 import it.comune.trieste.ouf.onboarding.application.TlsIdentity;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -48,6 +49,8 @@ public class AnalysisMandateApi {
   private static final int MAX_REQUEST = 16_384;
   private final AnalysisMandateSettings settings;
   private final AnalysisMandateRegistry registry;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private MandateRecovery recovery;
   private final ObjectMapper json;
 
   AnalysisMandateApi(AnalysisMandateSettings settings, AnalysisMandateRegistry registry, ObjectMapper json) {
@@ -62,20 +65,24 @@ public class AnalysisMandateApi {
         .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail);
   }
 
-  @PostMapping(value = "/{action:issue|admit|revoke|expire|read}",
+  @PostMapping(value = "/{action:issue|admit|revoke|expire|read|mine}",
       consumes = "application/json", produces = "application/json")
   public ResponseEntity<?> execute(@PathVariable String action, HttpServletRequest request) {
     var denied = gatewayAuthentication(request);
     if (denied != null) return error(denied.status, denied.name(), null);
 
     var authorization = Collections.list(request.getHeaders(HttpHeaders.AUTHORIZATION));
-    if (!"revoke".equals(action) && !authorization.isEmpty()) {
+    if (!"revoke".equals(action) && !"mine".equals(action) && !authorization.isEmpty()) {
       return error(INVALID_REQUEST.status, INVALID_REQUEST.name(), null);
     }
     String bearer = authorization.size() == 1 && validBearer(authorization.getFirst())
         ? authorization.getFirst() : null;
     try {
       var view = switch (action) {
+        case "mine" -> {
+          if (recovery==null || !settings.isLocal()) throw new SecurityException();
+          yield recovery.mine(bearer,body(request,MandateRecovery.Cursor.class));
+        }
         case "issue" -> registry.issue(body(request, Issue.class));
         case "admit" -> registry.admit(body(request, Admit.class));
         case "revoke" -> registry.revoke(body(request, Revoke.class), bearer);

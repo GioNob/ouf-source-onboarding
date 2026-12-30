@@ -102,6 +102,39 @@ class LocalMandatePostgresTest {
 
   private static String random() { return UUID.randomUUID().toString(); }
 
+  @Test void newConversationFindsAndRevokesWithNoPlanOrPreviousSession() throws Exception {
+    var started=issue();
+    var certificate=mock(X509Certificate.class);
+    byte[] der={4,5,6};
+    when(certificate.getEncoded()).thenReturn(der);
+    var s=fixture.settings;
+    var settings=new AnalysisMandateSettings(s.installation(),s.issuer(),s.mcpWorkload(),s.thsClient(),
+        hashes.ofBytes(der).substring(7),null,null,s.clockSkewMs(),s.mode(),s.local());
+    var registry=replica();
+    var controller=BeanUtils.instantiateClass(AnalysisMandateApi.class.getDeclaredConstructor(
+        AnalysisMandateSettings.class,AnalysisMandateRegistry.class,ObjectMapper.class),settings,registry,json);
+    org.springframework.test.util.ReflectionTestUtils.setField(controller,"recovery",
+        new MandateRecovery(settings,fixture.iam,db,registry));
+    var mvc=MockMvcBuilders.standaloneSetup(controller).build();
+    String path="/api/internal/v1/authorization/analysis-mandates/";
+    java.util.function.Function<String,org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder> call=
+        action->post(path+action).secure(true).requestAttr("jakarta.servlet.request.X509Certificate",new X509Certificate[]{certificate})
+            .header("Authorization","Bearer holder").contentType("application/json");
+    mvc.perform(post(path+"mine").contentType("application/json").content("{}")).andExpect(status().isUnauthorized());
+    mvc.perform(call.apply("mine").content("{\"subject\":\"alice\"}")).andExpect(status().isBadRequest());
+    var body=mvc.perform(call.apply("mine").content("{}")).andExpect(status().isOk())
+        .andReturn().getResponse().getContentAsByteArray();
+    var selected=json.readTree(body).required("items").findParents("id").stream()
+        .filter(row->profile.toString().equals(row.path("profileId").asText())).findFirst().orElseThrow();
+    var command=new Revoke(selected.get("id").asText(),selected.get("generation").longValue(),
+        selected.get("version").longValue(),random());
+    mvc.perform(call.apply("revoke").content(json.writeValueAsBytes(command)))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.state").value("REVOKED"));
+    assertThat(outcome(started)).isEqualTo("MANDATE_REVOKED");
+    assertThat(mvc.perform(call.apply("mine").content("{}")).andExpect(status().isOk())
+        .andReturn().getResponse().getContentAsString()).doesNotContain(command.mandateRef());
+  }
+
   private View issue() {
     return issue(asset.toString(),profile.toString(),schema);
   }

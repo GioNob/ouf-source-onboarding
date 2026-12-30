@@ -2798,6 +2798,12 @@ class RowCsvPersistenceTest {
     assertThat(csv.propose(()->user,scope,1,proposal)).containsEntry("state","PASS");
     assertThat(outcome().path("entered_rows").asInt()).isOne();
     assertThat(outcome().path("held_rows").asInt()).isEqualTo(3);
+    var reminder=new QuarantineReminders(db,csv).page(human);
+    assertThat(reminder.items()).singleElement().satisfies(group->{
+      assertThat(group.count()).isEqualTo(3);
+      assertThat(group.source()).isEqualTo(id);
+      assertThat(group.reason()).isEqualTo(RowCsvRows.Code.KEY_REPEATED.text);
+    });
   }
 
   @Test @Tag("columnAccess") @Tag("noRowEnters") void aFileWithNoRowToLetInSaysWhereToLook() {
@@ -2816,6 +2822,25 @@ class RowCsvPersistenceTest {
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","PINNED").containsEntry("version",1);
     assertThat(count("csv_row_refusal")).isOne();
     // The link opens the rows with their reasons, for that person only.
+    var notices=new QuarantineReminders(db,csv);
+    notices.enqueue();
+    var replica=new QuarantineReminders(db,csv);
+    var concurrent=CompletableFuture.supplyAsync(()->replica.page(human));
+    var first=notices.page(human);
+    assertThat(concurrent.join()).isEqualTo(first);
+    assertThat(replica.page(human)).isEqualTo(first);
+    assertThat(first.delivery()).isEqualTo("PENDING");
+    assertThat(db.sql("""
+        select ouf_onboarding.uploaded_file_protection(asset_id,retention_ref)
+        from ouf_onboarding.managed_file_asset where asset_id=?
+        """).param(asset).query(String.class).single()).isNotNull();
+    assertThat(first.items()).singleElement().satisfies(group->{
+      assertThat(group.count()).isEqualTo(2);
+      assertThat(group.links()).containsExactly("/trusted-human/onboarding/?practice="+scope.practiceRef());
+    });
+    assertThat(db.sql("select count(*) from ouf_onboarding.quarantine_reminder_event where notice_id=? and event='THS_AVAILABLE'")
+        .param(first.id()).query(Integer.class).single()).isOne();
+    assertThatThrownBy(()->notices.page(user)).isInstanceOf(SecurityException.class);
     var sheet=csv.rowSheet(human,null,scope.practiceRef(),null);
     assertThat(List.of(sheet.get("rows").asInt(),sheet.get("held").asInt(),sheet.get("entered").asInt())).isEqualTo(List.of(2,2,0));
     assertThat(sheet.at("/groups/0/shown/1/cells")).isEqualTo(JSON.valueToTree(List.of("M02","Luce","x")));
@@ -2825,6 +2850,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->csv.rowSheet(user,null,scope.practiceRef(),null)).isInstanceOf(SecurityException.class);
     // Another proposal, and the practice has nothing more to say here.
     db.sql("update ouf_onboarding.csv_row_refusal set draft_version=draft_version+1 where practice_id=:p").param("p",scope.practiceRef()).update();
+    assertThat(notices.current(human)).isEmpty();
     assertThatThrownBy(()->csv.rowSheet(human,null,scope.practiceRef(),null)).isInstanceOfSatisfying(DomainFailure.class,
         stale->assertThat(stale.code()).isEqualTo("THS_REVIEW_STALE_CARD"));
   }

@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.api;
 import com.fasterxml.jackson.databind.*;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.application.DatabaseFailure;
+import it.comune.trieste.ouf.onboarding.application.QuarantineReminders;
 import it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate;
 import it.comune.trieste.ouf.onboarding.authorization.MandateRecovery;
 import jakarta.servlet.http.HttpServletRequest;
@@ -27,6 +28,10 @@ class RecoveriesThs {
   private final ObjectReader reader;
   private final RecoveryGateway gateway;
   private final Optional<MandateRecovery> mandates;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private QuarantineReminders reminders;
+  @org.springframework.beans.factory.annotation.Value("${ouf.workflow.ths.mandate-owner-path:}")
+  private String ownerPath="";
 
   RecoveriesThs(ObjectMapper mapper, RecoveryGateway gateway, Optional<MandateRecovery> mandates) {
     reader=mapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
@@ -57,17 +62,24 @@ class RecoveriesThs {
     return token.getTokenValue();
   }
 
-  private static ResponseEntity<?> page(HttpServletRequest request, List<?> items, boolean truncated, boolean canWrite) {
+  private static ResponseEntity<Map<String,Object>> page(HttpServletRequest request, List<?> items, boolean truncated, boolean canWrite) {
     return page(request,items,truncated,canWrite,null);
   }
 
-  private static ResponseEntity<?> page(HttpServletRequest request,List<?> items,boolean truncated,boolean canWrite,String cursor) {
+  private static ResponseEntity<Map<String,Object>> page(HttpServletRequest request,List<?> items,boolean truncated,boolean canWrite,String cursor) {
     var csrf=SourceApiThs.csrf(request);
     var result=new LinkedHashMap<String,Object>(Map.of(
         "items",items,"truncated",truncated,"canWrite",canWrite,
         "csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
     if(cursor!=null) result.put("nextCursor",cursor);
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+  }
+
+  @GetMapping("/api/reminders")
+  ResponseEntity<?> reminders(HttpServletRequest request) {
+    var actor=SourceApiThs.principal(request);
+    if (reminders==null) throw new SecurityException();
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(reminders.page(actor));
   }
 
   @GetMapping("/api/{kind:quarantine|discovery|materialization|mandates}")
@@ -130,7 +142,11 @@ class RecoveriesThs {
       }
       case "mandates" -> {
         var view=mandates.orElseThrow(SecurityException::new).list(actor,token(request,actor));
-        return page(request,view.items(),view.truncated(),view.canWrite());
+        var response=page(request,view.items(),view.truncated(),view.canWrite());
+        if (!view.canWrite() && ownerPath.matches("(/[A-Za-z0-9_-]+)+/?")) {
+          response.getBody().put("ownerPath",ownerPath);
+        }
+        return response;
       }
       default -> throw new IllegalArgumentException();
     }

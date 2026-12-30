@@ -16,6 +16,14 @@ Un file configurato che manca o non si può leggere non ferma il servizio. La so
 
 Gettoni e chiave pubblica dell'emittente si rileggono a ogni invio.
 
+## Recuperi e promemoria mensile (D-207, V135)
+
+Con il modello CSV v2 attivo, Onboarding prepara una voce per persona e mese civile di Roma. La pagina Recuperi usa `GET /trusted-human/onboarding/recoveries/api/reminders` con la sessione THS del titolare e verifica `ouf.onboarding.configuration.write` su ogni fonte. La quarantena CSV aperta conta come lavorazione in corso per la scadenza del file. Quando finisce, valgono le protezioni e il preavviso di V102.
+
+Senza un bean `QuarantineChannel` il promemoria resta disponibile in THS e l'invio esterno resta `PENDING`. Il canale deve attestare i diritti correnti del destinatario, garantire l'unicità della consegna per `noticeId`, rispettare la scadenza e permettere di verificare la ricevuta per identificativo e impronta. Configurare lo stesso canale su tutte le repliche. Il collegamento usa `ouf.authorization.ths.public-origin`.
+
+`ouf.workflow.ths.mandate-owner-path` è vuoto per impostazione predefinita. Impostarlo solo quando il client del piano gestisce la scelta del mandato e la revoca da una nuova conversazione. Accetta un percorso sulla stessa origine con segmenti di lettere ASCII, cifre, trattini e trattini bassi. Il collegamento non trasmette identificativi o credenziali.
+
 ## Scadenza dei file mai approvati (D-201, V102)
 
 | Proprietà | Tipo e default | Segreti | Attivazione e ripristino |

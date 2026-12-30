@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   const sections = {
+    reminders: {title:'Promemoria mensile · Righe CSV in quarantena'},
     quarantine: {
       title:'Righe in quarantena', action:'Rendi pronta la riga',
       effect:'La riga sarà pronta per un nuovo tentativo. Questa scelta non avvia la rielaborazione.',
@@ -57,6 +58,27 @@
       note.setAttribute('role','status');
       panel.root.append(note);
     }
+  }
+  function reminder(panel,page) {
+    const delivery={PENDING:'Da consegnare',DELIVERED:'Consegnato',WITHHELD:'Invio sospeso per variazione dei dati o dei permessi',
+      BLOCKED:'Invio bloccato',EXHAUSTED:'In attesa di verifica del canale'};
+    if (!page.items.length) return refused(panel);
+    panel.root.append(element('p',page.month+' · Invio esterno · '+(delivery[page.delivery] || 'Da verificare')),
+      element('p','Le righe restano qui fino alla correzione, allo scarto autorizzato o alla sostituzione con una nuova versione.'));
+    for (const item of page.items) {
+      const article=element('article');
+      article.append(element('h3','Fonte '+item.source),element('p',item.reason+' · '+item.count+
+        (item.count===1?' riga':' righe')+' dal '+new Date(item.since).toLocaleDateString('it-IT',{timeZone:'Europe/Rome'})));
+      for (const path of item.links) {
+        if (!/^\/trusted-human\/onboarding\/\?(practice|challenge)=[0-9a-f-]{36}$/.test(path)) continue;
+        const link=element('a','Esamina le righe');
+        link.href=path;
+        article.append(link);
+      }
+      if (!item.links.length) article.append(element('p','La scheda di verifica non è ancora disponibile.'));
+      panel.root.append(article);
+    }
+    panel.state='ready';
   }
   function card(panel,page,item) {
     const article=element('article');
@@ -201,6 +223,7 @@
       if (!Array.isArray(page.items)) throw new Error();
       panel.page=page;
       show(panel);
+      if (panel.kind==='reminders') return reminder(panel,page);
       const seen=new Set();
       let data=page;
       do {
@@ -233,8 +256,12 @@
       if (!page.items.length && !panel.truncated) {
         panel.root.append(element('p',panel.kind==='mandates' ? 'Nessun mandato attivo.' : 'Nessuna scelta richiesta.'));
       } else if (page.items.length && !page.canWrite) {
-        panel.root.append(element('p',panel.kind==='mandates'
-          ? 'Per revocare un mandato, torna al piano da cui hai avviato l’analisi. Qui può revocarlo solo un operatore autorizzato.'
+        if (panel.kind==='mandates' && /^(\/[A-Za-z0-9_-]+)+\/?$/.test(page.ownerPath)) {
+          const link=element('a','Apri i tuoi mandati per fermare un’analisi');
+          link.href=page.ownerPath;
+          panel.root.append(link);
+        } else panel.root.append(element('p',panel.kind==='mandates'
+          ? 'In questa pagina solo un operatore autorizzato può revocare il mandato. Il collegamento alla revoca personale non è configurato.'
           : 'Puoi consultare le schede. Per intervenire serve un operatore autorizzato.'));
       }
       if (panel.truncated) panel.root.append(element('p',panel.kind==='materialization'

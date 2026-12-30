@@ -27,6 +27,32 @@ async function page(read, write, confirm = () => true) {
 const denied = {status:403,ok:false};
 const reply = items => ({ok:true,status:200,json:async()=>({items,canWrite:true,csrfHeader:'X-Test',csrfToken:'test'})});
 const item = {id,version:3,reason:'Formato non valido'};
+test('un promemoria mensile, collegamenti solo alle schede e nessun comando',async()=>{
+  const path='/trusted-human/onboarding/?practice='+id;
+  const views=await page(async url=>url==='api/reminders'?{ok:true,json:async()=>({
+    month:'2026-12',delivery:'PENDING',items:[
+      {source:'csv-a',reason:'Manca il codice',count:2,since:'2026-12-01T23:10:00Z',links:[path,'https://bad.invalid'],cells:['PRIVATE']},
+      {source:'csv-b',reason:'Formato',count:1,since:'2026-11-02T10:00:00Z',links:[]}
+    ]
+  })}:denied);
+  const root=views.reminders;
+  assert.match(root.text,/2026-12.*Da consegnare.*csv-a.*2 righe dal 0?2\/12\/2026.*csv-b.*1 riga/);
+  assert.doesNotMatch(root.text,/PRIVATE/);
+  assert.deepEqual(root.all.filter(n=>n.tag==='a').map(n=>n.href),[path]);
+  assert.equal(root.all.filter(n=>n.tag==='button').length,0);
+  assert.ok((await page(async()=>denied)).reminders.hidden);
+});
+test('nuova sessione del titolare, collegamento solo se configurato, mai il comando operatore',async()=>{
+  for (const ownerPath of ['/chat/mandati/',undefined,'//bad.invalid/']) {
+    const views=await page(async url=>url==='api/mandates'?{ok:true,json:async()=>({
+      items:[{...item,generation:1,assetId:id,expiresAtMs:2000000000000}],canWrite:false,ownerPath
+    })}:denied);
+    const panel=views.mandates;
+    assert.equal(panel.all.some(n=>n.tag==='button'),false);
+    assert.doesNotMatch(panel.text,/torna al piano/);
+    assert.equal(panel.all.find(n=>n.tag==='a')?.href,ownerPath==='/chat/mandati/'?ownerPath:undefined);
+  }
+});
 test('modulo in pausa, accesso negato e risposta persa restano isolati', async()=>{
   const reads=[], sends=[];
   const views = await page(async (url,options)=>{

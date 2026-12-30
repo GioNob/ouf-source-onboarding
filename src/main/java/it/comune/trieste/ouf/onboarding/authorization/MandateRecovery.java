@@ -45,6 +45,7 @@ public class MandateRecovery {
       where installation=:installation and issuer=:issuer and tenant=:tenant and mcp_workload=:workload
         and state='ACTIVE' and expires_at_ms > extract(epoch from statement_timestamp()) * 1000
         and (:operator or subject_id=:subject)
+        and (cast(:after as uuid) is null or (expires_at_ms,mandate_ref)>(:expiry,cast(:after as uuid)))
       """;
   private static final String INDEX = ACTIVE.formatted("asset_id","analysis_mandate") + " union all "
       + ACTIVE.formatted("asset_id","analysis_mandate_file_unit") + " union all "
@@ -52,9 +53,28 @@ public class MandateRecovery {
 
   public Page list(PrincipalContext principal, String token) {
     boolean operator = operator(principal, token);
-    var items = db.sql(INDEX).param("installation",settings.installation()).param("issuer",principal.issuer())
-        .param("tenant",principal.tenantId()).param("workload",settings.mcpWorkload())
-        .param("operator",operator).param("subject",principal.subjectId())
+    return index(principal.subjectId(),operator,null,0);
+  }
+
+  /** No identity, analysis or conversation supplied by the caller. The cursor is only a seek key. */
+  public record Cursor(UUID after, long expiry) {}
+
+  public Page mine(String bearer, Cursor cursor) {
+    if (bearer==null || cursor.expiry()<0 || (cursor.after()==null)!=(cursor.expiry()==0))
+      throw new SecurityException();
+    var auth=iam.authenticate(bearer);
+    if (!settings.local().planClient().equals(auth.client()) ||
+        !settings.local().tenant().equals(auth.person().tenant()) ||
+        !AnalysisMandate.identity(auth.person().subject()) || auth.expiresAtMs()<=System.currentTimeMillis())
+      throw new SecurityException();
+    return index(auth.person().subject(),false,cursor.after(),cursor.expiry());
+  }
+
+  private Page index(String subject,boolean operator,UUID after,long expiry) {
+    var items = db.sql(INDEX).param("installation",settings.installation()).param("issuer",settings.issuer())
+        .param("tenant",settings.local().tenant()).param("workload",settings.mcpWorkload())
+        .param("operator",operator).param("subject",subject)
+        .param("after",after,java.sql.Types.OTHER).param("expiry",expiry)
         .query((r,i) -> new Item(r.getObject("mandate_ref", UUID.class),r.getLong("generation"),r.getLong("version"),
             r.getObject("asset_id", UUID.class),r.getObject("profile_id", UUID.class),r.getLong("expires_at_ms"))).list();
     return new Page(items.stream().limit(50).toList(),items.size()>50,operator);

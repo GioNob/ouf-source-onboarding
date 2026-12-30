@@ -3607,6 +3607,12 @@ public class RowCsvPractice {
         .param("t",tenant).param("c",challenge).query(UUID.class).optional();
   }
 
+  /** Same owner, file custody and active source permission as the rows page. */
+  void requireReminderAccess(PrincipalContext actor,UUID id,String source) {
+    if (!mcp.isBlank() && mcp.equals(actor.servicePrincipalId())) throw new SecurityException();
+    if (!reviewer(actor,id).sourceId().equals(source)) throw new SecurityException();
+  }
+
   private Head reviewer(PrincipalContext actor,UUID id) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     db.sql("select asset_id from ouf_onboarding.csv_practice where practice_id=:p and tenant_id=:t and issuer=:i and subject_id=:s")
