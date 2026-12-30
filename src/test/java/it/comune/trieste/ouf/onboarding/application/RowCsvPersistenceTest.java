@@ -986,16 +986,52 @@ class RowCsvPersistenceTest {
     csv.read(user,id,c.practice());
     var replacement=(UUID)challenge();
     assertThat(replacement).isNotEqualTo(challenge);
+    var reopened=termPlans().handle(termActor(),replacement,"get",null,path.server.gateway);
+    assertThat(reopened.path("version").asInt()).isEqualTo(2);
     var next=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("requestId",UUID.randomUUID().toString())
-        .put("expectedVersion",1);
+        .put("expectedVersion",reopened.path("version").asLong());
     path.server.queue.add("card-DECIDED-APPROVED");
     var outcome=termPlans().handle(termActor(),replacement,"advance",JSON.writeValueAsBytes(next),path.server.gateway);
     assertThat(outcome.path("published").asBoolean()).isTrue();
-    assertThat(outcome.path("detached").asBoolean()).isTrue();
-    var another=quantity().put("expectedVersion",outcome.get("version").asLong());
-    assertThat(termPlans().handle(termActor(),replacement,"save",JSON.writeValueAsBytes(another),path.server.gateway)
-        .path("state").asText()).isEqualTo("EDITING");
+    assertThat(outcome.path("detached").asBoolean()).isFalse();
+    assertThat(outcome.path("state").asText()).isEqualTo("REFRESHING");
+    assertThat(outcome.path("originalChallenge").asText()).isEqualTo(replacement.toString());
+    assertThat(outcome.get("planId")).isEqualTo(p.get("planId"));
     assertThat(path.server.queue).isEmpty();
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void verifiedTargetsResumeUnderMandateAfterExpiry() throws Exception {
+    var challenge=(UUID)meaningCard().get("challengeId");
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    ObjectNode term=termIndex.get("urn:fixture:prisma:titolo").deepCopy();
+    term.put("publicationSetId",UUID.randomUUID().toString()).put("status","ACTIVE");
+    var page=JSON.createObjectNode();
+    page.putArray("missing");
+    page.putArray("terms").add(term);
+    when(remote.published(List.of(term.get("revisionId").asText()))).thenReturn(page);
+    var input=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("expectedVersion",0)
+        .put("requestId",UUID.randomUUID().toString()).put("ordinal",1).put("refresh",true);
+    input.set("revisionId",term.get("revisionId"));
+    var saved=termPlans().handle(termActor(),challenge,"save",JSON.writeValueAsBytes(input),remote);
+    var next=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("requestId",UUID.randomUUID().toString());
+    next.set("expectedVersion",saved.required("version"));
+    doThrow(new RowDelivery.Transient(14400)).doAnswer(this::terms).when(semantic).terms(eq(tenant),any());
+    var wait=termPlans().handle(termActor(),challenge,"advance",JSON.writeValueAsBytes(next),remote);
+    assertThat(wait.path("reason").asText()).isEqualTo("WAITING");
+    expireReview();
+    csv.resumeOne(tenant);
+    assertThat(csv.read(user,id,scope.practiceRef())).doesNotContainKey("meaningTargets");
+    db.sql("""
+        update ouf_onboarding.csv_term_plan set retry_at=now(),
+          document=document || '{"retryAt":"1970-01-01T00:00:00Z"}'::jsonb where practice_id=:p
+        """).param("p",scope.practiceRef()).update();
+    csv.resumeOne(tenant);
+    var targets=(JsonNode)csv.read(user,id,scope.practiceRef()).get("meaningTargets");
+    assertThat(targets.at("/columns/0/revisionId")).isEqualTo(term.get("revisionId"));
+    csv.resumeOne(tenant);
+    assertThat(csv.read(user,id,scope.practiceRef()).get("meaningTargets")).isEqualTo(targets);
+    verify(remote,times(1)).published(anyList());
   }
 
   @Test @Tag("columnAccess") @Tag("meanings")

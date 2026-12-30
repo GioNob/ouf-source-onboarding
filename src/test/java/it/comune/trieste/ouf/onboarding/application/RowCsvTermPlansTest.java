@@ -25,6 +25,7 @@ class RowCsvTermPlansTest {
   final RowCsvPractice.TermContext context;
   ObjectNode journal;
   String pending;
+  final JdbcClient.MappedQuerySpec<Boolean> proof=mock(JdbcClient.MappedQuerySpec.class);
 
   @SuppressWarnings("unchecked")
   RowCsvTermPlansTest() {
@@ -39,6 +40,8 @@ class RowCsvTermPlansTest {
     }).when(tx).executeWithoutResult(any());
     var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
     when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query(Boolean.class)).thenReturn(proof);
+    when(proof.single()).thenReturn(false);
     JdbcClient.MappedQuerySpec<ObjectNode> rows=mock(JdbcClient.MappedQuerySpec.class);
     when(statement.query(org.mockito.ArgumentMatchers.<RowMapper<ObjectNode>>any())).thenReturn(rows);
     when(rows.optional()).thenAnswer(call->Optional.ofNullable(journal).map(ObjectNode::deepCopy));
@@ -68,6 +71,82 @@ class RowCsvTermPlansTest {
 
   ObjectNode advance(RowCsvTermCommands.Gateway remote) {
     return service().handle(actor,challenge,"advance",RowCsvTermCommands.payload(request()),remote);
+  }
+
+  private UUID renewedReview(PrincipalContext session) {
+    var current=UUID.randomUUID();
+    var renewed=new RowCsvPractice.TermContext(context.practice(),current,3,4,context.domain(),
+        context.basis(),context.binding(),context.columns(),true);
+    when(csv.termContext(eq(session),eq(current),anyBoolean())).thenReturn(renewed);
+    when(csv.termPermission(session,"review","READ")).thenReturn(true);
+    when(proof.single()).thenReturn(true);
+    return current;
+  }
+
+  @Test void newSessionContinuesWithTheFirstUnfinishedItemAfterTwoExpiries() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.step("read-context");
+    path.step("create-0","read-create-0");
+    seed(path.p);
+    var first=journal.at("/items/0").deepCopy();
+    var session=mock(PrincipalContext.class);
+    var current=renewedReview(session);
+    when(csv.termPermission(eq(session),anyString(),anyString())).thenReturn(true);
+    path.server.queue.addAll(List.of("create-1","read-create-1"));
+    var result=service().handle(session,current,"advance",RowCsvTermCommands.payload(request()),path.server.gateway);
+    assertEquals(path.p.get("planId"),result.get("planId"));
+    assertEquals(first,journal.at("/items/0"));
+    assertTrue(journal.at("/items/1").has("created"));
+    assertTrue(path.server.queue.isEmpty());
+  }
+
+  @Test void renewalRequiresConfirmationForAnUnsentChoice() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    seed(path.p);
+    var session=mock(PrincipalContext.class);
+    var current=renewedReview(session);
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    var result=service().handle(session,current,"get",null,remote);
+    assertEquals("READY",result.path("state").asText());
+    assertTrue(result.path("reconfirm").asBoolean());
+    assertFalse(result.has("choice"));
+    verifyNoInteractions(remote);
+  }
+
+  @Test void freshSessionReconcilesOnAnUnchangedRenewedReview() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    seed(path.p.put("sent",true));
+    var session=mock(PrincipalContext.class);
+    var current=renewedReview(session);
+    var read=service().handle(session,current,"get",null,path.server.gateway);
+    assertEquals(current.toString(),read.path("originalChallenge").asText());
+    path.server.queue.add("card-DECIDED-APPROVED");
+    var result=service().handle(session,current,"advance",RowCsvTermCommands.payload(request()),path.server.gateway);
+    assertEquals("REFRESHING",result.path("state").asText());
+    assertTrue(result.path("published").asBoolean());
+    assertFalse(result.has("detached"));
+    assertEquals(3,journal.path("practiceVersion").asInt());
+    assertTrue(path.server.queue.isEmpty());
+  }
+
+  @Test void verifiedTargetsSurviveCatalogOutageWithoutAnotherHumanRead() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    path.step(RowCsvTermVectorTest.OPEN,"decision-APPROVED","card-DECIDED-APPROVED");
+    seed(path.p);
+    path.server.queue.add("published-3");
+    when(csv.requestTargets(eq(actor),eq(context),any())).thenThrow(
+        new RowCsvTermCommands.Refusal("WAITING",Duration.ofHours(4))).thenReturn(mock(Runnable.class));
+    assertEquals("WAITING",advance(path.server.gateway).path("reason").asText());
+    assertTrue(journal.has("verifiedTargets"));
+    journal.put("retryAt",Instant.EPOCH.toString());
+    assertTrue(advance(path.server.gateway).path("awaitingCsv").asBoolean());
+    assertFalse(journal.has("verifiedTargets"));
   }
 
   @Test void publishedGroupReturnsToTheCsvExactlyOnce() throws Exception {
