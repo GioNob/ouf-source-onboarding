@@ -223,7 +223,7 @@ class RowCsvVersionTest {
     var legacy=JSON.createObjectNode().put("name","Scuole").put("reasonCode","CSV_BEFORE_VERSIONS");
     rows.add(new CsvVersionDestinations.Entry("legacy",legacy));
     rows.add(new CsvVersionDestinations.Entry("denied",legacy.deepCopy().put("name","Parchi")));
-    org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("t",actor.tenantId())
+    org.mockito.Mockito.when(db.sql(org.mockito.ArgumentMatchers.anyString()).param("after","").param("limit",Integer.MAX_VALUE).param("t",actor.tenantId())
         .param("i",actor.issuer()).param("u",actor.subjectId())
         .query(org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.RowMapper<CsvVersionDestinations.Entry>>any()).list()).thenReturn(rows);
     var service=org.mockito.Mockito.spy(new CsvVersionDestinations(db,null));

@@ -219,6 +219,9 @@ public class PermissionThsSecurity {
           }
           r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL, principal);
           r.setAttribute("ouf.permissionThsSession", Boolean.TRUE);
+          if(r.getRequestURI().contains("/csv-version/"))
+            r.setAttribute(RowCsvVersionThsApi.REVIEWER,new it.comune.trieste.ouf.onboarding.application.CsvHuman.Reviewer(
+                principal.context(),client.getClientRegistration().getClientId(),client.getAccessToken().getExpiresAt()));
           if (r.getRequestURI().startsWith(r.getContextPath()+RecoveriesThs.PATH+"/api/"))
             r.setAttribute(RECOVERY_TOKEN,client.getAccessToken());
           if (publishedData && (r.getRequestURI().equals(r.getContextPath()+"/trusted-human/published-data/api/rows")

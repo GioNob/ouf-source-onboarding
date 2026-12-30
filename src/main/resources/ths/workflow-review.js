@@ -10,6 +10,221 @@
   let busy = false;
   const status = (text, error = false) => { if ($('status').textContent!==text) $('status').textContent = text; $('status').classList.toggle('error', error); };
   function element(tag, value, parent) { const e = document.createElement(tag); e.textContent = String(value ?? '—'); parent.append(e); return e; }
+  // BEGIN CSV VERSION
+  function csvDifferenceText(item) {
+    const before='riga '+(item.previousOrdinal+1)+' della versione '+item.previousSequenceNo;
+    const here='Riga '+(item.ordinal+1);
+    const note=item.uncertain?' (corrispondenza incerta)':'';
+    switch(item.action) {
+      case 'NEW': return here+' · nuovo oggetto';
+      case 'RECOGNIZED': return here+' · già presente alla '+before;
+      case 'RETURNED': return here+' · torna attivo, prima alla '+before;
+      case 'KEPT': return 'Resta invariato · '+before+note;
+      case 'CEASED': return 'Cessa di essere attivo · '+before+note;
+    }
+  }
+
+  function csvButton(parent,label,run) {
+    const button=element('button',label,parent);
+    button.type='button';
+    button.onclick=async()=>{
+      if(button.disabled) return;
+      button.disabled=true;
+      try { await run(); }
+      catch { if(!ThsSession.denied) status('Impossibile completare la richiesta. Aggiorna la pagina.',true); }
+      finally { button.disabled=false; }
+    };
+    return button;
+  }
+
+  async function csvRequest(url,auth,payload,read=false) {
+    const options={credentials:'same-origin',cache:'no-store',redirect:'error'};
+    if(payload) {
+      options.method='POST';
+      options.headers={'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken};
+      options.body=JSON.stringify(payload);
+    }
+    const start=Date.now();
+    for(let n=0;n<128 && Date.now()-start<86400000;n++) {
+      let response;
+      try {
+        response=await (!payload?ThsSession.read(url,options):read?
+          ThsSession.observation(url,String(payload.offset??payload.revision),options):ThsSession.fetch(url,options));
+        if(response.ok && response.status!==202) return await response.json();
+        if(response.status!==202 && !ThsSession.temporary(response.status)) {
+          const message={403:'Permesso non più disponibile.',409:'La versione è cambiata. Riapri la scheda.',
+            410:'La richiesta è scaduta. Ripeti il confronto.',412:'Ricarica la scheda aggiornata.',
+            422:'Controlla la scelta e le corrispondenze tra le colonne.'};
+          status(message[response.status] || 'Richiesta non disponibile.',true);
+          return null;
+        }
+      } catch(error) {
+        if(ThsSession.denied || !ThsSession.interrupted(error)) throw error;
+      }
+      ThsSession.turn('retry','Attendo il servizio per riprendere la stessa richiesta.');
+      const hint=response?.headers.get('Retry-After');
+      const delay=/^\d+$/.test(hint)?Number(hint):Math.max(0,((Date.parse(hint)||0)-Date.now())/1000);
+      await ThsSession.waitUntil(Date.now()+ThsSession.backoff(n,delay));
+      // Recheck the session after an ambiguous write. Only these journalled commands replay the identical bytes.
+      if(payload && !read && !(await ThsSession.read('./',{credentials:'same-origin',cache:'no-store'})).ok) return null;
+    }
+    status('Attesa prolungata. Verifica lo stato prima di proseguire.',true);
+    return null;
+  }
+
+  function csvPages(parent,auth,id,revision) {
+    const panel=element('section','',parent);
+    const root='api/'+id+'/csv-version/';
+    let hash;
+    const history=[];
+    async function show(offset) {
+      panel.replaceChildren();
+      element('p','Verifico i permessi e leggo le differenze…',panel);
+      try {
+        if(!hash) {
+          const state=await csvRequest(root+'lookup',auth,{revision},true);
+          if(!state || state.practiceRef!==id || state.revision!==revision) return;
+          if(!state.comparisonHash) return status(state.state==='EXPIRED'?'Confronto scaduto. Avvia una nuova revisione.':'Il confronto non è pronto.',true);
+          hash=state.comparisonHash;
+        }
+        const page=await csvRequest(root+'differences',auth,{revision,comparisonHash:hash,offset,limit:25},true);
+        if(!page || page.offset!==offset || page.comparisonHash!==hash || page.revision!==revision) return;
+        panel.replaceChildren();
+        element('h4','Differenze dalla numero '+(offset+1),panel);
+        const list=element('ul','',panel);
+        for(const change of page.items) element('li',csvDifferenceText(change),list);
+        if(history.length) csvButton(panel,'Differenze precedenti',()=>show(history.pop()));
+        if(page.nextOffset!==null) csvButton(panel,'Differenze successive',()=>{ history.push(offset); return show(page.nextOffset); });
+        csvButton(panel,'Nascondi differenze',()=>{ panel.replaceChildren(); history.length=0; });
+      } finally {
+        if(!panel.querySelector('ul')) panel.replaceChildren();
+      }
+    }
+    csvButton(parent,'Mostra differenze',()=>{ history.length=0; return show(0); });
+  }
+
+  async function csvStandalone(view,auth) {
+    const panel=$('cards'), id=params.get('practice'), revision=Number(params.get('revision'));
+    const root='api/'+id+'/csv-version/';
+    for(const id of ['intro','actions']) $(id).hidden=true;
+    $('refresh').onclick=()=>location.reload();
+    let finished=false;
+    const done=text=>{ finished=true; panel.replaceChildren(); status(text); ThsSession.turn('changes',text); };
+    if(view==='destinations') {
+      const ref=params.get('selectionRef');
+      if(!uuid.test(ref)) return status('Collegamento non valido.',true);
+      $('title').textContent='Quale elenco vuoi aggiornare?';
+      const url='api/destinations/'+ref;
+      async function show(offset) {
+        panel.replaceChildren();
+        const page=await csvRequest(url+'?offset='+offset+'&limit=25',auth);
+        if(!page || page.selectionRef!==ref) return;
+        status('Scegli un elenco pubblicato oppure creane uno nuovo.');
+        ThsSession.turn('choices','Scegli la destinazione del file.');
+        async function choose(mode,optionId) {
+          const body={expectedVersion:page.version,commandKey:crypto.randomUUID(),mode,optionId};
+          if((await csvRequest(url+'/choose',auth,body))?.state==='SELECTED') done('Scelta registrata. Torna in chat.');
+        }
+        csvButton(panel,'Crea un nuovo elenco',()=>choose('NEW',null));
+        for(const row of page.items) {
+          const section=element('article','',panel);
+          element('h2',row.name,section);
+          if(row.visibleSince) element('p','Visibile dal '+new Date(row.visibleSince).toLocaleString('it-IT')+
+            (row.visibleRows===null?'':' · '+row.visibleRows+' righe'),section);
+          const button=csvButton(section,'Aggiorna questo elenco',()=>choose('REPLACE',row.optionId));
+          if(row.reasonCode==='CSV_BEFORE_VERSIONS') {
+            button.disabled=true;
+            element('p','Elenco precedente al versionamento. Puoi consultarlo, ma manca una base verificabile per aggiornarlo.',section);
+          }
+        }
+        if(offset) csvButton(panel,'Pagina precedente',()=>show(Math.max(0,offset-25)));
+        if(page.nextOffset!==null) csvButton(panel,'Pagina successiva',()=>show(page.nextOffset));
+      }
+      ThsSession.monitor(()=>finished?location.reload():show(0),{suspend:()=>panel.replaceChildren()});
+      return show(0);
+    }
+    if(!uuid.test(id) || !Number.isInteger(revision) || revision<1) return status('Collegamento non valido.',true);
+    if(view==='rename') {
+      $('title').textContent='Conferma le colonne rinominate';
+      ThsSession.monitor(()=>location.reload(),{suspend:()=>panel.replaceChildren()});
+      const {previous,current,configurationHash}=auth.rename;
+      status('Abbina ogni colonna rinominata alla nuova intestazione. Lascia vuote le altre.');
+      ThsSession.turn('choices','Controlla le corrispondenze prima di confermare.');
+      const pairs=new Map(), editor=element('section','',panel);
+      const add=()=>{
+        const line=element('p','',editor);
+        function column(text,names) {
+          const label=element('label',text,line), select=element('select','',label);
+          element('option','Scegli una colonna',select).value='';
+          names.slice(0,512).forEach((name,i)=>{ element('option',(i+1)+' · '+name,select).value=i; });
+          return select;
+        }
+        const from=column('Prima ',previous), to=column('Ora ',current);
+        pairs.set(line,{from,to});
+        csvButton(line,'Rimuovi',()=>{ pairs.delete(line); line.remove(); });
+      };
+      add();
+      csvButton(panel,'Aggiungi corrispondenza',()=>{ if(pairs.size<512) add(); });
+      csvButton(panel,'Conferma rinomina',async()=>{
+        const rows=[...pairs.values()].filter(p=>p.from.value || p.to.value);
+        if(!rows.length || rows.some(p=>!p.from.value || !p.to.value)) return status('Completa le coppie di colonne.',true);
+        const body={revision,configurationHash,commandKey:crypto.randomUUID(),
+          pairs:rows.map(p=>({fromOrdinal:Number(p.from.value),toOrdinal:Number(p.to.value)}))};
+        if(await csvRequest(root+'rename',auth,body)) done('Rinomina registrata. La nuova revisione sarà verificata.');
+      });
+      return;
+    }
+    $('title').textContent='Confronto con la versione pubblicata';
+    async function lookup() {
+      panel.replaceChildren();
+      const info=await csvRequest(root+'lookup',auth,{revision},true);
+      if(!info || info.practiceRef!==id || info.revision!==revision) return;
+      if(info.comparisonHash) csvPages(panel,auth,id,revision);
+      if(!info.renewable) {
+        const ready=!!info.comparisonHash;
+        const text=ready?'Confronto disponibile.':info.state==='EXPIRED'?'Confronto scaduto. Avvia una nuova revisione.':
+          ['STALE','BLOCKED'].includes(info.state)?'Confronto non disponibile. Rileggi la pratica.':'Confronto in corso. Aggiorna per verificarlo.';
+        status(text);
+        ThsSession.turn(ready?'choices':'blocked',text);
+        return;
+      }
+      status('I tentativi previsti sono esauriti. Puoi autorizzare una nuova serie di tentativi.');
+      ThsSession.turn('choices','Indica il motivo e i limiti del rinnovo.');
+      const reason=element('select','',element('label','Motivo ',panel));
+      for(const [code,text] of Object.entries({RETRY_AFTER_SERVICE_RECOVERY:'Servizio ripristinato',
+        RETRY_AFTER_CAPACITY_RECOVERY:'Capacità disponibile',RETRY_AFTER_CONFIGURATION_RECOVERY:'Configurazione corretta',
+        RETRY_RECONCILIATION:'Verifica di un esito incerto'})) element('option',text,reason).value=code;
+      function amount(label,value,max) {
+        const field=element('input','',element('label',label,panel));
+        Object.assign(field,{type:'number',min:1,max,value,required:true});
+        return field;
+      }
+      const attempts=amount('Tentativi ',32,128), seconds=amount('Durata in secondi ',3600,86400);
+      csvButton(panel,'Rinnova i tentativi',async()=>{
+        if(!attempts.reportValidity() || !seconds.reportValidity()) return;
+        const body={revision,version:info.version,decisionRef:crypto.randomUUID(),reason:reason.value,
+          attempts:attempts.valueAsNumber,seconds:seconds.valueAsNumber};
+        if(await csvRequest(root+'renew',auth,body)) done('Rinnovo registrato. Il confronto riprenderà rispettando le attese già stabilite.');
+      });
+    }
+    ThsSession.monitor(async()=>{
+      if(finished) return location.reload();
+      // Only a new GET can re-open a tab suspended by the session monitor.
+      const fresh=await ThsSession.read('./',{credentials:'same-origin',cache:'no-store'});
+      if(fresh.ok) { await fresh.text(); return lookup(); }
+    },{suspend:()=>panel.replaceChildren()});
+    return lookup();
+  }
+  if(!semantic && ['destinations','csv-version','rename'].includes(params.get('view'))) {
+    const context=document.querySelector('meta[name="csv-review"]');
+    if(context) {
+      csvStandalone(params.get('view'),JSON.parse(context.content)).catch(()=>{
+        if(!ThsSession.denied) status('Rileggi la pratica per verificare lo stato.',true);
+      });
+      return;
+    }
+  }
+  // END CSV VERSION
   function detail(label, value, parent) { const e = document.createElement('details'); element('summary', label, e); element('pre', JSON.stringify(value, null, 2), e); parent.append(e); }
   function sourceLink(parent, label, value) {
     if (!value) return;
@@ -3762,6 +3977,16 @@
     if (card.fileExpiry) element('p',card.fileExpiry.note,article).className = card.fileExpiry.phase === 'NOTICE' ? 'warnings' : '';
     if (card.csvPractice) csvOutcome(card,article,response);
     const replacement=card.csvPractice && card.listVersion ? listVersion(card,article) : null;
+  // BEGIN CSV VERSION
+    if(card.csvPractice && card.listVersion?.mode==='REPLACE' && card.status==='CREATED') {
+      const id=card.onboarding_version_id, revision=card.rowModel?.revision;
+      if(uuid.test(id) && Number.isInteger(revision)) {
+        csvPages(article,response,id,revision);
+        const link=element('a','Conferma colonne rinominate',article);
+        link.href='?view=rename&practice='+id+'&revision='+revision;
+      }
+    }
+  // END CSV VERSION
     if (semantic) semanticSummary(card, article);
     else if (card.reviewSnapshot) reviewCard(card,article,flags);
     else {

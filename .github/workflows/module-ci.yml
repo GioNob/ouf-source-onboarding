@@ -87,6 +87,21 @@ jobs:
             "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
             -Daether.connector.http.retryHandler.intervalMax.central=300000 \
             clean test "-Dtest=${classes:?}" -Dsurefire.failIfNoSpecifiedTests=true
+      - name: Verify CSV version and THS tests ran without skips
+        run: |
+          python -B - "${{ matrix.part }}" <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+          from scripts.ci.surefire_shards import shards
+          parts = shards(Path("src/test/java"))
+          for name in ("RowCsvHumanTest", "RowCsvVersionThsApiTest", "RowCsvComparisonTest", "RowCsvUpdateTest", "RowCsvVersionTest"):
+              [(part, cls)] = [(i, c) for i, group in enumerate(parts, 1) for c in group if c.endswith("." + name)]
+              if part == int(sys.argv[1]):
+                  suite = ET.parse(f"target/surefire-reports/TEST-{cls}.xml").getroot()
+                  assert int(suite.attrib["tests"]) > 0 and int(suite.attrib["skipped"]) == 0, name
+                  print(name, suite.attrib["tests"])
+          PY
       - name: Transfer reports and fixtures to the packaging job
         if: always()
         uses: actions/upload-artifact@v4

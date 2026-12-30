@@ -27,6 +27,9 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertNull(selections.getIfAvailable());
   }
 
+  private static final CsvHuman.Reviewer person=new CsvHuman.Reviewer(new PrincipalContext("author","t",
+      PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",Set.of()),"client",Instant.MAX);
+
   private CsvComparisons worker(CsvComparisons.Udp udp) {
     return new CsvComparisons(db,tx,udp,(start,request)->{
       if(!allowed.get()) throw new SecurityException();
@@ -135,11 +138,13 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertEquals(List.of(1,2,3),received);
     assertEquals(7,sends.get());
     String digest=result.get("comparisonHash").asText();
-    assertTrue(a.differences(key,digest,0,2).isEmpty());
-    assertTrue(b.step(key));
-    assertEquals(2,a.differences(key,digest,0,2).orElseThrow().get("nextOffset").intValue());
+    assertEquals(2,a.differences(key,digest,0,2,person).orElseThrow().get("nextOffset").intValue());
+    assertFalse(b.step(key));
+    assertTrue(b.differences(key,digest,0,2,person).isPresent());
+    assertEquals(9,sends.get());
+    assertFalse(b.job(key).log.has("page"));
     allowed.set(false);
-    assertThrows(SecurityException.class,()->a.differences(key,digest,0,2));
+    assertThrows(SecurityException.class,()->a.differences(key,digest,0,2,person));
   }
 
   @Test void resumeCursorAndReceivedSetSurviveRestart() throws Exception {
@@ -295,6 +300,16 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertEquals("WAITING",a.status(key).get("state").asText());
     assertEquals(3,a.status(key).at("/budget/attempts").asInt());
     assertFalse(a.step(key));
+    var decision=new CsvComparisons.Renewal(a.status(key).path("version").asLong(),
+        UUID.randomUUID().toString(),"RETRY_AFTER_SERVICE_RECOVERY",32,3600);
+    var due=a.status(key).get("retryAt");
+    a.renew(key,actor,decision);
+    new CsvComparisons(db,tx,absent,decisions,now::get).renew(key,actor,decision);
+    assertEquals(due,a.status(key).get("retryAt"));
+    assertEquals(3,a.status(key).at("/budget/priorAttempts").asLong());
+    assertEquals(decision.version()+1,a.status(key).path("version").asLong());
+    assertThrows(IllegalArgumentException.class,()->a.renew(key,actor,new CsvComparisons.Renewal(
+        decision.version(),decision.decisionRef(),decision.reason(),33,3600)));
   }
 
   private record Peer(ObjectNode opened,ObjectNode result,JsonNode page) {
@@ -374,9 +389,10 @@ class RowCsvComparisonTest extends RowCsvPracticeFixture {
     assertEquals("READY",a.status(key).get("state").asText());
     now.updateAndGet(t->t.plus(Duration.ofDays(3)));
     String digest=a.status(key).at("/result/comparisonHash").asText();
-    assertTrue(a.differences(key,digest,0,2).isEmpty());
-    assertTrue(a.step(key));
-    assertTrue(a.differences(key,digest,0,2).isPresent());
+    assertTrue(a.differences(key,digest,0,2,person).isPresent());
+    var denied=worker((opening,op,request)->{throw new SecurityException();});
+    assertThrows(SecurityException.class,()->denied.differences(key,digest,0,2,person));
+    assertThrows(IllegalArgumentException.class,()->denied.differences(key,digest+"0",0,2,person));
     assertEquals("READY",a.status(key).get("state").asText());
   }
 

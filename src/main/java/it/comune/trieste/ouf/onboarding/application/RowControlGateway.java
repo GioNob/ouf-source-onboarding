@@ -66,9 +66,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   /** The answer of UDP, also when it closes the comparison. A refusal keeps the code of the contract. */
   ObjectNode version(String tenant,String source,String operation,ObjectNode body) {
+    if("differences".equals(operation)) throw new SecurityException();
     var route=resolve(new Key(tenant,source,"ONBOARDING","UDP",VERSION));
     return send(route,URI.create(route.post+"/"+operation),null,body,"start".equals(operation)?MAX_BYTES:CsvComparison.PAGE,
         MAX_BYTES,()->true);
+  }
+
+  ObjectNode differences(com.fasterxml.jackson.databind.JsonNode start,ObjectNode body,
+                         java.util.function.BiFunction<byte[],String,String> delegation) {
+    var route=resolve(new Key(start.required("tenant").asText(),start.required("sourceId").asText(),"ONBOARDING","UDP",VERSION));
+    var url=URI.create(route.post+"/differences");
+    require(CsvHumanDelegation.PATH.equals(url.getRawPath()),"ROW_ROUTE");
+    return send(route,url,null,body,CsvComparison.PAGE,CsvComparison.PAGE,()->true,Objects.requireNonNull(delegation));
   }
 
   ObjectNode openData(ObjectNode body,boolean lookup,java.util.function.BooleanSupplier valid) {
@@ -927,7 +936,12 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
 
   private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
                           java.util.function.BooleanSupplier valid) {
-    var bytesOut=canonical(payload).getBytes(StandardCharsets.UTF_8);
+    return send(route,url,id,payload,requestLimit,responseLimit,valid,null);
+  }
+
+  private ObjectNode send(Route route,URI url,String id,ObjectNode payload,int requestLimit,int responseLimit,
+                          java.util.function.BooleanSupplier valid,java.util.function.BiFunction<byte[],String,String> delegation) {
+    var bytesOut=(delegation==null?canonical(payload):payload.toString()).getBytes(StandardCharsets.UTF_8);
     if (bytesOut.length>requestLimit && carriesRows(payload)) throw tooLarge();
     if (id==null && bytesOut.length>requestLimit) periodicError(413,List.of());
     require(bytesOut.length<=requestLimit,"ROW_SIZE");
@@ -952,6 +966,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           .header("Accept",readInstallation?"application/json, application/problem+json":"application/json")
           .header("Content-Type","application/json")
           .header("Authorization","Bearer "+token);
+      if(delegation!=null) builder.header("X-OUF-Onboarding-Delegation",delegation.apply(bytesOut,route.client));
       if (id!=null) builder.header("Idempotency-Key",id);
       boolean dynamic=route.template;
       var key=dynamic?csvKey(route.key):route.key;
@@ -980,6 +995,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         var retry=response.headers().allValues("Retry-After");
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        if(delegation!=null) {
+          if(status==401 || status==403) throw new SecurityException();
+          if(status==202) throw new CsvComparisons.Wait("CSV_PAGE_PENDING",Duration.ofSeconds(RowRetry.hint(retry)));
+          if(status==413) throw new IllegalArgumentException("UDP_LOT_TOO_LARGE");
+        }
         if (VERSION.equals(route.key.operation) && status!=200) return versionReply(status,retry,in);
         if(dynamic) checkCsvResponse(key,payload,status,retry,response.headers().allValues("Content-Type"),in);
         if (status==422 && Set.of(VISIBILITY,OPEN_DATA).contains(route.key.operation))
@@ -1003,6 +1023,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
           try { return in.readNBytes(responseLimit+1); } catch (IOException e) { throw new UncheckedIOException(e); }
         });
         var bytes=read.get(deadline-System.nanoTime(),TimeUnit.NANOSECONDS);
+        if (delegation!=null && bytes.length>responseLimit) throw new IllegalArgumentException("UDP_LOT_TOO_LARGE");
         if (id==null && bytes.length>responseLimit) periodicError(413,List.of());
         require(bytes.length<=responseLimit,"ROW_RESPONSE");
         return parse(bytes);
@@ -1013,6 +1034,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       Thread.currentThread().interrupt();
       throw new RowDelivery.Transient(0);
     } catch (IOException | ExecutionException invalid) {
+      if(VERSION.equals(route.key.operation)) throw new RowDelivery.Transient(0);
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
       if (RowRetry.interruptedTransport(invalid)) throw new RowDelivery.Transient(0);
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {

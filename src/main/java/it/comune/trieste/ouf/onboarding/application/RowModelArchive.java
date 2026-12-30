@@ -92,6 +92,25 @@ public class RowModelArchive {
           where (n.installation,n.analysis_id)=(m.installation,m.analysis_id) and n.generation>m.generation)
       """;
 
+  record SelectionMandate(UUID ref,Instant expiry) {}
+
+  Optional<SelectionMandate> selectionMandate(PrincipalContext actor,String plan) {
+    if(!issuer.equals(actor.issuer()) || workload.isBlank() || installation.isBlank()
+        || actor.servicePrincipalId()!=null && !workload.equals(actor.servicePrincipalId())) throw new SecurityException();
+    db.sql("select bundle_id from ouf_authorization.active_policy_bundle where singleton_key for share")
+        .query(String.class).optional().orElseThrow(SecurityException::new);
+    return db.sql("select m.mandate_ref,m.expires_at_ms,m.policy_bundle_hash,m.issued_at_ms,array_to_string(m.operations,' ') "+LATEST+"""
+        and m.issuer=:issuer and m.mcp_workload=:w and m.table_discovery_version=1 and m.unit_ref='table:0'
+        and m.state='ACTIVE' and m.version=1 and m.issued_at_ms<=extract(epoch from clock_timestamp())*1000
+        and m.expires_at_ms>extract(epoch from clock_timestamp())*1000 for share of m
+        """).param("i",installation).param("batch",plan).param("t",actor.tenantId()).param("u",actor.subjectId())
+        .param("issuer",issuer).param("w",workload).query((r,i)->{
+          if(!policies.keepsMandate(r.getString(3),Instant.ofEpochMilli(r.getLong(4)),actor.tenantId(),actor.subjectId(),
+              List.of(r.getString(5).split(" ")))) throw new SecurityException();
+          return new SelectionMandate(r.getObject(1,UUID.class),Instant.ofEpochMilli(r.getLong(2)));
+        }).optional();
+  }
+
   /**
    * Resolve the signed table plan on each transition, including SERVICE callbacks. A revoked or cancelled delegation
    * cannot commit. A new command needs it in force. What was commanded while it was in force continues after its

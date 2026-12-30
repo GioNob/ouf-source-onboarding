@@ -61,6 +61,11 @@ async function visit(answer,run,start='?challenge='+first) {
     res.setHeader('Content-Type',{js:'text/javascript',css:'text/css',html:'text/html'}[name.split('.')[1]]+';charset=UTF-8');
     // The policy of the real page.
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    if(name==='workflow-review.html' && start.includes('view=')) {
+      const session=JSON.stringify({csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture-csrf',
+        rename:{configurationHash:hash(first),previous:['campo_a'],current:['campo_b']}});
+      return res.end(assets(name).toString().replace('</head>',`<meta name="csv-review" content='${session}'></head>`));
+    }
     res.end(assets(name));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -88,6 +93,68 @@ async function visit(answer,run,start='?challenge='+first) {
     await new Promise(resolve=>server.close(resolve));
   }
 }
+test('CSV version: same instant, historical list, private text and exact option',async()=>{
+  const items=[first,next,practice].map((optionId,i)=>({optionId,name:'<b>Lista '+i+'</b>',
+    visibleSince:'2026-12-30T09:00:00Z',visibleRows:12,reasonCode:i===2?'CSV_BEFORE_VERSIONS':null}));
+  await visit((name,method)=>method==='GET'?[200,{selectionRef:first,version:1,items,nextOffset:null}]:
+    [200,{selectionRef:first,state:'SELECTED'}],async(page,posts)=>{
+      await page.getByText('<b>Lista 1</b>',{exact:true}).waitFor();
+      assert.equal(await page.locator('article h2 b').count(),0);
+      assert.equal(await page.locator('article').last().getByRole('button').isDisabled(),true);
+      await page.locator('article').nth(1).getByRole('button').click();
+      await page.locator('#status').filter({hasText:'Scelta registrata'}).waitFor();
+      assert.equal(posts.length,1);
+      const {commandKey,...choice}=posts[0].body;
+      assert.ok(commandKey);
+      assert.equal(posts[0].csrf,'fixture-csrf');
+      assert.deepEqual(choice,{mode:'REPLACE',expectedVersion:1,optionId:next});
+    },'?view=destinations&selectionRef='+first);
+});
+
+test('CSV version: names stay in the page and only ordinals are confirmed',async()=>{
+  await visit(()=>[200,{decisionRef:next,revision:2}],async(page,posts)=>{
+    await page.getByLabel('Prima').selectOption('0');
+    await page.getByLabel('Ora').selectOption('0');
+    await page.getByRole('button',{name:'Conferma rinomina'}).click();
+    await page.locator('#status').filter({hasText:'Rinomina registrata'}).waitFor();
+    const {commandKey,...body}=posts.at(-1).body;
+    assert.ok(commandKey);
+    assert.deepEqual(body,{revision:1,configurationHash:hash(first),pairs:[{fromOrdinal:0,toOrdinal:0}]});
+  },'?view=rename&practice='+practice+'&revision=1');
+});
+
+test('CSV version: lookup before challenge and renewal with finite limits',async()=>{
+  await visit(name=>name.endsWith('/lookup')?[200,{practiceRef:practice,revision:1,version:8,state:'WAITING',renewable:true}]:
+    [200,{session:2,version:9,state:'WAITING'}],async(page,posts)=>{
+      await page.getByRole('button',{name:'Rinnova i tentativi'}).click();
+      await page.locator('#status').filter({hasText:'Rinnovo registrato'}).waitFor();
+      const {decisionRef,...body}=posts.at(-1).body;
+      assert.ok(decisionRef);
+      assert.equal(posts.at(-1).name,practice+'/csv-version/renew');
+      assert.deepEqual(body,{attempts:32,seconds:3600,version:8,revision:1,reason:'RETRY_AFTER_SERVICE_RECOVERY'});
+    },'?view=csv-version&practice='+practice+'&revision=1');
+});
+
+test('CSV version: page selector follows the journal and the next offset',async()=>{
+  const data=sheet(true),card=review(first,data);
+  card.card.listVersion={mode:'REPLACE',uncertain:0,counts:{new:1,recognized:1},confirmReplacement:false};
+  const comparisonHash=hash(first);
+  await visit((name,method,posts)=>{
+    if(name.endsWith('/lookup')) return [200,{practiceRef:practice,revision:1,comparisonHash,state:'READY'}];
+    if(name.endsWith('/differences')) {
+      const {offset}=posts.at(-1).body;
+      return [200,{revision:1,comparisonHash,offset,items:[{action:'NEW',ordinal:offset,uncertain:false,
+        previousOrdinal:null,previousSequenceNo:null}],nextOffset:offset===0?1:null}];
+    }
+    return name.endsWith('/rows')?[200,data]:[200,card];
+  },async(page,posts)=>{
+    await page.getByRole('button',{name:'Mostra differenze'}).click();
+    await page.getByRole('button',{name:'Differenze successive'}).click();
+    await page.getByText('Riga 2 · nuovo oggetto').waitFor();
+    assert.deepEqual(posts.at(-1).body,{comparisonHash,revision:1,offset:1,limit:25});
+  });
+});
+
 const approve=page=>page.getByRole('button',{name:'Approva e pubblica'});
 const total=(page,text)=>page.locator('.csv-rows-total').filter({hasText:text}).waitFor();
 

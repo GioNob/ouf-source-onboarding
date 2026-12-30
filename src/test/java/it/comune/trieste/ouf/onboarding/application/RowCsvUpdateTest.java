@@ -27,6 +27,103 @@ import org.springframework.test.util.ReflectionTestUtils;
 class RowCsvUpdateTest extends RowCsvPracticeFixture {
   @Autowired CsvComparisons comparisons;
   @Autowired CsvVersionDestinations destinations;
+  @Autowired CsvDestinationSelection selection;
+
+  private PrincipalContext human(Practice p) {
+    return new PrincipalContext("author",owner,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",p.user.scopes());
+  }
+
+  @Test void destinationBelongsToThePersonAndPlanUntilExpiry() throws Exception {
+    var p=published("M1;Uno","M2;Due");
+    var actor=human(p);
+    var plan="a".repeat(64);
+    var expiry=Instant.now().plusSeconds(120).truncatedTo(ChronoUnit.SECONDS);
+    when(archive.selectionMandate(any(),eq(plan))).thenReturn(Optional.of(new RowModelArchive.SelectionMandate(UUID.randomUUID(),expiry)));
+    var create=JSON.createObjectNode().put("analysisId",plan).put("selectionRevision",1).put("commandKey",UUID.randomUUID().toString());
+    var pending=selection.selection(p.user,JSON.writeValueAsBytes(create));
+    assertThat(pending.get("expiresAt").asText()).isEqualTo(expiry.toString());
+    assertThat(selection.selection(p.user,JSON.writeValueAsBytes(create))).isEqualTo(pending);
+    var ref=UUID.fromString(pending.path("selectionRef").asText());
+    for(var other:List.of(
+        new PrincipalContext("author",owner+"x",PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",actor.scopes()),
+        new PrincipalContext("another",owner,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",actor.scopes())))
+      assertThatThrownBy(()->selection.page(other,ref,0,25)).isInstanceOf(SecurityException.class);
+    var page=selection.page(actor,ref,0,25);
+    assertThat(page.get("items").size()).isEqualTo(1);
+    var choose=JSON.createObjectNode().put("mode","REPLACE").put("expectedVersion",1).put("commandKey",UUID.randomUUID().toString());
+    choose.set("optionId",page.at("/items/0/optionId"));
+    var selected=selection.choose(actor,ref,JSON.writeValueAsBytes(choose));
+    assertThat(selected.at("/destination/sourceId").asText()).isEqualTo(p.id);
+    assertThat(selection.choose(actor,ref,JSON.writeValueAsBytes(choose))).isEqualTo(selected);
+    assertThatThrownBy(()->selection.choose(actor,ref,JSON.writeValueAsBytes(choose.putNull("optionId").put("mode","NEW"))))
+        .hasMessage("IDEMPOTENCY_CONFLICT");
+    var read=JSON.writeValueAsBytes(JSON.createObjectNode().put("selectionRef",ref.toString()));
+    assertThat(selection.selection(p.user,read)).isEqualTo(selected);
+    create.put("selectionRevision",2).put("commandKey",UUID.randomUUID().toString());
+    selection.selection(p.user,JSON.writeValueAsBytes(create));
+    assertThat(selection.selection(p.user,read).path("state").asText()).isEqualTo("STALE");
+    db.sql("update ouf_onboarding.csv_destination_selection set expires_at=clock_timestamp() where selection_ref=:ref")
+        .param("ref",ref).update();
+    assertThat(selection.selection(p.user,read).path("state").asText()).isEqualTo("EXPIRED");
+  }
+
+  @Test void renameDecisionCanOnlyAuthorizeTheNewRevision() throws Exception {
+    var published=published("M1;Uno","M2;Due");
+    update(published.id);
+    var p=new Practice(2,false,List.of("campo_a","titolo"),
+        "campo_a;titolo\nM1;Uno\nM3;Tre\n".getBytes(StandardCharsets.UTF_8));
+    var proposal=p.proposal();
+    ((ObjectNode)p.basis.at("/plan/groups/0")).putArray("key").add("campo_a");
+    ((ObjectNode)p.basis.at("/plan/leaves/0")).put("field","campo_a");
+    assertThat(csv.propose(()->p.user,p.scope,1,ChatUnitFixture.proposal(proposal))).containsEntry("state","VERIFYING");
+    p.pages();
+    p.attest();
+    var actor=human(p);
+    var reviewer=new CsvHuman.Reviewer(actor,"client",Instant.now().plusSeconds(120));
+    var id=p.scope.practiceRef();
+    var view=csv.renameView(actor,id,1);
+    var command=JSON.createObjectNode().put("revision",1).put("commandKey",UUID.randomUUID().toString())
+        .put("configurationHash",view.get("configurationHash").asText());
+    command.putArray("pairs").addObject().put("fromOrdinal",0).put("toOrdinal",0);
+    var raw=JSON.writeValueAsBytes(command);
+    var saved=csv.csvVersion(reviewer,id,"rename",raw);
+    assertThat(saved.path("revision").asInt()).isEqualTo(2);
+    assertThat(csv.csvVersion(reviewer,id,"rename",raw)).isEqualTo(saved);
+    command.putArray("pairs").addObject().put("fromOrdinal",0).put("toOrdinal",1);
+    assertThatThrownBy(()->csv.csvVersion(reviewer,id,"rename",JSON.writeValueAsBytes(command))).hasMessage("IDEMPOTENCY_CONFLICT");
+    var record=db.sql("select evidence from ouf_onboarding.csv_rename_decision where practice_id=:p and revision=2")
+        .param("p",id).query(String.class).single();
+    var proof=parseFile(record);
+    assertThat(proof.at("/changes/0/from").asText()).isEqualTo("sigla");
+    assertThat(proof.at("/changes/0/to").asText()).isEqualTo("campo_a");
+    assertThat(proof.at("/changes/0/decisionRef")).isEqualTo(saved.get("decisionRef"));
+  }
+
+  @Test void freshAccessOnEveryPageIncludingARepeat() throws Exception {
+    var p=published("M1;Uno","M2;Due");
+    update(p.id);
+    var next=file("M1;Uno","M3;Tre");
+    assertThat(compared(next)).containsEntry("state","IN_REVIEW");
+    var person=new CsvHuman.Reviewer(human(next),"client",Instant.now().plusSeconds(60));
+    var id=next.scope.practiceRef();
+    var lookup=JSON.writeValueAsBytes(JSON.createObjectNode().put("revision",1));
+    var state=csv.csvVersion(person,id,"lookup",lookup);
+    var query=JSON.createObjectNode().put("revision",1).put("offset",0).put("limit",1);
+    query.set("comparisonHash",state.get("comparisonHash"));
+    var raw=RowCsvHumanTest.sample("differences-page");
+    raw.set("comparisonHash",state.get("comparisonHash"));
+    raw.set("comparisonRef",state.get("comparisonRef"));
+    ((ObjectNode)raw.at("/items/0/previous")).put("ordinal",0);
+    when(channel.differences(any(),any(),any())).thenReturn(raw).thenThrow(new SecurityException());
+    var request=JSON.writeValueAsBytes(query);
+    var shown=csv.csvVersion(person,id,"differences",request);
+    assertThat(shown.at("/items/0/previousOrdinal").asInt()).isZero();
+    assertThat(shown.toString()).doesNotContain("linkedIds","comparisonRef");
+    assertThatThrownBy(()->csv.csvVersion(person,id,"differences",request)).isInstanceOf(SecurityException.class);
+    assertThat(csv.csvVersion(person,id,"lookup",lookup).path("state").asText()).isEqualTo("READY");
+    verify(channel,times(2)).differences(any(),any(),any());
+  }
+
   private static final List<String> HEADER=List.of("sigla","titolo");
   private final String owner=UUID.randomUUID().toString();
   private final Udp udp=new Udp();
@@ -616,6 +713,39 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     assertThat(visible(first.id)).isEqualTo(quick.scope.practiceRef()+" ACTIVE");
     assertThatThrownBy(()->approve(late,null))
         .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.code()).isEqualTo("CSV_BASE_CHANGED"));
+  }
+
+  @Test void preChallengeRenewalReconcilesAndReplaysUnderTheSameAuthority() throws Exception {
+    udp.down=true;
+    var p=file("M1;Uno","M2;Due");
+    p.propose();
+    p.pages();
+    p.attest();
+    p.prepare();
+    comparisons.resume();
+    var id=p.scope.practiceRef();
+    var person=new CsvHuman.Reviewer(human(p),"client",Instant.now().plusSeconds(120));
+    var lookup=JSON.writeValueAsBytes(JSON.createObjectNode().put("revision",1));
+    assertThat(csv.csvVersion(person,id,"lookup",lookup).path("renewable").asBoolean()).isFalse();
+    db.sql("""
+        update ouf_onboarding.csv_comparison set due_at=clock_timestamp()+interval '1 hour',
+          checkpoint=jsonb_set(jsonb_set(checkpoint::jsonb,'{budget,attempts}','128'),'{budget,alertOpen}','true')::text
+          where practice_id=:p and revision=1
+        """).param("p",id).update();
+    var state=csv.csvVersion(person,id,"lookup",lookup);
+    assertThat(state.path("renewable").asBoolean()).isTrue();
+    var decision=RowCsvHumanTest.sample("renew").put("decisionRef",UUID.randomUUID().toString());
+    decision.put("version",state.get("version").asLong()-1);
+    assertThatThrownBy(()->csv.csvVersion(person,id,"renew",JSON.writeValueAsBytes(decision))).hasMessage("CSV_RENEWAL_CONFLICT");
+    decision.set("version",state.get("version"));
+    var request=JSON.writeValueAsBytes(decision);
+    var receipt=csv.csvVersion(person,id,"renew",request);
+    assertThat(receipt.get("retryAt")).isEqualTo(state.get("retryAt"));
+    assertThat(canonical(csv.csvVersion(person,id,"renew",request))).isEqualTo(canonical(receipt));
+    assertThat(csv.csvVersion(person,id,"lookup",lookup).path("renewable").asBoolean()).isFalse();
+    when(grants.authorizeActive(any(),any(),eq(ManagedOnboardingReviewService.PREPARE),anyString(),any()))
+        .thenReturn(new AuthorizationDecision(false,"DENY","test","test",1));
+    assertThatThrownBy(()->csv.csvVersion(person,id,"renew",request)).isInstanceOf(SecurityException.class);
   }
 
   @Test void anOutageOfUdpIsAWaitAndItsRefusalIsSaid() throws Exception {

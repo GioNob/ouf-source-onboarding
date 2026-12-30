@@ -277,6 +277,27 @@ public class RowModelApi {
         args.path("view").asText("FIELDS"),version != null));
   }
 
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private CsvDestinationSelection selection;
+
+  @PostMapping(value="/destination-selection",consumes=MediaType.APPLICATION_JSON_VALUE)
+  ResponseEntity<?> selection(HttpServletRequest request) throws IOException {
+    if(csv==null || selection==null) return ResponseEntity.notFound().build();
+    try {
+      var raw=read(request,65536);
+      var actor=verify(request,raw,ManagedOnboardingReviewService.READ);
+      var result=selection.selection(actor,raw);
+      verify(request,raw,ManagedOnboardingReviewService.READ);
+      return ok(result);
+    } catch(RuntimeException failure) { return RowCsvVersionThsApi.error(failure); }
+  }
+
+  static byte[] destinationBytes(JsonNode lists) {
+    byte[] bytes=lists.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if(bytes.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
+    return bytes;
+  }
+
   /** The published lists that the person may update with a new file. */
   @PostMapping(value="/destinations", consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> destinations(HttpServletRequest request) throws IOException {
@@ -286,8 +307,7 @@ public class RowModelApi {
     if (csv==null) return ResponseEntity.notFound().build();
     var lists=csv.destinations(actor);
     if (lists.isEmpty()) return ResponseEntity.notFound().build();
-    byte[] bytes=lists.get().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-    if (bytes.length>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
+    byte[] bytes=destinationBytes(lists.get());
     verify(request,raw,ManagedOnboardingReviewService.READ);
     return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(bytes);
   }

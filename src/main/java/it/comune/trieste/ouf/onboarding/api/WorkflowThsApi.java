@@ -61,11 +61,33 @@ public class WorkflowThsApi {
       default->throw new IllegalArgumentException("THS_WORKFLOW_INVALID");};
     return URI.create(gateway.toString().replaceAll("/+$","")+path+suffix);
   }
-  @GetMapping("/") public ResponseEntity<byte[]> page(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.html",MediaType.TEXT_HTML);}
+  @Value("${ouf.onboarding.row-model.csv-version-enabled:false}") private boolean versions;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private it.comune.trieste.ouf.onboarding.application.RowCsvPractice csv;
+
+  @GetMapping("/") public ResponseEntity<byte[]> page(HttpServletRequest request)throws IOException {
+    token(request);
+    var html=asset("workflow-review.html",MediaType.TEXT_HTML);
+    String view=request.getParameter("view");
+    if(!versions || csv==null || view==null || !Set.of("destinations","csv-version","rename").contains(view)
+        || !request.getRequestURI().endsWith("/onboarding/")) return html;
+    var person=SourceApiThs.principal(request);
+    var csrf=SourceApiThs.csrf(request);
+    var context=json.createObjectNode().put("csrfHeader",csrf.getHeaderName()).put("csrfToken",csrf.getToken());
+    if("rename".equals(view)) {
+      var id=it.comune.trieste.ouf.onboarding.application.CsvHuman.id(request.getParameter("practice"));
+      context.set("rename",csv.renameView(person,id,Integer.parseInt(request.getParameter("revision"))));
+    }
+    String meta="<meta name=\"csv-review\" content=\""+SourceApiThs.esc(context.toString())+"\">";
+    String page=new String(html.getBody(),StandardCharsets.UTF_8).replace("</head>",meta+"</head>");
+    return new ResponseEntity<>(page.getBytes(StandardCharsets.UTF_8),html.getHeaders(),html.getStatusCode());
+  }
+
   @GetMapping("/review.js")
   public ResponseEntity<byte[]> script(HttpServletRequest request)throws IOException {
     token(request);
-    var script=asset("workflow-review.js",MediaType.valueOf("text/javascript"));
+    var script=asset("workflow-review.js",MediaType.valueOf("text/javascript"),
+        versions && request.getRequestURI().endsWith("/onboarding/review.js"));
     if (thirdEnabled) return script;
     // The shared page is also served by installations with the legacy profile.
     var legacy=new String(script.getBody(),StandardCharsets.UTF_8).replace(
@@ -318,10 +340,13 @@ public class WorkflowThsApi {
     return reply.body(response.body());
   }
   static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
+    return asset(name,type,false);
+  }
+  private static ResponseEntity<byte[]> asset(String name,MediaType type,boolean versions)throws IOException{
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())
         .header("X-Content-Type-Options","nosniff").header("Referrer-Policy","no-referrer").header("X-Frame-Options","DENY")
         .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-        .body(ThsAssets.read(name));
+        .body(ThsAssets.read(name,versions));
   }
 }
 

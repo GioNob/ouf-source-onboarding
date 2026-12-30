@@ -494,12 +494,15 @@ public final class CodelistChatProjection {
 
   static ArrayNode destinations(JsonNode rows) {
     var out=JSON.createArrayNode();
-    for (var row:rows) {
-      var item=select(row,"visibleSince");
-      item.set("destination",select(row.path("destination"),"mode","sourceId","basePracticeRef","basePublicationRef"));
-      out.add(item);
-    }
+    for (var row:rows) out.add(destination(row));
     return out;
+  }
+
+  static ObjectNode destination(JsonNode row) {
+    if ("CSV_BEFORE_VERSIONS".equals(row.path("reasonCode").textValue())) return select(row,"reasonCode");
+    var item=select(row,"visibleSince");
+    item.set("destination",select(row.path("destination"),"mode","sourceId","basePracticeRef","basePublicationRef"));
+    return item;
   }
 
   static ObjectNode catalog(JsonNode document) {

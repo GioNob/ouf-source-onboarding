@@ -55,12 +55,6 @@ final class CsvComparisonProtocol {
 
   /** A non-null return is a page of acknowledgements to verify and save in the same transaction. */
   JsonNode accept(JsonNode response,Instant now) {
-    if(op().equals("differences")) {
-      verifyPage(log.get("query"),response,log.get("result"));
-      log.set("page",response);
-      log.put("state",log.at("/result/state").asText());
-      return null;
-    }
     String state=response.path("state").asText();
     boolean progress="RECEIVING".equals(state);
     check(progress?"progress":"result",response,progress?PAGE:MAX_BYTES);

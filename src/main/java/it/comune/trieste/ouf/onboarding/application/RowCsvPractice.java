@@ -83,7 +83,7 @@ public class RowCsvPractice {
 
   /** The published lists that this person may update. Empty when the choice is off. */
   public Optional<JsonNode> destinations(PrincipalContext actor) {
-    return versions==null?Optional.empty():Optional.of(CodelistChatProjection.destinations(versions.destinations(actor)));
+    return versions==null?Optional.empty():Optional.of(versions.destinations(actor));
   }
 
   private static CsvVersions.Owner owner(Head h) { return new CsvVersions.Owner(h.tenant(),h.issuer(),h.subject()); }
@@ -118,6 +118,14 @@ public class RowCsvPractice {
       state=versions.compare(owner(h),h.id(),h.opening(),h.model(),()->storage.getObject().get(h.staging()),h.choices());
     } catch (DomainFailure | IllegalArgumentException failure) {
       String message=CsvVersions.refused(failure);
+      if(CsvVersions.replaces(h.opening()) && ("CSV_RENAME".equals(failure.getMessage())
+          || failure instanceof DomainFailure d && "CSV_RENAME".equals(d.code()))) {
+        var waiting=new LinkedHashMap<>(progress(h));
+        waiting.put("reviewUrl",comparisonUrl(h,true));
+        waiting.put("message","Conferma nella pagina privata quali colonne hanno cambiato nome.");
+        waiting.put("next",SourceApiNext.blocked("CSV_RENAME","HUMAN",List.of(),(String)waiting.get("message")));
+        return waiting;
+      }
       if (message==null) throw failure;
       return tx.execute(status->{
         var current=lock(h);
@@ -145,6 +153,7 @@ public class RowCsvPractice {
           "Confronta il file con l’elenco e prepara la scheda."));
     } else {
       boolean waits=Set.of("WAITING","EXHAUSTED").contains(state.path("state").asText());
+      if(waits) out.put("reviewUrl",comparisonUrl(h,false));
       String message=waits?"Un servizio è temporaneamente indisponibile. Il confronto riprenderà automaticamente."
           :"Sto confrontando il file con i dati pubblicati.";
       var next=SourceApiNext.step("POLL",waits?"CSV_SERVICE_WAIT":"CSV_VERIFYING",message);
@@ -526,6 +535,9 @@ public class RowCsvPractice {
         case IN_REVIEW, VERIFYING, PASS -> { }
         default -> throw stale();
       }
+    } else if(phase==Phase.VERIFYING && before.phase()==Phase.PASS && before.opening()!=null && versions!=null) {
+      require(db.sql("select exists(select from ouf_onboarding.csv_rename_decision where practice_id=:p and revision=:r)")
+          .param("p",practice).param("r",before.revision()+1).query(Boolean.class).single(),"CSV_RENAME");
     } else before.phase().check(phase);
     int expected=before==null?0:before.version();
     int revision=before==null?0:before.revision()+(phase==Phase.VERIFYING?1:0);
@@ -2975,6 +2987,11 @@ public class RowCsvPractice {
     });
   }
 
+  private String comparisonUrl(Head h,boolean rename) {
+    return ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?view="+(rename?"rename":"csv-version")
+        +"&practice="+h.id()+"&revision="+h.revision();
+  }
+
   private String reviewUrl(Head h) {
     return ThsPublicOrigin.base(origin)+"/trusted-human/onboarding/?challenge="+h.challenge();
   }
@@ -3628,6 +3645,115 @@ public class RowCsvPractice {
     h.owner(actor);
     authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
     return h;
+  }
+
+  private Head versionOwner(PrincipalContext actor,UUID id,boolean locked) {
+    if(versions==null || actor.servicePrincipalId()!=null || actor.actorType()!=PrincipalContext.ActorType.HUMAN)
+      throw new SecurityException();
+    if(!locked && db.sql("""
+        select exists(select from ouf_onboarding.csv_practice p join ouf_onboarding.source s using(source_id)
+          join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
+          where p.practice_id=:p and p.tenant_id=:t and p.issuer=:i and p.subject_id=:u
+            and (v.state='REVOKED' or s.status='DISABLED'))
+        """).param("p",id).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        .query(Boolean.class).single()) throw new IllegalArgumentException("CSV_WITHDRAWN");
+    var h=locked?head(actor.tenantId(),id,true):reviewer(actor,id);
+    h.owner(actor);
+    if(h.opening()==null) throw new SecurityException();
+    authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+    authorize(actor,READ,h.sourceId(),"READ");
+    authorize(actor,PREPARE,h.sourceId(),"COMMAND");
+    mandate(h,h.batch());
+    versions.current(owner(h),h.opening());
+    return h;
+  }
+
+  private static void currentRevision(Head h,int revision) {
+    require(h.revision()==revision && h.phase().awaitsPerson() && h.model()!=null
+        && h.model().path("revision").asInt()==revision,"THS_REVIEW_STALE_CARD");
+  }
+
+  /** The pre-challenge view is private. Resolve ordinals from the same two immutable models at confirmation. */
+  public ObjectNode renameView(PrincipalContext actor,UUID id,int revision) {
+    var h=versionOwner(actor,id,false);
+    currentRevision(h,revision);
+    require(CsvVersions.replaces(h.opening()),"CSV_RENAME");
+    var base=versions.base(owner(h),h.opening().get("destination"));
+    var view=JSON.createObjectNode().put("configurationHash",configuration(h));
+    view.set("previous",base.model().requiredAt("/source/projection/header"));
+    view.set("current",h.model().requiredAt("/source/projection/header"));
+    return view;
+  }
+
+  private ObjectNode rename(PrincipalContext actor,UUID id,ObjectNode b) {
+    var key=CsvHuman.id(b.get("commandKey").textValue());
+    var digest=hash(b);
+    long epoch=catalogEpoch(actor.tenantId(),false);
+    return tx.execute(status->{
+      var h=versionOwner(actor,id,true);
+      var replay=db.sql("""
+          select request_hash,decision_ref,revision from ouf_onboarding.csv_rename_decision
+          where practice_id=:p and command_key=:key
+          """).param("p",id).param("key",key).query((r,i)->{
+            require(digest.equals(r.getString(1)),"IDEMPOTENCY_CONFLICT");
+            return JSON.createObjectNode().put("decisionRef",r.getString(2)).put("revision",r.getInt(3));
+          }).optional();
+      if(replay.isPresent()) return replay.get();
+      currentRevision(h,b.get("revision").intValue());
+      require(CsvVersions.replaces(h.opening()) && h.revision()<Integer.MAX_VALUE,"CSV_RENAME");
+      require(configuration(h).equals(b.get("configurationHash").textValue()),"THS_REVIEW_STALE_CARD");
+      var destination=h.opening().get("destination");
+      var base=versions.base(owner(h),destination);
+      var decision=UUID.randomUUID();
+      var changes=CsvVersionAuthority.changes(base.model(),h.model(),b.get("pairs"),decision);
+      var next=RowDraft.successor(h.model());
+      var proof=b.deepCopy().put("baseHash",hash(base.model())).put("modelHash",hash(h.model())).put("nextHash",hash(next));
+      proof.set("destination",destination);
+      proof.set("changes",changes);
+      if(h.phase()==Phase.IN_REVIEW) invalidateSelection(h,configuration(h),epoch);
+      saveRevision(h,key,digest,next,h.digest(),h.warnings(),h.pinVersion(),h.readerRevision(),hash(next),
+          savedProposals(h),h.meaning()==null?null:h.meaning().revision(RowDraft.successor(h.meaning().basis())));
+      db.sql("""
+          insert into ouf_onboarding.csv_rename_decision(practice_id,revision,tenant_id,issuer,subject_id,
+              decision_ref,command_key,request_hash,evidence) values(:p,:r,:t,:i,:s,:d,:k,:hash,:evidence)
+          """).param("p",id).param("r",h.revision()+1).param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject())
+          .param("d",decision).param("k",key).param("hash",digest).param("evidence",canonical(proof)).update();
+      versions.comparisons.checkRename(new CsvComparisons.Key(id,h.revision()+1),base,next,changes);
+      queueSelection(h,false);
+      return JSON.createObjectNode().put("decisionRef",decision.toString()).put("revision",h.revision()+1);
+    });
+  }
+
+  public ObjectNode csvVersion(CsvHuman.Reviewer human,UUID id,String op,byte[] raw) {
+    human.active();
+    var actor=human.actor();
+    var b=CsvHuman.selector(op,raw);
+    var h=versionOwner(actor,id,false);
+    if("rename".equals(op)) return rename(actor,id,b);
+    int revision=b.get("revision").intValue();
+    currentRevision(h,revision);
+    var key=new CsvComparisons.Key(id,revision);
+    var journal=versions.comparisons;
+    require(journal.reserved(key),"CSV_INCOMPLETE");
+    if("renew".equals(op)) return tx.execute(status->{
+      currentRevision(versionOwner(actor,id,true),revision);
+      human.active();
+      return journal.renew(key,actor,new CsvComparisons.Renewal(b.get("version").longValue(),b.get("decisionRef").asText(),
+          b.get("reason").asText(),b.get("attempts").intValue(),b.get("seconds").intValue()));
+    });
+    if("lookup".equals(op)) {
+      var state=journal.status(key);
+      var out=JSON.createObjectNode().put("practiceRef",id.toString()).put("revision",revision);
+      for(String field:List.of("version","state","comparisonRef","expiresAt","renewable","retryAt","code"))
+        out.set(field,state.get(field));
+      out.set("comparisonHash",state.path("result").get("comparisonHash"));
+      if("SERVICE_UNAVAILABLE".equals(out.path("code").asText())) out.put("code","CSV_SERVICE_WAIT");
+      return out;
+    }
+    var page=journal.differences(key,b.get("comparisonHash").asText(),b.get("offset").intValue(),b.get("limit").intValue(),human);
+    currentRevision(versionOwner(actor,id,false),revision);
+    human.active();
+    return page.map(value->CsvHuman.page(revision,value)).orElse(null);
   }
 
   private Head reviewing(PrincipalContext actor,UUID challenge,UUID id) {

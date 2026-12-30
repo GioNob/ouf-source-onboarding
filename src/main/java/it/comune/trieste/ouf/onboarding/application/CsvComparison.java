@@ -236,7 +236,7 @@ final class CsvComparison {
     long next=query.get("offset").asLong()+n;
     var counts=result.required("counts");
     long total=counts.get("represented").asLong()+counts.get("kept").asLong()+counts.get("ceased").asLong();
-    require(n>0 && n<=query.get("limit").asInt() && next<=total
+    require((n>0 || next==total) && n<=query.get("limit").asInt() && next<=total
         && (next==total?page.get("nextOffset").isNull():page.get("nextOffset").asLong()==next),"CSV_REF");
     for(var effect:page.get("items")) {
       String action=effect.get("action").asText();

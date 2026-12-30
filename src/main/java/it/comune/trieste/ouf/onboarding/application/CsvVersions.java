@@ -14,7 +14,7 @@ import org.springframework.stereotype.Service;
 @Service
 @ConditionalOnProperty(name="ouf.onboarding.row-model.csv-version-enabled",havingValue="true")
 final class CsvVersions {
-  private final CsvComparisons comparisons;
+  final CsvComparisons comparisons;
   private final CsvVersionDestinations destinations;
   /** The same value as in Ingestion. The versions of a list keep that of the first one. */
   @Value("${ouf.onboarding.row-model.csv-partition-key:part-0}") private String partition="part-0";
@@ -42,11 +42,19 @@ final class CsvVersions {
     return opening!=null && "REPLACE".equals(opening.at("/destination/mode").textValue());
   }
 
-  JsonNode destinations(it.comune.trieste.ouf.authorization.PrincipalContext actor) { return destinations.list(actor); }
+  JsonNode destinations(it.comune.trieste.ouf.authorization.PrincipalContext actor) { return destinations.chat(actor); }
 
   Optional<CsvIdentityPlan.Base> latest(Owner owner,String source) { return destinations.latest(owner,source); }
 
   static final String BASE_CHANGED="L’elenco è cambiato nel frattempo. Ricarica il file, rifai il confronto e approva le differenze.";
+
+  void current(Owner owner,JsonNode opening) {
+    if(replaces(opening)) {
+      var destination=opening.get("destination");
+      if(latest(owner,destination.required("sourceId").textValue()).isEmpty()) throw new IllegalArgumentException("CSV_BASE_CHANGED");
+      base(owner,destination);
+    }
+  }
 
   /** The published version that the person wants to replace, still the current one. */
   CsvIdentityPlan.Base base(Owner owner,JsonNode destination) {
@@ -126,8 +134,11 @@ final class CsvVersions {
 
   /** Why the plan cannot follow the published one, for the person. */
   static String refused(RuntimeException failure) {
-    if(failure instanceof DomainFailure d && Set.of("CSV_KEY_CHANGE","CSV_RENAME","CSV_BASE_CHANGED").contains(d.code()))
-      return d.getMessage().endsWith(".")?d.getMessage():d.getMessage()+".";
+    if(failure instanceof DomainFailure d) {
+      if("CSV_BASE_CHANGED".equals(d.code())) return BASE_CHANGED;
+      if("CSV_RENAME".equals(d.code())) return "Conferma quale colonna ha cambiato nome.";
+      if("CSV_KEY_CHANGE".equals(d.code())) return "Ripristina la chiave precedente oppure crea un nuovo elenco.";
+    }
     return switch(String.valueOf(failure.getMessage())) {
       case "CSV_ALL_ROWS_QUARANTINED" -> "Nessuna riga può entrare: gli oggetti collegati senza chiave non si distinguono fra loro.";
       case RowCsvRows.REDUNDANT -> RowRefusal.message(RowCsvRows.REDUNDANT);

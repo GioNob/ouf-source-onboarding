@@ -23,15 +23,21 @@ final class CsvComparisons {
   }
 
   /** Authenticated owner transport. Parse strict JSON, bound time below the lease and never log payloads. */
-  interface Udp { JsonNode exchange(JsonNode opening,String operation,JsonNode request); }
+  interface Udp {
+    JsonNode exchange(JsonNode opening,String operation,JsonNode request);
+    default JsonNode differences(JsonNode opening,ObjectNode query,CsvHuman.Reviewer reviewer) {
+      return exchange(opening,"differences",query);
+    }
+  }
 
   /** Revalidate owner, generation, withdrawal, custody, capacity and, for differences, reviewer and object access. */
   interface Authority {
     void check(JsonNode opening,JsonNode pageRequest);
+    default void reviewer(CsvHuman.Reviewer person,Key key) { person.active(); }
     default boolean permits(it.comune.trieste.ouf.authorization.PrincipalContext actor,Key key,Renewal renewal) {
       return false;
     }
-    default boolean rename(CsvIdentityPlan.Base base,JsonNode correspondence) { return false; }
+    default JsonNode correspondences(Key key,CsvIdentityPlan.Base base,JsonNode model) { return JSON.createArrayNode(); }
     default boolean single(JsonNode model,String node,int step) { return true; }
   }
 
@@ -40,7 +46,7 @@ final class CsvComparisons {
     final Duration delay;
     Wait(String code,Duration retryAfter) {
       super(code);
-      require(Set.of("SERVICE_UNAVAILABLE","RATE_LIMITED","RECONCILE","CSV_SERVICE_WAIT").contains(code),"CSV_BLOCKED");
+      require(Set.of("SERVICE_UNAVAILABLE","RATE_LIMITED","RECONCILE","CSV_SERVICE_WAIT","CSV_PAGE_PENDING").contains(code),"CSV_BLOCKED");
       delay=retryAfter==null?Duration.ZERO:retryAfter;
     }
   }
@@ -68,13 +74,15 @@ final class CsvComparisons {
               JsonNode changes,
               UUID practice,String type,String partition,boolean confirm) {
     var key=new Key(practice,model.required("revision").asInt());
-    require(base!=null || changes.isArray() && changes.isEmpty(),"CSV_RENAME");
+    var confirmed=base==null?JSON.createArrayNode():authority.correspondences(key,base,model);
+    require(changes.isArray() && (changes.isEmpty() || changes.equals(confirmed)),"CSV_RENAME");
+    var proof=confirmedPairs(confirmed);
     // The references are drawn once for each revision. A repetition, or a replica that lost the race, takes the saved ones.
     Function<JsonNode,CsvComparison> freeze=saved->{
       var source=new CsvIdentityPlan.Source(saved==null?null:saved.required("identityPlan"),UUID::randomUUID,
           (node,step)->authority.single(model,node,step));
       var plan=base==null?CsvIdentityPlan.first(model,source)
-          :CsvIdentityPlan.inherit(base,model,changes,authority::rename,source);
+          :CsvIdentityPlan.inherit(base,model,confirmed,proof,source);
       return CsvComparison.freeze(create,model,file,choices,plan,base,practice,type,partition,confirm);
     };
     var existing=store.opening(key);
@@ -84,6 +92,20 @@ final class CsvComparisons {
       save(freeze.apply(store.opening(key).orElseThrow(()->conflict)));
     }
     return key;
+  }
+
+  private static BiPredicate<CsvIdentityPlan.Base,JsonNode> confirmedPairs(JsonNode stored) {
+    var pairs=new HashSet<JsonNode>();
+    stored.forEach(pairs::add);
+    return (base,change)->pairs.contains(change);
+  }
+
+  /** Verify the actual decision row before committing the new revision. */
+  void checkRename(Key key,CsvIdentityPlan.Base base,JsonNode model,JsonNode changes) {
+    var saved=authority.correspondences(key,base,model);
+    require(saved.equals(changes) && !saved.isEmpty(),"CSV_RENAME");
+    CsvIdentityPlan.inherit(base,model,changes,confirmedPairs(saved),
+        new CsvIdentityPlan.Source(null,UUID::randomUUID,(node,step)->authority.single(model,node,step)));
   }
 
   void save(CsvComparison comparison) {
@@ -103,6 +125,7 @@ final class CsvComparisons {
     authority.check(job.start,null);
     var log=job.log;
     var out=JSON.createObjectNode().put("version",e.version()).put("groupCount",job.manifest.count());
+    out.put("renewable",renewable(e,clock.get()));
     if(log.has("number")) {
       int next=log.get("number").intValue();
       out.put("consecutiveGroups",next==0?job.manifest.count():next-1);
@@ -120,36 +143,91 @@ final class CsvComparisons {
   }
 
   /** Queue a fresh owner lookup. A running exchange or a pause is never displaced. */
-  void lookup(Key key) { enqueue(key,null); }
-
-  /** Request a page asynchronously, then poll for that exact page with fresh authority. */
-  Optional<JsonNode> differences(Key key,String comparisonHash,int offset,int limit) {
-    var job=store.read(key,false).job();
-    require(comparisonHash.equals(job.log.at("/result/comparisonHash").asText()),"CSV_COMPARISON");
-    var query=CsvComparison.differences(job.log.get("result"),offset,limit);
-    authority.check(job.start,query);
-    require(!job.expired(clock.get()),"CSV_EXPIRED");
-    if(reviewable(job.log) && query.equals(job.log.get("query")) && job.log.has("page"))
-      return Optional.of(job.log.get("page"));
-    enqueue(key,query);
-    return Optional.empty();
-  }
-
-  private void enqueue(Key key,JsonNode query) {
-    var snapshot=store.read(key,false);
-    authority.check(snapshot.job().start,query);
+  void lookup(Key key) {
+    authority.check(store.read(key,false).job().start,null);
     store.tx.executeWithoutResult(status->{
       var e=store.read(key,true);
-      if(e.due()!=null) return;
+      if(e.due()!=null || e.busy(clock.get())) return;
       var job=e.job();
       require(reviewable(job.log) && !job.expired(clock.get()),"CSV_BLOCKED");
       job.log.remove(List.of("query","page"));
-      if(query!=null) {
-        require(query.get("comparisonHash").equals(job.log.at("/result/comparisonHash")),"CSV_COMPARISON");
-        job.log.set("query",query);
-      }
-      job.log.put("op",query==null?"lookup":"differences").put("state","PENDING");
+      job.log.put("op","lookup").put("state","PENDING");
       store.write(e,clock.get(),null,null);
+    });
+  }
+
+  /** No scheduler can acquire a person's authority. A page lease has no due_at and stores only the selector. */
+  Optional<JsonNode> differences(Key key,String comparisonHash,int offset,int limit,CsvHuman.Reviewer reviewer) {
+    reviewer.active();
+    require(offset>=0 && limit>=1 && limit<=100,"ROW_ARGUMENTS");
+    require(!TransactionSynchronizationManager.isActualTransactionActive(),"CSV_BLOCKED");
+    var claim=store.tx.execute(status->{
+      var e=store.read(key,true);
+      var job=e.job();
+      var log=job.log;
+      var now=clock.get();
+      require(!job.expired(now),"CSV_EXPIRED");
+      require(reviewable(log),"CSV_INCOMPLETE");
+      require(comparisonHash.equals(log.at("/result/comparisonHash").textValue()),"CSV_DRIFT");
+      var counts=log.at("/result/counts");
+      require(offset<=counts.path("represented").asLong()+counts.path("kept").asLong()+counts.path("ceased").asLong(),"ROW_ARGUMENTS");
+      var query=CsvComparison.differences(log.get("result"),offset,limit);
+      authority.check(job.start,query);
+      if(e.busy(now) || e.due()!=null || !store.admit(e,now)) return null;
+      if(log.has("pageRetryAt") && now.isBefore(Instant.parse(log.get("pageRetryAt").asText())))
+        throw new Wait(log.path("pageWaitCode").asText("CSV_SERVICE_WAIT"),Duration.between(now,Instant.parse(log.get("pageRetryAt").asText())));
+      log.remove("page");
+      log.set("query",query);
+      var token=UUID.randomUUID();
+      store.write(e,null,token,now.plusSeconds(60));
+      return new Claim(e,token,now);
+    });
+    if(claim==null) return Optional.empty();
+    var job=claim.entry().job();
+    var query=(ObjectNode)job.log.get("query");
+    JsonNode response;
+    try {
+      authority.check(job.start,query);
+      if(!store.owned(key,claim.token(),clock.get())) return Optional.empty();
+      authority.reviewer(reviewer,key);
+      response=udp.differences(job.start,query,reviewer);
+      authority.reviewer(reviewer,key);
+      authority.check(job.start,query);
+      if(response.has("code")) {
+        String code=response.path("code").asText();
+        throw new IllegalArgumentException(REFUSALS.contains(code)?code:"CSV_REF");
+      }
+      try { CsvComparison.verifyPage(query,response,job.log.get("result")); }
+      catch(IllegalArgumentException inconsistent) { throw new IllegalArgumentException("CSV_REF"); }
+    } catch(RuntimeException failure) {
+      var cause=classified(failure);
+      var pause=releasePage(claim,cause instanceof Wait w?w:null);
+      if(pause!=null) throw pause;
+      throw cause;
+    }
+    releasePage(claim,null);
+    return Optional.of(response);
+  }
+
+  private Wait releasePage(Claim claim,Wait pause) {
+    return store.tx.execute(status->{
+      var e=store.read(claim.entry().key(),true);
+      var now=clock.get();
+      require(claim.token().equals(e.fence()) && e.busy(now),"CSV_REF");
+      require(!e.job().expired(now),"CSV_EXPIRED");
+      var log=e.job().log;
+      log.remove("page");
+      Wait next=null;
+      if(pause==null) log.remove(List.of("query","pageAttempts","pageRetryAt","pageWaitCode"));
+      else {
+        int n=log.path("pageAttempts").asInt();
+        var delay=Duration.ofSeconds(RowRetry.seconds(n));
+        if(pause.delay.compareTo(delay)>0) delay=pause.delay;
+        log.put("pageWaitCode",pause.getMessage()).put("pageAttempts",n+1).put("pageRetryAt",now.plus(delay).toString());
+        next=new Wait(pause.getMessage(),delay);
+      }
+      store.write(e,null,null,null);
+      return next;
     });
   }
 
@@ -217,7 +295,11 @@ final class CsvComparisons {
     if(e.due()==null || e.due().isAfter(now) || e.busy(now)) return null;
     var job=e.job();
     var log=job.log;
-    if(job.expired(now)) job.stop("EXPIRED","CSV_EXPIRED");
+    if("differences".equals(job.op())) {
+      // Upgrade a legacy queued page without sending it or retaining private object IDs.
+      log.remove(List.of("page","query"));
+      log.put("state",log.at("/result/state").asText()).put("op","lookup");
+    } else if(job.expired(now)) job.stop("EXPIRED","CSV_EXPIRED");
     else if(e.fence()!=null) {
       // The former worker may have died before or after a remote effect.
       pause(job,Instant.parse(log.get("began").asText()),now,new Wait("RECONCILE",Duration.ZERO));
@@ -256,8 +338,10 @@ final class CsvComparisons {
   }
 
   /** The status decides before the body: an outage may carry any code, also one of the contract. */
-  private static RuntimeException classified(RuntimeException failure) {
+  static RuntimeException classified(RuntimeException failure) {
     if(failure instanceof Wait) return failure;
+    if(failure instanceof org.springframework.dao.DataAccessResourceFailureException || failure instanceof org.springframework.transaction.CannotCreateTransactionException)
+      return new Wait("CSV_SERVICE_WAIT",Duration.ZERO);
     int status=switch(failure) {
       case DomainFailure d -> d.status().value();
       case SourceApiFetchPort.Failure f -> f.httpStatus();
@@ -281,6 +365,7 @@ final class CsvComparisons {
 
   /** The time that the neighbour asked for, whatever else it said. Without one the scale of ouf is enough. */
   private static Duration delay(RuntimeException failure) {
+    if(failure instanceof RowDelivery.Transient t) return Duration.ofSeconds(t.retryAfter);
     if(failure instanceof SourceApiFetchPort.Failure f && f.retryAfter()!=null) return f.retryAfter();
     if(failure instanceof DomainFailure d && d.properties().get("retryAfter") instanceof Number n && n.longValue()>=0)
       return Duration.ofSeconds(n.longValue());
@@ -341,35 +426,59 @@ final class CsvComparisons {
       "CSV_KEY_CHANGE","CSV_RENAME","CSV_ROLE","CSV_HASH","CSV_VISIBILITY","CSV_INCOMPLETE","ROW_ARGUMENTS");
 
   record Renewal(long version,String decisionRef,String reason,int attempts,int seconds) {}
-  /** Trusted HUMAN recovery adapter only. The command cannot provide its own authorization. */
-  void renew(Key key,it.comune.trieste.ouf.authorization.PrincipalContext actor,Renewal renewal) {
-    if(actor.actorType()!=it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN
-        || renewal.attempts()<1 || renewal.attempts()>128 || renewal.seconds()<1 || renewal.seconds()>86400
-        || renewal.reason().isBlank() || renewal.reason().length()>512 || renewal.decisionRef().isBlank()
-        || !authority.permits(actor,key,renewal)) throw new SecurityException();
-    var before=store.read(key,false);
-    authority.check(before.job().start,before.job().log.get("query"));
-    store.tx.executeWithoutResult(status->{
+  static boolean renewable(Entry e,Instant now) {
+    var log=e.job().log;
+    var b=(ObjectNode)log.get("budget");
+    return !e.busy(now) && !e.job().expired(now) && exhausted(b,now)
+        && ("EXHAUSTED".equals(log.path("state").asText())
+        || "WAITING".equals(log.path("state").asText()) && b.path("alertOpen").asBoolean());
+  }
+
+  /** A replay is still authorized, but its original receipt precedes the now obsolete version check. */
+  ObjectNode renew(Key key,it.comune.trieste.ouf.authorization.PrincipalContext actor,Renewal renewal) {
+    require(renewal.attempts()>=1 && renewal.attempts()<=128 && renewal.seconds()>=1 && renewal.seconds()<=86400
+        && renewal.version()>=0 && renewal.version()<=CsvHuman.MAX && renewal.reason()!=null
+        && CsvHuman.REASONS.contains(renewal.reason()),"CSV_RENEWAL_INVALID");
+    CsvHuman.id(renewal.decisionRef());
+    var digest=hash(JSON.valueToTree(List.of(key,actor.tenantId(),actor.issuer(),actor.subjectId(),renewal)));
+    return store.tx.execute(status->{
       var e=store.read(key,true);
       var job=e.job();
+      if(actor.actorType()!=it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN
+          || !actor.tenantId().equals(job.start.get("tenant").asText())
+          || !authority.permits(actor,key,renewal)) throw new SecurityException();
+      authority.check(job.start,null);
+      var replay=store.db.sql("select request_hash,receipt from ouf_onboarding.csv_comparison_renewal where decision_ref=:ref")
+          .param("ref",renewal.decisionRef()).query((r,i)->{
+            require(digest.equals(r.getString(1)),"CSV_RENEWAL_CONFLICT");
+            return parseFile(r.getString(2));
+          }).optional();
+      if(replay.isPresent()) return replay.get();
       var now=clock.get();
-      require(e.version()==renewal.version() && actor.tenantId().equals(job.start.get("tenant").asText())
-          && "EXHAUSTED".equals(job.log.path("state").asText()) && !job.expired(now),"CSV_BLOCKED");
+      require(!job.expired(now),"CSV_EXPIRED");
+      require(e.version()==renewal.version() && renewable(e,now),"CSV_RENEWAL_CONFLICT");
       var previous=job.log.get("budget");
       int session=previous.path("session").intValue()+1;
       var budget=job.log.putObject("budget").put("session",session).put("attempts",0)
           .put("priorAttempts",previous.path("priorAttempts").asLong()+previous.get("attempts").asLong())
           .put("maxAttempts",renewal.attempts()).put("seconds",renewal.seconds()).put("since",now.toString());
-      store.sql(key,"""
-          insert into ouf_onboarding.csv_comparison_renewal(practice_id,revision,session_no,actor,reason,
-            decision_ref,previous_budget,new_budget) values(:p,:r,:n,:actor,:reason,:ref,:old,:new)
-          """).param("n",session).param("actor",actor.subjectId()).param("reason",renewal.reason())
-          .param("ref",renewal.decisionRef()).param("old",canonical(previous)).param("new",canonical(budget)).update();
       job.reconcile();
       job.log.remove("code");
-      job.log.put("state",job.log.has("retryAt") && Instant.parse(job.log.get("retryAt").asText()).isAfter(now)
-          ?"WAITING":"PENDING");
+      boolean waiting=job.log.has("retryAt") && Instant.parse(job.log.get("retryAt").asText()).isAfter(now);
+      if(!waiting) job.log.remove("retryAt");
+      job.log.put("state",waiting?"WAITING":"PENDING");
+      var receipt=JSON.createObjectNode().put("decisionRef",renewal.decisionRef()).put("session",session)
+          .put("state",job.log.path("state").asText()).put("version",e.version()+1);
+      receipt.set("retryAt",job.log.get("retryAt"));
+      require(store.sql(key,"""
+          insert into ouf_onboarding.csv_comparison_renewal(practice_id,revision,session_no,actor,reason,
+            decision_ref,previous_budget,new_budget,request_hash,receipt,decided_at)
+          values(:p,:r,:n,:actor,:reason,:ref,:old,:new,:hash,:receipt,clock_timestamp()) on conflict do nothing
+          """).param("n",session).param("actor",actor.subjectId()).param("reason",renewal.reason())
+          .param("ref",renewal.decisionRef()).param("old",canonical(previous)).param("new",canonical(budget))
+          .param("hash",digest).param("receipt",canonical(receipt)).update()==1,"CSV_RENEWAL_CONFLICT");
       persist(e,now);
+      return receipt;
     });
   }
 

@@ -14,9 +14,20 @@ final class CsvVersionTransport implements CsvComparisons.Udp {
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(CsvVersionTransport.class);
   private final ObjectProvider<RowControlGateway> gateway;
 
-  CsvVersionTransport(ObjectProvider<RowControlGateway> gateway) { this.gateway=gateway; }
+  private final CsvHumanDelegation signer;
+  CsvVersionTransport(ObjectProvider<RowControlGateway> gateway,CsvHumanDelegation signer) {
+    this.gateway=gateway;
+    this.signer=signer;
+  }
+
+  @Override public JsonNode differences(JsonNode start,ObjectNode query,CsvHuman.Reviewer reviewer) {
+    var channel=gateway.getIfAvailable();
+    if(channel==null) throw waiting();
+    return channel.differences(start,query,(bytes,client)->signer.sign(reviewer,start,query,bytes,client));
+  }
 
   @Override public JsonNode exchange(JsonNode opening,String operation,JsonNode request) {
+    if("differences".equals(operation)) throw new SecurityException();
     var channel=gateway.getIfAvailable();
     if(channel==null) throw waiting();
     try {
@@ -26,9 +37,7 @@ final class CsvVersionTransport implements CsvComparisons.Udp {
       throw waiting();
     } catch(IllegalArgumentException | IllegalStateException | org.springframework.security.oauth2.jwt.JwtException unverified) {
       // Token, TLS or an unusable reply. Only our own codes are written.
-      String code=String.valueOf(unverified.getMessage());
-      LOG.warn("CSV_VERSION_UNVERIFIED operation={} cause={} code={}",operation,unverified.getClass().getSimpleName(),
-          code.matches("[A-Z][A-Z0-9_]{2,60}")?code:"-");
+      LOG.warn("CSV_VERSION_UNVERIFIED operation={} cause={}",operation,unverified.getClass().getSimpleName());
       throw waiting();
     }
   }

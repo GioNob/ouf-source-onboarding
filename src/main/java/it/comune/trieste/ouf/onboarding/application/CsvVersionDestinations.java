@@ -33,6 +33,12 @@ final class CsvVersionDestinations {
         && grants.authorizeActive(actor,resource,PREPARE,"COMMAND",Instant.now()).allowed();
   }
 
+  boolean reviewer(PrincipalContext actor,String source) {
+    var resource=new ResourceContext("source",source,actor.tenantId(),null,Map.of("sourceRef",source));
+    return allowed(actor,source) && actor.scopes().contains(RowModelService.REVIEW)
+        && grants.authorizeActive(actor,resource,RowModelService.REVIEW,"COMMAND",Instant.now()).allowed();
+  }
+
   private static final String LISTED=VisibilityStore.PUBLICATION+"""
       join ouf_onboarding.csv_review rv on rv.practice_id=p.practice_id and rv.challenge_id=x.challenge_id
       left join ouf_onboarding.csv_comparison j on j.practice_id=p.practice_id and j.revision=rv.revision
@@ -57,11 +63,37 @@ final class CsvVersionDestinations {
   ArrayNode list(PrincipalContext actor) {
     var out=JSON.createArrayNode();
     if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || !actor.scopes().contains(PREPARE)) return out;
-    var entries=db.sql("""
+    for(var entry:entries(actor,"",Integer.MAX_VALUE)) if(allowed(actor,entry.source())) out.add(entry.item());
+    return out;
+  }
+
+  /** Stop when the projected UTF-8 envelope would overflow, even for a very large private list. */
+  ArrayNode chat(PrincipalContext actor) {
+    var out=JSON.createArrayNode();
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || !actor.scopes().contains(PREPARE)) return out;
+    String after="";
+    long bytes=2;
+    while(true) {
+      var chunk=entries(actor,after,100);
+      for(var entry:chunk) {
+        after=entry.source();
+        if(!allowed(actor,after)) continue;
+        var item=CodelistChatProjection.destination(entry.item());
+        bytes+=size(item)+(out.isEmpty()?0:1);
+        if(bytes>65536) throw new DomainFailure(HttpStatus.PAYLOAD_TOO_LARGE,"ROW_SIZE","ROW_SIZE");
+        out.add(item);
+      }
+      if(chunk.size()<100) return out;
+    }
+  }
+
+  List<Entry> entries(PrincipalContext actor,String after,int limit) {
+    return db.sql("""
         select p.source_id,p.practice_id,b.bundle_ref,a.display_name,coalesce(x.visible_at,o.created_at),
           (o.artifact::jsonb->>'represented')::bigint+(j.checkpoint::jsonb#>>'{result,counts,kept}')::bigint,
           j.practice_id is null
-        """+LISTED+" order by p.source_id")
+        """+LISTED+" and p.source_id>:after order by p.source_id limit :limit")
+        .param("after",after).param("limit",limit)
         .param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
         .query((r,i)->{
           var item=JSON.createObjectNode().put("name",Objects.toString(r.getString(4),"Pubblicazione"));
@@ -73,8 +105,6 @@ final class CsvVersionDestinations {
               .put("visibleRows",r.getLong(6));
           return new Entry(source,item);
         }).list();
-    for(var entry:entries) if(allowed(actor,entry.source())) out.add(entry.item());
-    return out;
   }
 
   /** Recheck a selection with the generation freshly attested by UDP for this publication. */

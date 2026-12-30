@@ -14,7 +14,16 @@ final class ThsAssets {
       "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js", "recoveries.js");
 
   static byte[] read(String name) throws IOException {
+    return read(name,false);
+  }
+
+  static byte[] read(String name,boolean csvVersion) throws IOException {
     byte[] body = new ClassPathResource("ths/" + name).getContentAsByteArray();
+    if("workflow-review.js".equals(name) && !csvVersion) {
+      var charset=java.nio.charset.StandardCharsets.UTF_8;
+      body=new String(body,charset).replaceAll("(?ms)^  // BEGIN CSV VERSION.*?^  // END CSV VERSION\\r?\\n","")
+          .getBytes(charset);
+    }
     if (PAGE_SCRIPTS.contains(name)) return join(read("session.js"),body);
     if ("session.js".equals(name))
       return join(new ClassPathResource("ths/transport.js").getContentAsByteArray(),body);
