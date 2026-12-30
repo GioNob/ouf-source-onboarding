@@ -53,6 +53,8 @@ public class PermissionThsSecurity {
   private boolean openData;
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
   private boolean codelistDoubts;
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.references.enabled:false}")
+  private boolean references;
   static final String PUBLISHED_TOKEN=PermissionThsSecurity.class.getName()+".publishedToken";
   static final String RECOVERY_TOKEN=PermissionThsSecurity.class.getName()+".recoveryToken";
   static final String CLIENT = "ouf-ths";
@@ -124,6 +126,7 @@ public class PermissionThsSecurity {
         "/oauth2/**","/login/oauth2/**"));
     if (publishedData) paths.add("/trusted-human/published-data/**");
     if (codelistDoubts) paths.add("/trusted-human/codelist-doubts/**");
+    if (references) paths.add("/trusted-human/reference-doubts/**");
     http.securityMatcher(paths.toArray(String[]::new));
     http.authorizeHttpRequests(a -> a.requestMatchers("/oauth2/**","/login/oauth2/**").permitAll().anyRequest().authenticated());
     var resolver = new DefaultOAuth2AuthorizationRequestResolver(registrations,"/oauth2/authorization");
@@ -219,7 +222,7 @@ public class PermissionThsSecurity {
           }
           r.setAttribute(ServletAuthorization.TRUSTED_PRINCIPAL, principal);
           r.setAttribute("ouf.permissionThsSession", Boolean.TRUE);
-          if(r.getRequestURI().contains("/csv-version/"))
+          if(r.getRequestURI().contains("/csv-version/") || r.getRequestURI().contains("/references"))
             r.setAttribute(RowCsvVersionThsApi.REVIEWER,new it.comune.trieste.ouf.onboarding.application.CsvHuman.Reviewer(
                 principal.context(),client.getClientRegistration().getClientId(),client.getAccessToken().getExpiresAt()));
           if (r.getRequestURI().startsWith(r.getContextPath()+RecoveriesThs.PATH+"/api/"))

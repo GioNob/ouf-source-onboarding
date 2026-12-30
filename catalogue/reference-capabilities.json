@@ -1,0 +1,57 @@
+[
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "reference.doubt.read",
+      "operation": "READ",
+      "requiredScope": "reference.doubt.read",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "reference.doubt.decide",
+      "operation": "COMMAND",
+      "requiredScope": "reference.doubt.decide",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.onboarding.references.preview",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.onboarding.references.preview",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.onboarding.references.write",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.udp.onboarding.references.write",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.reference-definition.read",
+      "operation": "READ",
+      "requiredScope": "ouf.semantic.reference-definition.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  }
+]

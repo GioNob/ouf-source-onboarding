@@ -3975,6 +3975,7 @@
       return;
     }
     if (card.fileExpiry) element('p',card.fileExpiry.note,article).className = card.fileExpiry.phase === 'NOTICE' ? 'warnings' : '';
+    /* references */ if (!semantic && card.csvPractice && card.status==='CREATED' && globalThis.ReferenceReview) ReferenceReview.mount(article,response);
     if (card.csvPractice) csvOutcome(card,article,response);
     const replacement=card.csvPractice && card.listVersion ? listVersion(card,article) : null;
   // BEGIN CSV VERSION

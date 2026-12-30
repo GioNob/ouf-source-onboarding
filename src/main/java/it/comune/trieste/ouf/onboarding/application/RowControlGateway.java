@@ -63,6 +63,18 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   static final String OPEN_DATA="OPEN_DATA";
   /** The comparison of a new version with what is published. Optional like CUSTODY: it comes before any approval. */
   static final String VERSION="CSV_VERSION";
+  static final String REFERENCES="REFERENCES", PREVIEW="REFERENCE_PREVIEW", DEFINITION="REFERENCE_DEFINITION";
+  private static final Set<String> REFERENCE_ROUTES=Set.of(REFERENCES,PREVIEW,DEFINITION);
+  @Value("${ouf.onboarding.references.enabled:false}") private boolean references;
+
+  ObjectNode reference(String tenant,String source,String operation,ObjectNode body,boolean lookup,
+      java.util.function.BooleanSupplier valid,java.util.function.BiFunction<byte[],String,String> delegation) {
+    require(references && REFERENCE_ROUTES.contains(operation) && (!lookup || REFERENCES.equals(operation))
+        && (delegation!=null)==(!lookup && !DEFINITION.equals(operation)),"ROW_ROUTE");
+    var route=resolve(new Key(tenant,source,"ONBOARDING",DEFINITION.equals(operation)?"SEMANTIC":"UDP",operation));
+    require(route.template,"ROW_ROUTE");
+    return send(route,lookup?route.lookup:route.post,null,body,lookup?4096:1<<20,1<<20,valid,delegation);
+  }
 
   /** The answer of UDP, also when it closes the comparison. A refusal keeps the code of the contract. */
   ObjectNode version(String tenant,String source,String operation,ObjectNode body) {
@@ -161,7 +173,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   private static boolean load(Key k) {
-    return "$CSV".equals(k.source) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA,VERSION,QUARANTINE).contains(k.operation);
+    return "$CSV".equals(k.source) && !REFERENCE_ROUTES.contains(k.operation) && !Set.of(CUSTODY,VISIBILITY,OPEN_DATA,VERSION,QUARANTINE).contains(k.operation);
   }
 
   // Local sizing and configuration binding only. Dispatch always rechecks approval in begin().
@@ -500,6 +512,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       index++;
       try {
         require(item.isObject(),"ROW_ROUTE");
+        if(!references && REFERENCE_ROUTES.contains(item.path("operation").asText())) continue;
         if(!openData && OPEN_DATA.equals(item.path("operation").asText())) continue;
         for (String field:List.of("tenant","sourceId","producer","recipient","operation","url","clientId",
             "sslBundle","tokenFile","scope"))
@@ -519,7 +532,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         } else require(!key.source.startsWith("$") && !CUSTODY.equals(operation),"sourceId deve essere $CSV o una fonte API");
         var post=endpoint(item.get("url").asText());
         boolean preflight="PREFLIGHT".equals(operation);
-        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY,VERSION,QUARANTINE).contains(operation);
+        boolean direct=preflight || Set.of("CHECK","DISTINCT","INSTALLED","HEAD",CUSTODY,VERSION,QUARANTINE,DEFINITION,PREVIEW).contains(operation);
         var lookup=direct?null:endpoint(item.required("lookupUrl").asText());
         boolean negotiable=item.has("exchangeUrl");
         require(!negotiable || preflight || "CHECK".equals(operation),"ROW_ROUTE");
@@ -614,6 +627,17 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
   }
 
   static void validate(Key key,URI post,URI lookup,String scope) {
+    if(REFERENCE_ROUTES.contains(key.operation)) {
+      boolean semantic=DEFINITION.equals(key.operation),preview=PREVIEW.equals(key.operation);
+      var path=semantic?"/api/internal/v1/semantic/reference-definitions/read":
+          "/api/internal/v1/udp/row-model/onboarding/references"+(preview?"/preview":"");
+      require("$CSV".equals(key.source) && "ONBOARDING".equals(key.producer)
+          && (semantic?"SEMANTIC":"UDP").equals(key.recipient) && path.equals(post.getRawPath())
+          && post.getRawQuery()==null && post.getRawFragment()==null && post.getRawUserInfo()==null
+          && Objects.equals(lookup,semantic || preview?null:URI.create(post+"/lookup"))
+          && (semantic?"ouf.semantic.reference-definition.read":"ouf.udp.onboarding.references."+(preview?"preview":"write")).equals(scope),"ROW_ROUTE");
+      return;
+    }
     require(Set.of("INGESTION_RUNTIME","UDP").contains(key.recipient),"ROW_ROUTE");
     String to="UDP".equals(key.recipient)?"udp":"ingestion";
     String from=Set.of("MAPPING_READ","DECISION").contains(key.operation)?"AUTHORIZATION":"ONBOARDING";
@@ -995,6 +1019,16 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
         var retry=response.headers().allValues("Retry-After");
         boolean noStore=periodic && response.headers().allValues("Cache-Control").stream()
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
+        if(REFERENCE_ROUTES.contains(route.key.operation) && status!=200) {
+          if(RowRetry.temporary(status) || status==202) throw new RowDelivery.Transient(RowRetry.hint(retry),status);
+          if(status==401 || status==403) throw new SecurityException();
+          throw new IllegalArgumentException(switch(status) {
+            case 409 -> "REFERENCE_VERSION_CONFLICT";
+            case 412 -> "REFERENCE_PREVIEW_CHANGED";
+            case 422 -> "REFERENCE_DEFINITION_INVALID";
+            default -> "REFERENCE_ARGUMENTS";
+          });
+        }
         if(delegation!=null) {
           if(status==401 || status==403) throw new SecurityException();
           if(status==202) throw new CsvComparisons.Wait("CSV_PAGE_PENDING",Duration.ofSeconds(RowRetry.hint(retry)));
@@ -1034,7 +1068,7 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       Thread.currentThread().interrupt();
       throw new RowDelivery.Transient(0);
     } catch (IOException | ExecutionException invalid) {
-      if(VERSION.equals(route.key.operation)) throw new RowDelivery.Transient(0);
+      if(VERSION.equals(route.key.operation) || REFERENCE_ROUTES.contains(route.key.operation)) throw new RowDelivery.Transient(0);
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
       if (RowRetry.interruptedTransport(invalid)) throw new RowDelivery.Transient(0);
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {

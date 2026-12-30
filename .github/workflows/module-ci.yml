@@ -95,7 +95,8 @@ jobs:
           import xml.etree.ElementTree as ET
           from scripts.ci.surefire_shards import shards
           parts = shards(Path("src/test/java"))
-          for name in ("RowCsvHumanTest", "RowCsvVersionThsApiTest", "RowCsvComparisonTest", "RowCsvUpdateTest", "RowCsvVersionTest"):
+          for name in ("RowCsvHumanTest", "RowCsvVersionThsApiTest", "RowCsvComparisonTest", "RowCsvUpdateTest", "RowCsvVersionTest",
+                       "ReferenceBindingTest", "ReferenceReviewTest", "ReferenceDoubtsTest", "ReferenceThsApiTest", "ReferencePostgresTest"):
               [(part, cls)] = [(i, c) for i, group in enumerate(parts, 1) for c in group if c.endswith("." + name)]
               if part == int(sys.argv[1]):
                   suite = ET.parse(f"target/surefire-reports/TEST-{cls}.xml").getroot()
