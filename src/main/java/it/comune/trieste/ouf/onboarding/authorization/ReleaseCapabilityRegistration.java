@@ -37,6 +37,8 @@ public class ReleaseCapabilityRegistration {
     private boolean openData;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
     private boolean codelistDoubts;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.references.enabled:false}")
+    private boolean references;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.certificate-settings.enabled:false}")
     private boolean certificateSettings;
     @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-staging-cleanup-enabled:false}")
@@ -56,6 +58,7 @@ public class ReleaseCapabilityRegistration {
         if (rowModel && v2) catalogues.add("catalogue/quarantine-reminder-capabilities.json");
         if (rowModel && v2 && openData) catalogues.add("catalogue/open-data-capabilities.json");
         if (codelistDoubts) catalogues.add(CODELIST_DOUBTS);
+        if (rowModel && v2 && references) catalogues.add("catalogue/reference-capabilities.json");
         if (certificateSettings) catalogues.add("catalogue/certificate-settings-capabilities.json");
         if (stagingCleanup) catalogues.add(ORIGINAL_CUSTODY);
         for (String catalogue : catalogues) {

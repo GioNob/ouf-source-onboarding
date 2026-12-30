@@ -11,18 +11,29 @@ import org.springframework.core.io.ClassPathResource;
 final class ThsAssets {
   static final Set<String> PAGE_SCRIPTS = Set.of("source-api-credential.js","workflow-review.js","r2f.js", "permissions.js",
       "managed-file-picker.js", "profile-recovery.js", "resolution.js", "ingestion-run-recovery.js", "table-review.js",
-      "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js", "recoveries.js");
+      "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js", "recoveries.js", "reference-doubts.js");
 
   static byte[] read(String name) throws IOException {
     return read(name,false);
   }
 
   static byte[] read(String name,boolean csvVersion) throws IOException {
+    return read(name,csvVersion,false);
+  }
+
+  static byte[] read(String name,boolean csvVersion,boolean references) throws IOException {
     byte[] body = new ClassPathResource("ths/" + name).getContentAsByteArray();
     if("workflow-review.js".equals(name) && !csvVersion) {
       var charset=java.nio.charset.StandardCharsets.UTF_8;
       body=new String(body,charset).replaceAll("(?ms)^  // BEGIN CSV VERSION.*?^  // END CSV VERSION\\r?\\n","")
           .getBytes(charset);
+    }
+    if("workflow-review.js".equals(name)) {
+      if(references) body=join(read("references.js"),body);
+      else {
+        var utf8=java.nio.charset.StandardCharsets.UTF_8;
+        body=new String(body,utf8).replaceAll("(?m)^    /[*] references [*]/[^\\r\\n]*\\r?\\n","").getBytes(utf8);
+      }
     }
     if (PAGE_SCRIPTS.contains(name)) return join(read("session.js"),body);
     if ("session.js".equals(name))

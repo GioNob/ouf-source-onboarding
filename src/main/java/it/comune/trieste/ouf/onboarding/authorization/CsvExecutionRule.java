@@ -19,6 +19,9 @@ public final class CsvExecutionRule extends CsvRule {
   private final ObjectProvider<Clients> clients;
   @Value("${ouf.onboarding.open-data.enabled:false}") private boolean openData;
   private static final List<String> REMINDERS=List.of("ouf.ingestion.onboarding.quarantines.read","ouf.udp.lot.onboarding.quarantine.read");
+  @Value("${ouf.onboarding.references.enabled:false}") private boolean references;
+  private static final List<String> REFERENCES=List.of("ouf.udp.onboarding.references.preview",
+      "ouf.udp.onboarding.references.write","ouf.semantic.reference-definition.read");
   private static final List<String> OUTBOUND=List.of(
       "ouf.ingestion.lot-preflight.write",
       "ouf.ingestion.mapping.check",
@@ -105,7 +108,7 @@ public final class CsvExecutionRule extends CsvRule {
         else if(!free.isEmpty()) slots.add(new Slot(role,n,free.removeFirst()));
       }
     }
-    return compile(target,start,end,slots,openData);
+    return compile(target,start,end,slots,openData,references);
   }
 
   // A running replica validates the approved slots, never its local rotation candidates.
@@ -120,14 +123,15 @@ public final class CsvExecutionRule extends CsvRule {
     var first=actual.getFirst();
     // Turning publication on or off must not stop the ordinary files until someone approves the rule again.
     boolean internet=actual.stream().anyMatch(g->INTERNET.equals(g.capabilityId()));
-    var expected=compile(target,first.validFrom(),first.validUntil(),slots,internet);
+    var expected=compile(target,first.validFrom(),first.validUntil(),slots,internet,
+        actual.stream().anyMatch(g->REFERENCES.contains(g.capabilityId())));
     // A prior approval remains valid for loads, without granting either new read.
     if(actual.stream().noneMatch(g->REMINDERS.contains(g.capabilityId())))
       expected=expected.stream().filter(g->!REMINDERS.contains(g.capabilityId())).toList();
     return actual.size()==expected.size() && new HashSet<>(actual).equals(new HashSet<>(expected));
   }
 
-  private List<Grant> compile(String target,Instant start,Instant end,List<Slot> slots,boolean internet) {
+  private List<Grant> compile(String target,Instant start,Instant end,List<Slot> slots,boolean internet,boolean links) {
     if(!enabled || tenant.isBlank() || !tenant.equals(target)) throw new SecurityException();
     var routes=clients.getIfAvailable();
     if(routes==null) throw new SecurityException();
@@ -150,6 +154,7 @@ public final class CsvExecutionRule extends CsvRule {
     }
     // Last: the first grant is the template of the request, which must not depend on an optional function.
     if(internet) grants.add(member(prefix(tenant)+"onboarding:"+INTERNET,onboarding,INTERNET,start,end));
+    if(links) for(String cap:REFERENCES) grants.add(member(prefix(tenant)+"onboarding:"+cap,onboarding,cap,start,end));
     return List.copyOf(grants);
   }
 

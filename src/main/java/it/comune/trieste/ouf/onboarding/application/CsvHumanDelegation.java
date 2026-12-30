@@ -16,7 +16,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name="ouf.onboarding.row-model.csv-version-enabled",havingValue="true")
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression(
+    "${ouf.onboarding.row-model.csv-version-enabled:false} or ${ouf.onboarding.references.enabled:false}")
 final class CsvHumanDelegation implements Configured.Owner {
   static final String PATH="/api/internal/v1/udp/csv-version/differences";
   static final String DOMAIN="ouf-onboarding-human-delegation-v1.";
@@ -36,6 +37,27 @@ final class CsvHumanDelegation implements Configured.Owner {
   public List<Configured<?>> configured() { return key==null?List.of():List.of(key); }
 
   String sign(CsvHuman.Reviewer human,JsonNode start,ObjectNode query,byte[] bytes,String workload) {
+    var binding=JSON.createObjectNode();
+    for(String k:List.of("sourceId","practiceRef","revision")) binding.set(k,start.required(k));
+    for(String k:List.of("comparisonRef","comparisonHash")) binding.set(k,query.required(k));
+    return sign(human,start,query,bytes,workload,PATH,ManagedOnboardingReviewService.PREPARE,binding);
+  }
+
+  String reference(CsvHuman.Reviewer human,ObjectNode query,byte[] bytes,String workload,boolean preview) {
+    var start=query.required("binding");
+    var binding=JSON.createObjectNode();
+    for(String k:List.of("sourceId","practiceRef","revision","ruleId")) binding.set(k,start.required(k));
+    if(preview) binding.set("configurationHash",start.required("configurationHash"));
+    else {
+      binding.set("expectedVersion",start.required("expectedVersion"));
+      for(String k:List.of("decisionRef","previewHash")) binding.set(k,query.required(k));
+    }
+    return sign(human,start,query,bytes,workload,"/api/internal/v1/udp/row-model/onboarding/references"+(preview?"/preview":""),
+        preview?ManagedOnboardingReviewService.PREPARE:RowModelService.REVIEW,binding);
+  }
+
+  private String sign(CsvHuman.Reviewer human,JsonNode start,ObjectNode query,byte[] bytes,String workload,
+                      String path,String capability,ObjectNode binding) {
     if(key==null || audience.isBlank()) throw new SecurityException();
     human.active();
     var actor=human.actor();
@@ -51,15 +73,13 @@ final class CsvHumanDelegation implements Configured.Owner {
     if(expiry<=now) throw new SecurityException();
     try {
       var doc=JSON.createObjectNode().put("v",1).put("purpose","onboarding-human-delegation").put("method","POST")
-          .put("path",PATH).put("bodyHash",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))
-          .put("capability",ManagedOnboardingReviewService.PREPARE).put("iat",now).put("exp",expiry)
+          .put("path",path).put("bodyHash",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))
+          .put("capability",capability).put("iat",now).put("exp",expiry)
           .put("issuer",actor.issuer()).put("audience",audience).put("workload",workload)
           .put("subject",actor.subjectId()).put("tenant",actor.tenantId()).put("client",human.client())
           .put("acr",actor.authenticationContextRef()).put("roles",String.join(" ",roles)).put("scope",scope)
           .put("requestHash",hash(query).substring(7)).put("correlationId",UUID.randomUUID().toString());
-      var binding=doc.putObject("binding");
-      for(String k:List.of("sourceId","practiceRef","revision")) binding.set(k,start.required(k));
-      for(String k:List.of("comparisonRef","comparisonHash")) binding.set(k,query.required(k));
+      doc.set("binding",binding);
       var encoder=Base64.getUrlEncoder().withoutPadding();
       String payload=encoder.encodeToString(canonical(doc).getBytes(StandardCharsets.UTF_8));
       var mac=Mac.getInstance("HmacSHA256");

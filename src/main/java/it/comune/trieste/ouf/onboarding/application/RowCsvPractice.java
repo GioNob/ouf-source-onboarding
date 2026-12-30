@@ -3684,6 +3684,25 @@ public class RowCsvPractice {
     if (!reviewer(actor,id).sourceId().equals(source)) throw new SecurityException();
   }
 
+  void referenceAuthority(PrincipalContext actor,String source) {
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null) throw new SecurityException();
+    authorize(actor,READ,source,"READ");
+    authorize(actor,PREPARE,source,"COMMAND");
+    authorize(actor,RowModelService.REVIEW,source,"COMMAND");
+  }
+
+  ReferenceReview.Card referenceCard(PrincipalContext actor,UUID id,boolean lock) {
+    var h=lock?head(actor.tenantId(),id,true):reviewer(actor,id);
+    h.owner(actor);
+    referenceAuthority(actor,h.sourceId());
+    if(h.phase()!=Phase.IN_REVIEW || h.expired() || h.withdrawn() || h.challenge()==null ||
+        !"CREATED".equals(h.challengeStatus()) || h.model()==null) throw staleCard();
+    mandate(h,h.batch());
+    if(CsvVersions.replaces(h.opening())) versions.current(owner(h),h.opening());
+    return new ReferenceReview.Card(id,h.tenant(),h.sourceId(),h.version(),h.revision(),configuration(h),h.expiresAt(),
+        h.model(),h.opening(),binding->readFile(h,bytes->ReferenceReview.samples(h.model(),bytes,h.choices(),h.rowsHash(),binding)));
+  }
+
   private Head reviewer(PrincipalContext actor,UUID id) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     db.sql("select asset_id from ouf_onboarding.csv_practice where practice_id=:p and tenant_id=:t and issuer=:i and subject_id=:s")
