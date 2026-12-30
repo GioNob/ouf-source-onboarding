@@ -3238,7 +3238,7 @@ public class RowCsvPractice {
   private ObjectNode savedProposals(Head h) {
     return document(db.sql("""
         select codelist_proposals from ouf_onboarding.csv_revision where practice_id=:p and revision=:r
-        """).param("p",h.id()).param("r",h.revision()).query(String.class).single());
+        """).param("p",h.id()).param("r",h.revision()).query((r,i)->Optional.ofNullable(r.getString(1))).single().orElse(null)); // No vocabulary, no proposals.
   }
 
   private String proposalHash(Head h) {
