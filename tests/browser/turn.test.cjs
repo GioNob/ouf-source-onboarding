@@ -188,7 +188,16 @@ test('un controllo ancora in corso dopo 48 ore mantiene il passo lento alla riap
 test('ogni pagina THS elimina il contenuto su diniego anche con una risposta tardiva',async()=>{
   const fs=require('node:fs');
   const files=fs.readdirSync('src/main/resources/ths');
-  const pages=files.filter(f=>f.endsWith('.js') && !['session.js','transport.js','reload.js'].includes(f));
+  // references.js is a fragment the owner joins into workflow-review.js: it must rely on that page's session.
+  const fragments=['references.js'];
+  const pages=files.filter(f=>f.endsWith('.js') && !['session.js','transport.js','reload.js',...fragments].includes(f));
+  for(const name of fragments) {
+    assert.doesNotMatch(asset(name).toString(),/(?<!ThsSession\.)\bfetch\s*\(|XMLHttpRequest|sendBeacon/,name);
+    const composed=asset('workflow-review.js',{references:true}).toString();
+    assert.ok(composed.startsWith(asset('session.js').toString()),name);
+    assert.ok(composed.includes(asset(name).toString()),name);
+    assert.ok(!asset('workflow-review.js').toString().includes(asset(name).toString()),name);
+  }
   for(const html of files.filter(f=>f.endsWith('.html') && f!=='open-data.html')) {
     const page=asset(html).toString();
     assert.match(page,/<main[ >]/,html);
