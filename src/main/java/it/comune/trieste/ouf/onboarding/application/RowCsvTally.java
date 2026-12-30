@@ -61,8 +61,9 @@ final class RowCsvTally {
   void accept(int ordinal,CSVRecord row,boolean readable) {
     rows=ordinal;
     require(CsvLimits.readable(rows,header.size()),"CSV_COUNTS");
+    readable=readable && !RowCsv.exceedsPage(row,header,ordinal);
     for (int i=0;i<header.size();i++) {
-      var value=readable?row.get(i):"";
+      var value=readable?RowCsv.delivered(row.get(i)):"";
       readers.get(i).accept(value);
       packed.add(value);
     }
@@ -97,7 +98,7 @@ final class RowCsvTally {
     return Optional.ofNullable(out[0]);
   }
 
-  // Exact historical frequencies require the original lexemes. Bound the scratch
+  // Exact frequencies require the delivered lexemes. Bound the scratch
   // space by the bytes and cells of the file instead of retaining a JSON entry per
   // distinct cell across the entire table. Only one column is expanded at a time.
   private static final class FrequencyBuffer {

@@ -61,11 +61,12 @@ final class CsvFormatAdapter implements ManagedFileFormatAdapter {
           isolated.add(new Isolation(record.getRecordNumber()+1,reason.name(),null,null));
           out++;continue;
         }
+        boolean tooWide=RowCsv.exceedsPage(record,headers,rows);
         Map<String,String> example=sample.size()<5?new LinkedHashMap<>():null;
         for(int c=0;c<headers.size();c++) {
           String raw=record.get(c);
           maxCellChars=Math.max(maxCellChars,raw.length());
-          String value=CellWhitespace.trim(raw);
+          String value=tooWide?"":CellWhitespace.trim(RowCsv.delivered(raw));
           if(value.isEmpty())nullable[c]=true;
           else {
             present[c]++;

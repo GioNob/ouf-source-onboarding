@@ -233,7 +233,12 @@ final class RowCsvRows {
    * @param unreadable for each row the reason of its text, or null
    */
   static RowCsvRows classify(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
-    return new Reading(basis,cells,unreadable,choices).rows();
+    return classify(basis,cells,unreadable,choices,Map.of());
+  }
+
+  static RowCsvRows classify(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices,
+                             Map<Integer,Map<String,String>> masked) {
+    return new Reading(basis,cells,unreadable,choices,masked).rows();
   }
 
   private static final class Reading {
@@ -287,7 +292,12 @@ final class RowCsvRows {
     private boolean minimal=true;
     private Relations relations=Relations.NONE;
 
-    Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices) {
+    // Private evidence for exact row comparisons only, never for keys or published hashes.
+    private final Map<Integer,Map<String,String>> masked;
+
+    Reading(JsonNode basis,Map<String,ArrayNode> cells,List<Code> unreadable,RowCsvChoices choices,
+            Map<Integer,Map<String,String>> masked) {
+      this.masked=masked;
       this.basis=basis;
       numbered=RowCsvNumbers.numbered(basis);
       plan=basis.path("plan");
@@ -535,6 +545,7 @@ final class RowCsvRows {
 
     private boolean identical(List<Integer> same) {
       int first=same.getFirst();
+      for (int i:same) if (!Objects.equals(masked.get(i),masked.get(first))) return false;
       for (var column:cells.values()) for (int i:same) if (!column.get(i).equals(column.get(first))) return false;
       return true;
     }

@@ -8,6 +8,7 @@ import java.util.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVRecord;
 
 /** Parse only a content-addressed, authorized managed unit. Never use an API source as evidence. */
 final class RowCsv {
@@ -26,9 +27,9 @@ final class RowCsv {
         for (var row:parser) {
           rows=parser.count();
           require(CsvLimits.readable(rows,header.size()),"CSV_COUNTS");
-          if (RowCsvRows.unreadable(row,header)!=null) continue;
+          if (RowCsvRows.unreadable(row,header)!=null || exceedsPage(row,header,rows)) continue;
           for (var field:header) {
-            var value=row.get(field);
+            var value=delivered(row.get(field));
             if (!value.isEmpty()) {
               var freq=counts.get(field);
               freq.put(value,freq.path(value).asInt()+1);
@@ -210,6 +211,7 @@ final class RowCsv {
         }
         var header=parser.getHeaderNames();
         var unreadable=new ArrayList<RowCsvRows.Code>();
+        var masked=new HashMap<Integer,Map<String,String>>();
         int rows=0;
         require(observed.path("rowCount").isInt() && observed.get("rowCount").intValue()>0,"CSV_COUNTS");
         int expectedRows=observed.get("rowCount").intValue();
@@ -217,16 +219,22 @@ final class RowCsv {
           rows=parser.count();
           require(rows<=expectedRows && CsvLimits.readable(rows,cells.size()),"CSV_COUNTS");
           var reason=RowCsvRows.unreadable(row,header);
-          unreadable.add(reason);
+          boolean tooWide=reason==null && exceedsPage(row,header,rows);
+          unreadable.add(tooWide && !choices.notRecords().contains(rows-1)?RowCsvRows.Code.NO_GROUP:reason);
           var included=JSON.createObjectNode();
           for (var column:cells.entrySet()) {
-            var value=reason==null?row.get(column.getKey()):"";
+            var raw=reason==null?row.get(column.getKey()):"";
+            var value=tooWide?"":delivered(raw);
+            boolean oversized=raw.length()>MAX_CELL_CHARS;
+            if (oversized) masked.computeIfAbsent(rows-1,k->new HashMap<>())
+                .put(column.getKey(),digest(raw.getBytes(StandardCharsets.UTF_8)));
             if (verifyReaders) readers.get(column.getKey()).accept(value);
             JsonNode cell=value.isEmpty()?NullNode.instance:TextNode.valueOf(value);
             column.getValue().add(cell);
             if (columns.has(column.getKey())) {
               // Ingestion hashes a typed marker. Neither a missing cell nor literal JSON is that marker.
-              if (value.length()>MAX_CELL_CHARS) included.putObject(column.getKey()).put("cellType","OVERSIZED_TEXT");
+              if (oversized) included.putObject(column.getKey()).put("cellType","OVERSIZED_TEXT");
+              else if (tooWide && !raw.isEmpty()) included.put(column.getKey(),raw);
               else included.set(column.getKey(),cell);
             }
           }
@@ -251,25 +259,7 @@ final class RowCsv {
               && expected.path("distinctCount").isInt() && expected.get("distinctCount").intValue()==freq.size()
               && hash(freq).equals(expected.required("frequenciesHash").asText()),"CSV_FREQUENCIES");
         }
-        // The profile counts original values. Classification and conversion see oversized cells as absent.
-        long overhead=256+size(projection.required("header"))+8L*columns.size();
-        for (int i=0;i<rows;i++) {
-          long upper=overhead;
-          for (var column:columns) {
-            var value=column.get(i).textValue();
-            if (value==null) continue;
-            if (value.length()>MAX_CELL_CHARS) ((ArrayNode)column).set(i,NullNode.instance);
-            else upper+=6L*value.length();
-          }
-          if (upper<=MAX_BYTES) continue;
-          try { page(basis,columns,hash(src),i,1,MAX_BYTES); }
-          catch (IllegalArgumentException failure) {
-            if (!"ROW_SIZE".equals(failure.getMessage())) throw failure;
-            if (!choices.notRecords().contains(i)) unreadable.set(i,RowCsvRows.Code.NO_GROUP);
-            for (var column:columns) ((ArrayNode)column).set(i,NullNode.instance);
-          }
-        }
-        var judged=RowCsvRows.classify(basis,cells,unreadable,choices);
+        var judged=RowCsvRows.classify(basis,cells,unreadable,choices,masked);
         asset.set("rowGroups",judged.outcome());
         return new Frozen(columns,asset,judged.minimal(),judged);
       }
@@ -280,6 +270,35 @@ final class RowCsv {
 
   /** What bounds a page is its size in bytes: a page of rows that is too large is halved. */
   static final int PAGE_ROWS=32768, MAX_CELL_CHARS=1_000_000;
+
+  /** Empty text is the CSV representation of a null in the evidence page. */
+  static String delivered(String raw) {
+    return raw.length()>MAX_CELL_CHARS?"":raw;
+  }
+
+  // Before selection, reserve a single-row page for every field and the optional record exclusion.
+  static boolean exceedsPage(CSVRecord row,List<String> header,int ordinal) {
+    long upper=256+10L*header.size();
+    for (int i=0;i<header.size();i++)
+      upper+=6L*(header.get(i).length()+delivered(row.get(i)).length());
+    if (upper<=MAX_BYTES) return false;
+    var page=pageHeader(digest(new byte[0]),ordinal-1);
+    page.withArray("notRecords").add(ordinal-1);
+    if (Integer.toString(ordinal).length()>"null".length()) page.put("nextOffset",ordinal);
+    else page.putNull("nextOffset");
+    var columns=page.putObject("columns");
+    for (int i=0;i<header.size();i++) {
+      var value=delivered(row.get(i));
+      columns.putArray(header.get(i)).add(value.isEmpty()?NullNode.instance:TextNode.valueOf(value));
+    }
+    return size(page)>MAX_BYTES;
+  }
+
+  private static ObjectNode pageHeader(String digest,int offset) {
+    var page=JSON.createObjectNode().put("profileHash",digest).put("offset",offset);
+    page.putArray("notRecords");
+    return page;
+  }
 
   static ObjectNode page(JsonNode basis,JsonNode columns,String digest,int offset,int limit) {
     return page(basis,columns,digest,offset,limit,MAX_BYTES);
@@ -308,9 +327,9 @@ final class RowCsv {
     long count=basis.at("/source/observed/rowCount").asLong();
     require(offset<count || count==0 && offset==0,"ROW_PAGE");
     int end=(int)Math.min(count,offset+(long)Math.min(limit,PAGE_ROWS));
-    var page=JSON.createObjectNode().put("profileHash",digest).put("offset",offset);
+    var page=pageHeader(digest,offset);
     // Global ordinals within this page. The source, cells and their hashes stay intact.
-    var excluded=page.putArray("notRecords");
+    var excluded=page.withArray("notRecords");
     for (int i=offset;i<end;i++) if (cells.notRecord(i)) excluded.add(i);
     var slice=page.putObject("columns");
     boolean controlled=RowV2.columnPolicy(basis);

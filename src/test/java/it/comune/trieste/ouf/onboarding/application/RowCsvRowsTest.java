@@ -84,6 +84,61 @@ class RowCsvRowsTest {
     }
   }
 
+  @Test void frequenciesMatchDeliveredCells() {
+    var huge="x".repeat(RowCsv.MAX_CELL_CHARS);
+    var csv="id,a\n1,"+huge+"a\n1,"+huge+"b\n2,42\n3,42\n4,\n";
+    var basis=basis(csv,",","id");
+    var source=basis.get("source");
+    var frozen=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    var page=RowCsv.page(basis,frozen.columns(),hash(source),0,5);
+    var freq=JSON.createObjectNode();
+    for (var cell:page.at("/columns/a")) if (!cell.isNull())
+      freq.put(cell.textValue(),freq.path(cell.textValue()).asInt()+1);
+    assertThat(freq).isEqualTo(JSON.createObjectNode().put("42",2));
+    var stats=source.at("/observed/columns/a");
+    assertThat(stats.path("frequenciesHash").asText()).isEqualTo(hash(freq));
+    assertThat(stats.path("nullCount").asInt()).isEqualTo(3);
+    assertThat(stats.path("distinctCount").asInt()).isOne();
+    var proofs=RowCsv.prove("fixture",source.get("unitProfileRef"),"projection-1",",",bytes(csv),RowCsvReaderProofs.V1);
+    assertThat(proofs.source()).isEqualTo(source);
+    assertThat(proofs.full().at("/columns/1/nullCount").asInt()).isEqualTo(3);
+    assertThat(proofs.full().at("/columns/1/INTEGER_V1/validCount").asInt()).isEqualTo(2);
+    var values=new RowCsvValues(source,bytes(csv)).page(0).at("/columns/1");
+    assertThat(values.path("empty").asInt()).isEqualTo(3);
+    assertThat(values.path("values")).isEqualTo(JSON.valueToTree(List.of(List.of("42",2))));
+    var tally=new RowCsvTally(proofs.contract(),bytes(csv).length);
+    var profile=new CsvFormatAdapter().countedProfile(bytes(csv),tally);
+    assertThat(profile.columns().get(1).dataType()).isEqualTo("LONG");
+    assertThat(profile.columns().get(1).distinctValues()).isOne();
+    assertThat(tally.finish(RowCsv.digest(bytes(csv))).stats().get(1).frequencies()).isEqualTo(hash(freq));
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all","all","all");
+  }
+
+  @Test void differentOversizedValuesNeverProveIdenticalRows() {
+    var huge="x".repeat(RowCsv.MAX_CELL_CHARS);
+    var csv="id,a\n1,"+huge+"a\n1,"+huge+"b\n2,ok\n";
+    var basis=basis(csv,",","id");
+    var guaranteed=new RowCsvChoices(new TreeSet<>(),Set.of(List.of("id")));
+    for (var action:List.of("INCLUDE","EXCLUDE")) {
+      basis.withObject("/plan/leaves/1").put("action",action);
+      var frozen=RowCsv.freeze(basis,bytes(csv),guaranteed);
+      assertThat(frozen.rows().twins()).isEmpty();
+      assertThat(RowCsvFiles.outcome(frozen)).containsExactly("!KEY_REPEATED","!KEY_REPEATED","all");
+    }
+  }
+
+  @Test void oversizedKeysAreMissingAndDoNotCollide() {
+    var limit="x".repeat(RowCsv.MAX_CELL_CHARS);
+    var csv="id,a\n"+limit+"a,1\n"+limit+"b,2\n3,"+limit+"\n";
+    var basis=basis(csv,",","id");
+    var frozen=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
+    assertThat(RowCsvFiles.outcome(frozen)).containsExactly("!KEY_MISSING","!KEY_MISSING","all");
+    assertThat(frozen.columns().at("/a/2").textValue()).isEqualTo(limit);
+    assertThat(basis.at("/source/observed/columns/id/nullCount").asInt()).isEqualTo(2);
+    assertThat(basis.at("/source/observed/columns/id/frequenciesHash").asText())
+        .isEqualTo(hash(JSON.createObjectNode().put("3",1)));
+  }
+
   @Test void oversizedRowsStayLocal() {
     String value="x".repeat(750000);
     String csv="id,a,b,c\n1,"+String.join(",",Collections.nCopies(3,value))+"\n2,a,b,c\n";
@@ -93,6 +148,9 @@ class RowCsvRowsTest {
     assertThat(sheet.at(2,basis.get("source"),bytes(csv)).path("reason").asText()).contains("dimensione");
     var frozen=RowCsv.freeze(basis,bytes(csv),RowCsvChoices.NONE);
     assertThat(RowCsv.page(basis,frozen.columns(),hash(basis.get("source")),0,2).at("/columns/a/1").asText()).isEqualTo("a");
+    assertThat(basis.at("/source/observed/columns/a/nullCount").asInt()).isOne();
+    assertThat(basis.at("/source/observed/columns/a/frequenciesHash").asText())
+        .isEqualTo(hash(JSON.createObjectNode().put("a",1)));
     assertThat(result.getFirst()).startsWith("!");
     assertThat(result.getLast()).doesNotStartWith("!");
   }
