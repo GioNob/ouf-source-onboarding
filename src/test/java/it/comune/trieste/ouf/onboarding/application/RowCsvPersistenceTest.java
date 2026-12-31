@@ -62,10 +62,8 @@ class RowCsvPersistenceTest {
   @MockitoBean it.comune.trieste.ouf.onboarding.authorization.AuthorizationRuntimeSynchronizer synchronizer;
   private final UUID asset=UUID.randomUUID();
   private UUID profile=UUID.randomUUID();
-  private final String tenant=UUID.randomUUID().toString();
-  private final PrincipalContext user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
-      "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create",
-          "ouf.managed-source.preview"));
+  private String tenant;
+  private PrincipalContext user,human,colleague;
   private PrincipalContext mcp() {
     return new PrincipalContext("service",tenant,PrincipalContext.ActorType.SERVICE,"mcp","acr","issuer","audience",Set.of(RowCsvPractice.PIN));
   }
@@ -118,6 +116,14 @@ class RowCsvPersistenceTest {
   }
 
   @BeforeEach void profileAndOpen(TestInfo info) throws Exception {
+    tenant=info.getTags().contains("gatewayExport")?"t1":UUID.randomUUID().toString();
+    user=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,"mcp",
+        "acr","issuer","audience",Set.of(PREPARE,READ,RowModelService.REVIEW,"ouf.managed-source.onboarding.create",
+            "ouf.managed-source.preview"));
+    human=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,
+        null,"acr","issuer","audience",user.scopes());
+    colleague=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr",
+        "issuer","audience",Set.of(RowVisibility.OTHERS));
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"discoveryOffersEnabled",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",info.getTags().contains("meanings"));
@@ -755,8 +761,6 @@ class RowCsvPersistenceTest {
     return body;
   }
 
-  private final PrincipalContext human=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,
-      null,"acr","issuer","audience",user.scopes());
 
   private Map<String,Object> controlledCard() {
     var command=checkedPractice();
@@ -3280,9 +3284,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(SecurityException.class);
   }
 
-  @Test @Tag("columnAccess") @Tag("meanings")
-  void discoveryRenewalRequiresFreshEvidenceAndUnchangedConfirmation() throws Exception {
-    var data=discoveryCard(false);
+  private ObjectNode renewDiscovery(DiscoveryCard data) {
     var old=(UUID)data.review().get("challengeId");
     var prior=data.allowed().deepCopy().retain("practiceRef","ordinal","revision","operationId","classificationGeneration","evidenceHash")
         .put("contract","MeaningEvidenceV2");
@@ -3294,6 +3296,13 @@ class RowCsvPersistenceTest {
     assertThat(after.get("classificationGeneration").asInt()).isGreaterThan(prior.get("classificationGeneration").asInt());
     assertThatThrownBy(()->data.metadata().read(user,prior,true)).isInstanceOf(DomainFailure.class);
     assertThat(count("csv_discovery_meaning_command")).isOne();
+    return after;
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void discoveryRenewalRequiresFreshEvidenceAndUnchangedConfirmation() throws Exception {
+    var data=discoveryCard(false);
+    renewDiscovery(data);
     var current=db.sql("select challenge_id from ouf_onboarding.csv_review where practice_id=:p order by review_version desc limit 1")
         .param("p",scope.practiceRef()).query(UUID.class).single();
     var card=JSON.<ObjectNode>valueToTree(csv.card(human,current,scope.practiceRef()));
@@ -3312,6 +3321,68 @@ class RowCsvPersistenceTest {
     assertThat(card.at("/discoveryLexicon/columns/0/ordinal").asInt()).isEqualTo(1);
   }
 
+  // Run alone on a fresh synthetic PostgreSQL database. The Gateway reads these rows after Maven exits.
+  @Nested @Tag("columnAccess") @Tag("meanings")
+  @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="ouf.gateway.exportDir",matches=".*\\S.*")
+  class GatewayExport {
+    private Path directory() throws Exception {
+      return Files.createDirectories(Path.of(System.getProperty("ouf.gateway.exportDir")));
+    }
+    // The Gateway proof fixes this tenant. The commands keep their own: both cases reuse the same request keys.
+    @Test @Tag("gatewayExport") void exportGenerations() throws Exception { exportDiscoveryGenerations(directory()); }
+    @Test void exportCommands() throws Exception { exportDiscoveryCommands(directory()); }
+  }
+
+  private void exportDiscoveryGenerations(Path directory) throws Exception {
+    var data=discoveryCard(false);
+    var previous=data.allowed();
+    var current=renewDiscovery(data);
+
+    var rows=db.sql("""
+        select state,revision,generation,operation_id::text,evidence_hash,policy_version,lexicon_version
+        from ouf_onboarding.csv_discovery_eligibility
+        where practice_id=:p and ordinal=:o order by generation desc limit 2
+        """).param("p",scope.practiceRef()).param("o",current.required("ordinal").intValue())
+        .query((r,i)->tuple(r.getString(1),r.getInt(2),r.getInt(3),r.getString(4),r.getString(5),
+            r.getString(6),r.getString(7))).list();
+    assertThat(rows).as("Expected latest two ALLOWED csv_discovery_eligibility rows for %s",scope.practiceRef())
+        .containsExactly(discoveryTuple(current),discoveryTuple(previous));
+    Files.write(directory.resolve("documents.json"),JSON.writeValueAsBytes(List.of(previous,current)));
+  }
+
+  private void exportDiscoveryCommands(Path directory) throws Exception {
+    var data=discoveryCard(false);
+    var fixture=CsvDiscoveryOffersTest.fixture();
+    var delivery=fixture.withObject("/delivery").put("commandKey",UUID.randomUUID().toString());
+    var decision=fixture.withObject("/decision").put("commandKey",UUID.randomUUID().toString());
+    exerciseDiscoveryDelivery(data,fixture,"dismiss");
+    var command=storedDiscoveryKey(delivery,"discoveryUpdate",RowIntent.original("PROPOSE",delivery).digest());
+    var key=storedDiscoveryKey(decision,"action",hash(decision));
+    Files.writeString(directory.resolve("discovery.env"),
+        "OUF_TEST_DISCOVERY_COMMAND="+command+"\nOUF_TEST_DISCOVERY_DECISION="+key+"\n");
+  }
+
+  private org.assertj.core.groups.Tuple discoveryTuple(ObjectNode doc) {
+    assertThat(doc.required("tenant").asText()).isEqualTo("t1");
+    assertThat(doc.required("practiceRef").asText()).isEqualTo(scope.practiceRef().toString());
+    assertThat(doc.required("state").asText()).isEqualTo("ALLOWED");
+    return tuple("ALLOWED",doc.required("revision").intValue(),doc.required("classificationGeneration").intValue(),
+        doc.required("operationId").asText(),doc.required("evidenceHash").asText(),
+        doc.required("policyVersion").asText(),doc.required("lexiconVersion").asText());
+  }
+
+  private UUID storedDiscoveryKey(ObjectNode request,String field,String digest) {
+    var key=UUID.fromString(request.required("commandKey").asText());
+    var keys=db.sql("""
+        select command_key from ouf_onboarding.csv_discovery_offer
+        where command_key=:key and practice_id=:p and tenant_id=:tenant and jsonb_exists(request,:field)
+          and request=cast(:body as jsonb) and request_hash=:hash and receipt <> '{}'::jsonb
+        """).param("key",key).param("p",scope.practiceRef()).param("tenant",tenant).param("field",field)
+        .param("body",canonical(request)).param("hash",digest).query(UUID.class).list();
+    assertThat(keys).as("Expected csv_discovery_offer row for %s command %s",field,key).containsExactly(key);
+    return key;
+  }
+
   private CsvDiscoveryOffers offersService() {
     return new CsvDiscoveryOffers(csv,db,transactions,semantic,termPlans());
   }
@@ -3319,10 +3390,12 @@ class RowCsvPersistenceTest {
   @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(strings={"reject","confirm","renew","revoke","selection","request","dismiss","stop","release","expired"})
   void discoveryDeliveryCrashAndConcurrentDecisions(String scenario) throws Exception {
-    var data=discoveryCard(false);
+    exerciseDiscoveryDelivery(discoveryCard(false),CsvDiscoveryOffersTest.fixture(),scenario);
+  }
+
+  private void exerciseDiscoveryDelivery(DiscoveryCard data,ObjectNode fixture,String scenario) throws Exception {
     var review=data.review();
     var challenge=(UUID)review.get("challengeId");
-    var fixture=CsvDiscoveryOffersTest.fixture();
     var body=fixture.withObject("/delivery");
     for(var key:List.of("analysisId","batchId","practiceRef")) body.set(key,data.read().get(key));
     var update=body.withObject("/discoveryUpdate");
@@ -3412,8 +3485,8 @@ class RowCsvPersistenceTest {
       assertThat(request.call()).isEqualTo(received);
       assertThat(received.path("selectionChanged").asBoolean(true)).isFalse();
     }
-    decision.put("commandKey",UUID.randomUUID().toString());
-    assertThatThrownBy(()->offersService().decide(actor,challenge,JSON.writeValueAsBytes(decision))).isInstanceOf(RuntimeException.class);
+    var duplicate=decision.deepCopy().put("commandKey",UUID.randomUUID().toString());
+    assertThatThrownBy(()->offersService().decide(actor,challenge,JSON.writeValueAsBytes(duplicate))).isInstanceOf(RuntimeException.class);
     assertThat(count("csv_term_plan")).isEqualTo("dismiss".equals(scenario)?0:1);
     if("dismiss".equals(scenario)) {
       // Reopening without a browser cursor must yield the same tombstone as incremental polling.
@@ -5875,9 +5948,6 @@ class RowCsvPersistenceTest {
     }
     return VisibilityDelivery.Gate.WAIT;
   }
-
-  private final PrincipalContext colleague=new PrincipalContext("other",tenant,PrincipalContext.ActorType.HUMAN,null,"acr",
-      "issuer","audience",Set.of(RowVisibility.OTHERS));
 
   private ObjectNode ask(PrincipalContext actor,String action,java.util.function.Consumer<ObjectNode> fill) {
     var state=journal().current();
