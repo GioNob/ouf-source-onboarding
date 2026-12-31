@@ -113,11 +113,13 @@ class RecoveriesThsTest {
     result.putArray("items");
     when(gateway.get("fixture",collection)).thenReturn(result);
     assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("nextCursor").asText()).isEqualTo("a+b/=");
+    assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("canWrite").asBoolean()).isFalse();
     r.setParameter("cursor","a+b/=");
     result.put("partial",true).putNull("nextCursor").withArray("items").add(review.put("sourceId","roads"));
     when(gateway.get("fixture",collection+"&cursor=a%2Bb%2F%3D")).thenReturn(result);
     assertThat(json.valueToTree(api.list("materialization",r).getBody()).at("/items/0/sourceId").asText()).isEqualTo("roads");
     assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("truncated").asBoolean()).isTrue();
+    assertThat(json.valueToTree(api.list("materialization",r).getBody()).path("canWrite").asBoolean()).isTrue();
     var command = Map.of("operationId",UUID.randomUUID().toString(),"expectedSnapshotHash",hash,
         "expectedVersion",4L,"reason","verificato");
     var receipt=json.createObjectNode().put("jobId",id.toString()).put("acceptedVersion",5)

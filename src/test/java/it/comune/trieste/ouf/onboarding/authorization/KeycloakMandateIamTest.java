@@ -13,6 +13,7 @@ import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -128,6 +129,22 @@ class KeycloakMandateIamTest {
         assertThat(f.users.get()).isGreaterThanOrEqualTo(6);
       }
     }
+  }
+
+  /** Keycloak reached directly sends no Date: a proxy used to add it, and the product must not depend on one. */
+  @Test void anAnswerWithoutDateIsReceivedNow() {
+    long now=1_800_000_000_000L;
+    java.util.function.Function<Map<String,List<String>>,Boolean> fresh=
+        headers->KeycloakMandateIam.fresh(java.net.http.HttpHeaders.of(headers,(name,value)->true),now-50,now,2000);
+    java.util.function.LongFunction<String> date=at->java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+        .format(java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneOffset.UTC));
+    assertThat(fresh.apply(Map.of())).isTrue();
+    assertThat(fresh.apply(Map.of("Date",List.of(date.apply(now))))).isTrue();
+    assertThat(fresh.apply(Map.of("Date",List.of(date.apply(now-5000))))).isFalse();
+    assertThat(fresh.apply(Map.of("Date",List.of(date.apply(now+5000))))).isFalse();
+    assertThat(fresh.apply(Map.of("Date",List.of("ieri")))).isFalse();
+    assertThat(fresh.apply(Map.of("Date",List.of(date.apply(now),date.apply(now))))).isFalse();
+    assertThat(fresh.apply(Map.of("Age",List.of("30")))).isFalse();
   }
 
   @Test void theClientSecretMayArriveLater(@TempDir Path temp) throws Exception {

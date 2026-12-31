@@ -138,7 +138,8 @@ class RecoveriesThs {
         if(!next.isNull() && (!next.isTextual() || !validCursor(next.textValue()))) throw invalidOwner();
         var partial=result.path("partial");
         if (!partial.isMissingNode() && !partial.isBoolean()) throw invalidOwner();
-        return page(request,items,partial.booleanValue(),true,next.textValue());
+        // UDP lists only what this person may recover: an empty list grants nothing.
+        return page(request,items,partial.booleanValue(),!items.isEmpty(),next.textValue());
       }
       case "mandates" -> {
         var view=mandates.orElseThrow(SecurityException::new).list(actor,token(request,actor));

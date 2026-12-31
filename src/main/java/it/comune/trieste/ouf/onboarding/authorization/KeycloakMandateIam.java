@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -205,6 +206,19 @@ final class KeycloakMandateIam implements MandateIam, Configured.Owner {
         .header("Authorization", "Bearer " + access).GET(), user);
   }
 
+  /** Never a stored answer. An origin may omit Date: the time of receipt then stands for it (RFC 9110, 6.6.1). */
+  static boolean fresh(HttpHeaders headers, long before, long now, long skew) {
+    var dates = headers.allValues("Date");
+    if (dates.size() > 1 || !headers.allValues("Age").stream().allMatch("0"::equals)) return false;
+    if (dates.isEmpty()) return true;
+    try {
+      long date = ZonedDateTime.parse(dates.getFirst(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+      return date + 999 >= before - skew && date <= now + skew;
+    } catch (DateTimeParseException invalid) {
+      return false;
+    }
+  }
+
   private JsonNode send(HttpRequest.Builder request, boolean user) {
     var body = new ByteArrayOutputStream();
     var message = request.header("Accept","application/json").header("Cache-Control","no-cache, no-store")
@@ -237,17 +251,12 @@ final class KeycloakMandateIam implements MandateIam, Configured.Owner {
     }
     if (status == 404 && user) throw new Failure(PRINCIPAL_INACTIVE);
     if (status == 401 || status == 403) throw new Failure(CURRENT_RIGHTS_DENIED);
-    require(status == 200 && headers.allValues("Date").size() == 1
-        && headers.allValues("Age").stream().allMatch("0"::equals), RIGHTS_EVIDENCE_INVALID);
+    require(status == 200 && fresh(headers, before, System.currentTimeMillis(), settings.clockSkewMs()), RIGHTS_EVIDENCE_INVALID);
     try {
-      long date = ZonedDateTime.parse(headers.firstValue("Date").orElseThrow(), DateTimeFormatter.RFC_1123_DATE_TIME)
-          .toInstant().toEpochMilli();
-      require(date + 999 >= before - settings.clockSkewMs()
-          && date <= System.currentTimeMillis() + settings.clockSkewMs(), RIGHTS_EVIDENCE_INVALID);
       JsonNode value = reader.readTree(body.toByteArray());
       require(value != null && (value.isArray() || value.isObject()), RIGHTS_EVIDENCE_INVALID);
       return value;
-    } catch (IOException | DateTimeParseException invalid) {
+    } catch (IOException invalid) {
       throw new Failure(RIGHTS_EVIDENCE_INVALID);
     }
   }
