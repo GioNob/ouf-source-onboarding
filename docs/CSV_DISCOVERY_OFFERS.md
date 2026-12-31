@@ -143,11 +143,23 @@ legati alla pagina.
 
 ## Permesso da predisporre prima di REQUEST_OFFER
 
-Per un candidato da pubblicare serve un grant HUMAN attivo e positivo su
-`semantic.proposalcommand`, con `resourceId` uguale all'`analysisId` verificato da
-Semantic (64 cifre esadecimali). L'UUID di pratica o di operazione non va usato.
-La risorsa ha attributo `module=SEMANTIC`. Restano efficaci tutti i DENY.
-Onboarding ripete il controllo alla ripresa del piano.
+**Percorso ordinario.** Il ruolo `titolare` del Comune deve avere un permesso
+attivo per `ouf.semantic.discovery.adopt` con `resourceType` esplicito
+`semantic.proposalcommand`, `resourceAttributes={"module":"SEMANTIC"}` e
+senza `resourceId`. Il permesso ha effetto dalla pubblicazione nella politica
+attiva. Per aggiornare i ruoli esistenti serve una proposta `REPLACE_ROLES`
+confermata in THS. La revoca del ruolo impedisce nuove adozioni tramite quel
+ruolo e lascia valide le adozioni già confermate.
+
+La persona deve essere proprietaria della pratica. Onboarding ripete il
+controllo alla ripresa del piano. In scrittura e in rilettura, con o senza
+`assessRef`, ogni DENY pertinente prevale. Restano necessari la verifica del
+candidato, la ricevuta firmata e la decisione HUMAN in THS.
+
+**Eccezione individuale.** Per autorizzare una sola analisi, indicare sul
+permesso HUMAN lo stesso tipo esplicito e come `resourceId` l'`analysisId`
+verificato da Semantic (64 cifre esadecimali). L'UUID di pratica o di
+operazione non va usato. La risorsa ha attributo `module=SEMANTIC`.
 
 Il gestore può preparare localmente gli argomenti della
 [proposta di permessi ordinaria](PERMISSION_PROPOSALS.md) con

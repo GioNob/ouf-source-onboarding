@@ -413,13 +413,15 @@ public class AuthorizationPolicyRegistry {
     }
   }
 
-  // Match Semantic's adoption receipt read. Generic positive grants cannot
-  // authorize this analysis. All DENYs still go through the ordinary evaluator.
+  // Match Semantic's receipt read. Leave DENY applicability to the ordinary evaluator.
   static PolicyBundle adoptionPolicy(PolicyBundle bundle,String analysis) {
     var grants=bundle.grants().stream().filter(g->{
       var c=g.constraints();
-      return "ouf.semantic.discovery.adopt".equals(g.capabilityId()) && c!=null
-          && ("DENY".equals(c.effect()) || analysis.equals(c.resourceId()));
+      if (!"ouf.semantic.discovery.adopt".equals(g.capabilityId()) || c==null) return false;
+      if ("DENY".equals(c.effect())) return true;
+      if (!"semantic.proposalcommand".equals(c.resourceType())) return false;
+      return c.resourceId()!=null ? analysis.equals(c.resourceId())
+          : Map.of("module","SEMANTIC").equals(c.resourceAttributes());
     }).toList();
     return new PolicyBundle(bundle.bundleId(),bundle.version(),bundle.publishedAt(),bundle.capabilities(),grants);
   }
@@ -835,14 +837,21 @@ public class AuthorizationPolicyRegistry {
                         Instant now,String ref,boolean csv,boolean execution) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = execution || ref!=null?executionPolicy(pointer):load(pointer.bundleId(), pointer.version());
-    if("ouf.semantic.discovery.adopt".equals(capabilityId) && "semantic.proposalcommand".equals(resource.resourceType())) {
-      if(resource.resourceId()==null) throw new SecurityException();
+    boolean adoption="ouf.semantic.discovery.adopt".equals(capabilityId);
+    if(adoption) {
+      if(!"semantic.proposalcommand".equals(resource.resourceType()) || resource.resourceId()==null
+          || resource.resourceId().isBlank()) throw new SecurityException();
       bundle=adoptionPolicy(bundle,resource.resourceId());
     }
     if(execution) bundle=executionRule.scoped(bundle,principal.tenantId());
     if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
     var result=AuthorizationPolicy.evaluateWithGrants(bundle,principal,resource,capabilityId,operation,now);
     var decision=result.decision();
+    if(adoption) {
+      decision=new AuthorizationDecision(decision.allowed(),decision.decisionCode(),
+          decision.decisionRef()+":"+resource.resourceId(),decision.bundleId(),decision.bundleVersion(),
+          decision.permittedDetailLevel(),decision.resourceScope());
+    }
     String source=resource.attributes().get("sourceRef");
     boolean periodic=ref!=null && !execution && periodicSource(principal.tenantId(),source);
     var periodicRole=periodic?PeriodicRowAuthority.role(principal.tenantId(),bundle,principal.servicePrincipalId()):null;
