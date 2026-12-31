@@ -270,6 +270,10 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     var withdrawalCommand=c.deepCopy().put("decision","REVOKE").put("commandKey",UUID.randomUUID().toString());
     withdrawalCommand.set("previewHash",checked.required("previewHash"));
     assertEquals("REVOKED",review.decide(human,practice,raw(withdrawalCommand),semantic).path("state").asText());
+    // Deliver it here. The queue is shared, and the next case would otherwise send this event first.
+    event.set(null);
+    new ReferenceDelivery(db,channel,signer,csv).drain();
+    assertEquals("REVOKE",event.get().get("action").asText());
     assertEquals(publish?2:3,db.sql("""
         select count(*) from ouf_onboarding.csv_reference_delivery join ouf_onboarding.csv_reference_decision using(decision_ref)
         where tenant_id=?
