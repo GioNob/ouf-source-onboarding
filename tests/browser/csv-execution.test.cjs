@@ -3280,3 +3280,21 @@ test('Discovery · attesa esplicita, rilettura e stessa conferma deduplicata',as
   assert.ok(calls[2].path.endsWith('?after=0'));
   assert.ok(live(ui,'Ricerca programmata.'));
 });
+
+test('Discovery · conferma persa e 204, stessa chiave anche senza ricevuta di attesa',async()=>{
+  for (const status of [0,501,505,599,200]) {
+    let sends=0;
+    const ui=await discoveryPage((path,o)=>{
+      if (!o.method) return response(204);
+      if (++sends>1) return response(200,external.recorded);
+      if (!status) throw new Error('lost');
+      return response(status,{});
+    },{sharedSession:true});
+    live(ui,'Cerca «colore»').onclick();await flush();
+    assert.equal(posts(ui).length,1);
+    await ui.tick();
+    assert.equal(posts(ui).length,2,String(status));
+    assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
+    assert.ok(live(ui,'Ricerca programmata.'));
+  }
+});

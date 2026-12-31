@@ -141,6 +141,7 @@ public final class CsvDiscoveryOffers {
     return db.sql("""
         select coalesce(e.generation=:g and e.operation_id=:op and e.evidence_hash=:hash and e.challenge_id=:c
           and e.revision=:rev and e.state='ALLOWED' and e.policy_version=:policy
+          and not exists(select from ouf_onboarding.csv_discovery_end x where x.operation_id=e.operation_id)
           and e.lexicon_version=:lex and e.lexicon_hash=:digest and (not :checkScan or e.scan_hash=:scan),false)
         from ouf_onboarding.csv_discovery_eligibility e
         where e.practice_id=:p and e.ordinal=:o
@@ -201,9 +202,22 @@ public final class CsvDiscoveryOffers {
     if(prior!=null) return prior;
     checkDelivery(u,before,false);
     var query=u.query(actor.tenantId());
-    var proof=u.state()==CANDIDATE_AVAILABLE || u.state()==NO_MATCH
-        ?new CsvDiscoveryEvidence(db).guard(actor.tenantId(),"DISCOVERY_PROOF",
-            ()->semantic.discoveryProof(actor.tenantId(),query)):null;
+    var evidence=new CsvDiscoveryEvidence(db);
+    ObjectNode proof;
+    try {
+      proof=u.state()==CANDIDATE_AVAILABLE || u.state()==NO_MATCH
+          ?evidence.proof(actor.tenantId(),u.operation(),()->semantic.discoveryProof(actor.tenantId(),query)):null;
+    } catch(DomainFailure failure) {
+      if("DISCOVERY_RELEASE_CHANGED".equals(failure.code())) {
+        tx.executeWithoutResult(status->{
+          var fresh=caller.get();
+          var card=csv.discoveryCard(fresh,u.challenge(),u,u.ordinal(),true);
+          checkDelivery(u,card,true);
+          evidence.finish(u.operation(),"STALE");
+        });
+      }
+      throw failure;
+    }
     return tx.execute(status->{
       var fresh=caller.get();
       var card=csv.discoveryCard(fresh,u.challenge(),u,u.ordinal(),true);

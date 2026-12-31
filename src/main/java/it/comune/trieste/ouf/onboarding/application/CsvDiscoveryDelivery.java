@@ -122,7 +122,8 @@ record CsvDiscoveryDelivery(ObjectNode body, UUID practice, UUID challenge, UUID
           && assessment.path("evidence").isArray(),INVALID);
       for(String key:List.of("gaps","reasonCodes"))
         require(assessment.path(key).isArray() && assessment.get(key).isEmpty(),INVALID);
-      for(String key:List.of("assessRef","bindingHash","expiresAt","published"))
+      require(expiry(offer.get("expiresAt")).equals(expiry(assessment.path("expiresAt"))),INVALID);
+      for(String key:List.of("assessRef","bindingHash","published"))
         require(offer.get(key).equals(assessment.get(key)),INVALID);
       boolean external=false;
       for(var e:assessment.get("evidence")) if("EXTERNAL_RELEASE_VERIFIED".equals(e.path("code").textValue())) {

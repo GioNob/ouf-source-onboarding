@@ -27,6 +27,38 @@ class CsvReviewRenewalTest {
         db.sql("insert into ouf_onboarding.approval_challenge values(?,?,?)")
             .params(practice,cards.get(i),i==2?"CREATED":"EXPIRED").update();
       }
+      db.sql("create table ouf_onboarding.csv_discovery_meaning_command(practice_id,challenge_id,ordinal,generation,entry_id,lexicon_version)").update();
+      db.sql("create table ouf_onboarding.csv_discovery_eligibility(practice_id,ordinal,generation,scan_hash,operation_id,state)").update();
+      db.sql("create table ouf_onboarding.csv_discovery_offer(operation_id,state)").update();
+      db.sql("create table ouf_onboarding.csv_discovery_end(operation_id,state)").update();
+      var entry=UUID.randomUUID();
+      var lex=CsvDiscoveryLexicon.parse("2026-12-01",CsvDiscoveryEligibilityTest.manifest(entry,"c",false));
+      var evidence=org.mockito.Mockito.spy(new CsvDiscoveryEvidence(db));
+      var model=RowJson.JSON.createObjectNode();
+      model.withObject("/source/projection").putArray("header").add("id").add("c");
+      model.withObject("/plan").putArray("leaves").addObject().put("field","c");
+      var terms=RowJson.JSON.createObjectNode();
+      terms.putArray("semanticReferenceBindings");
+      var scope=new CsvDiscoveryEvidence.Scope(practice,third,2,1,"configuration","profile",command,entry,
+          RowJson.JSON.createObjectNode().put("tenant","t1"));
+      org.mockito.Mockito.doReturn(lex).when(evidence).lexicon("t1",command,entry,third,model.path("catalog"),false);
+      var cmd=new CsvDiscoveryEligibility.Command(scope.configuration(),8,command,third,1,lex.version(),entry,"digest");
+      var scan=evidence.inputs(scope,model,terms,cmd,false).scan();
+      db.sql("insert into ouf_onboarding.csv_discovery_meaning_command values(?,?,1,1,?,?)")
+          .params(practice,first,entry,lex.version()).update();
+      db.sql("insert into ouf_onboarding.csv_discovery_eligibility values(?,1,1,?,?,'ALLOWED')")
+          .params(practice,scan,command).update();
+      assertThat(evidence.inputs(scope,model,terms,null,false).confirmed()).isEqualTo(entry);
+      var open=RowJson.JSON.createObjectNode().put("action","SELECT").put("open",true);
+      var other=new CsvDiscoveryEvidence.Scope(practice,third,2,1,CsvDiscoveryEvidence.visibility("configuration",open),
+          scope.profile(),command,entry,scope.projection());
+      assertThat(evidence.inputs(other,model,terms,null,false).confirmed()).isNull();
+      db.sql("update ouf_onboarding.csv_discovery_eligibility set scan_hash='different'").update();
+      assertThat(evidence.inputs(scope,model,terms,null,false).confirmed()).isNull();
+      db.sql("update ouf_onboarding.csv_discovery_eligibility set scan_hash=?").param(scan).update();
+      db.sql("insert into ouf_onboarding.csv_discovery_offer values(?,'CANCELLED')").param(command).update();
+      assertThat(evidence.inputs(scope,model,terms,null,false).confirmed()).isNull();
+      db.sql("delete from ouf_onboarding.csv_discovery_offer").update();
       var origin=new CsvReviewRenewal(command,first,6);
       assertThat(CsvReviewRenewal.find(db,practice,2,6,first)).isEmpty();
       assertThat(CsvReviewRenewal.find(db,practice,2,7,second)).contains(origin);
@@ -36,6 +68,7 @@ class CsvReviewRenewalTest {
         db.sql("savepoint branch").update();
         db.sql("update ouf_onboarding.csv_review set "+change+" where challenge_id=?").param(second).update();
         assertThat(CsvReviewRenewal.find(db,practice,2,8,third)).as(change).isEmpty();
+        assertThat(evidence.inputs(scope,model,terms,null,false).confirmed()).as(change).isNull();
         db.sql("rollback to branch").update();
         db.sql("release branch").update();
       }

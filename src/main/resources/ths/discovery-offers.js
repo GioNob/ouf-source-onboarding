@@ -267,7 +267,7 @@ const CsvDiscovery = (() => {
         delay=Math.min(2147483647,data.pollAfterSeconds*1000);
         for (const col of data.columns) {
           show(col);
-          if (pending?.ordinal===col.ordinal) { pending=null; notice.textContent=states[col.state]; }
+          if (pending?.ordinal===col.ordinal && pending.body?.contract!==meaning) { pending=null; notice.textContent=states[col.state]; }
           if (col.state==='CANDIDATE_AVAILABLE') notice.textContent='Nuova proposta per la colonna '+(col.ordinal+1)+'.';
           if (target.has(col.state)) targetSeen=true;
         }
@@ -280,7 +280,8 @@ const CsvDiscovery = (() => {
       }
       restore();
       if (targetSeen) { targetSeen=false; return follow(); }
-      if (pending?.retry && response.status===204 && !following && available(current())) {
+      if (pending?.retry && (pending.body.contract===meaning || response.status===204) && !following) {
+        if (!available(current())) return later(delay);
         const {body,retry,attempt}=pending;
         if (body.expectedVersion===version && body.configurationHash===card.configuration_hash &&
             (body.contract===meaning || body.expectedDiscoveryVersion===cursor)) {
@@ -323,7 +324,7 @@ const CsvDiscovery = (() => {
         response=await ThsSession.fetch(url+(confirm?'-meaning':'-decision'),{...init,method:'POST',
           body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});
         data=await response.json();
-      } catch { /* No automatic replay. Observe only the owner feed. */ }
+      } catch { /* Authenticate a fresh read before retrying a confirmation. */ }
       if (!here() || generation!==ticket) return;
       if (response && !response.ok && !ThsSession.temporary(response.status))
         return failure(response.status,data?.code,ordinal);
@@ -337,17 +338,17 @@ const CsvDiscovery = (() => {
       phase='IDLE';
       if (!verified) {
         pending={ordinal};
-        // Only the owner's explicit WAITING permits the same deduplicated command
-        // after an unchanged, authenticated GET. A lost reply permits reads only.
-        if (ThsSession.read && [408,425,429,503].includes(response?.status) &&
-            data?.status==='WAITING' && data.retryable===true && data.code==='MEANING_VERIFICATION_UNAVAILABLE') {
-          const wait=positive(data.retryAfterSeconds)?data.retryAfterSeconds:0;
+        // The confirmation journal is independent of the feed. Even a 204 cannot
+        // settle it. Keep the exact key and intent across the authenticated read.
+        if (ThsSession.read && (confirm || response && ThsSession.temporary(response.status) &&
+            data?.status==='WAITING' && data.retryable===true && data.code==='MEANING_VERIFICATION_UNAVAILABLE')) {
+          const wait=positive(data?.retryAfterSeconds)?data.retryAfterSeconds:0;
           pending={ordinal,body,retry:next,attempt:attempt+1,notBefore:Date.now()+ThsSession.backoff(attempt,wait)};
         }
         show({ordinal,state:'RECONCILE_REQUIRED'});
         notice.textContent=states.RECONCILE_REQUIRED;
       } else {
-        show({ordinal,state:next});
+        if (!confirm || latest.get(ordinal)?.state==='RECONCILE_REQUIRED' || !latest.has(ordinal)) show({ordinal,state:next});
         notice.textContent=states[next];
         if (request) return follow(true);
       }

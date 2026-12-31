@@ -314,6 +314,15 @@ class RowCsvBoundaryTest {
     r.removeAllParameters();
     r.setQueryString(null);
     r.setContent(body);
+    ReflectionTestUtils.setField(verifier,"semantic","semantic");
+    var now=java.time.Instant.now().getEpochSecond();
+    var receipt=new PermissionDelegationVerifier.Receipt(1,"source-api-owner","POST",r.getRequestURI(),
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)),
+        "ouf.onboarding.meaning-metadata.current",now,now+30,issuer,"gateway","semantic","service","tenant",
+        null,"",RowCsvPractice.EVIDENCE,json.readTree(body).get("operationId").asText());
+    var signed=json.<com.fasterxml.jackson.databind.node.ObjectNode>valueToTree(receipt);
+    signed.remove("acr");
+    r.addHeader(SourceApiMcpApi.HEADER,RowModelApiTest.sign(json,signed,key));
     return r;
   }
 

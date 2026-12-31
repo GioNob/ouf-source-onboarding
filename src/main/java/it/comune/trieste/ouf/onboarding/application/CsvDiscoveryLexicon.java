@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Only entries can supply outbound strings. An exact owner rule takes precedence over similarity. */
 record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,Map<String,Rule> rules,
-                           Map<UUID,String> published) {
+                           Map<UUID,String> published,boolean awaitingLabels) {
   static final String INVALID="DISCOVERY_LEXICON_INVALID";
   record Entry(UUID id,List<String> meaning,List<String> classes,Set<String> comparisons) {}
   enum Kind { DECIMAL, CLOSED, RESTRICTED }
@@ -22,13 +22,14 @@ record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,
   }
 
   static CsvDiscoveryLexicon published(String version,String catalogHash,String turtle,CsvDiscoveryLexicon overlay) {
-    return published(version,catalogHash,turtle,overlay,List.of());
+    return published(version,catalogHash,turtle,overlay,null);
   }
 
   static CsvDiscoveryLexicon published(String version,String catalogHash,String turtle,CsvDiscoveryLexicon overlay,
                                        Collection<String> verified) {
     var labels=new TreeSet<>(CsvPublishedLabels.read(turtle));
-    if(labels.isEmpty()) labels.addAll(verified);
+    boolean awaiting=labels.isEmpty() && verified==null;
+    if(labels.isEmpty() && verified!=null) labels.addAll(verified);
     var entries=new HashMap<UUID,Entry>();
     var keys=new HashMap<UUID,String>();
     if(overlay!=null) entries.putAll(overlay.entries());
@@ -48,7 +49,7 @@ record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,
       require(entries.put(id,new Entry(id,List.of(term),List.of(),Set.copyOf(words)))==null,INVALID);
       keys.put(id,key);
     }
-    return new CsvDiscoveryLexicon(version,digest,Map.copyOf(entries),overlay==null?Map.of():overlay.rules(),Map.copyOf(keys));
+    return new CsvDiscoveryLexicon(version,digest,Map.copyOf(entries),overlay==null?Map.of():overlay.rules(),Map.copyOf(keys),awaiting);
   }
 
   List<UUID> candidates(String heading) {
@@ -143,7 +144,7 @@ record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,
           && ids.isEmpty()==(kind==Kind.RESTRICTED),INVALID);
       require(rules.put(heading,new Rule(kind,Set.copyOf(values),List.copyOf(ids),auto))==null,INVALID);
     }
-    return new CsvDiscoveryLexicon(version,hash(doc),Map.copyOf(entries),Map.copyOf(rules),Map.of());
+    return new CsvDiscoveryLexicon(version,hash(doc),Map.copyOf(entries),Map.copyOf(rules),Map.of(),false);
   }
 
   private static void compare(Set<String> words,String part) {

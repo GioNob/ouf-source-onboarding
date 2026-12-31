@@ -39,9 +39,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
   }
 
   static Refusal failure(int status,String code,String after) {
-    if(status>=500 && (code.contains("INTEGRITY") || code.contains("INVALID") || code.contains("MISMATCH")))
-      return new Refusal("CSV_TERM_INTEGRITY",null);
-    if(Set.of(408,425,429,500,502,503,504).contains(status))
+    if(RowRetry.temporary(status))
       return new Refusal("WAITING",Duration.ofSeconds(ThsRetryAfter.seconds(after)));
     if(status==401) return new Refusal("LOGIN_REQUIRED",null);
     if(status==403) return new Refusal("REVOKED",null);
@@ -95,6 +93,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
       else builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(RowCsvTermCommands.payload(body)));
       var reply=exchange.send(builder);
       int status=reply.statusCode();
+      if(RowRetry.temporary(status)) throw failure(status,"",reply.retryAfter());
       if(status<200 || status>=300) {
         JsonNode problem=json.createObjectNode();
         try { problem=json.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,

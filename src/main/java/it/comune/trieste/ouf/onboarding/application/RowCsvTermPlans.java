@@ -113,15 +113,15 @@ public final class RowCsvTermPlans {
     if(prior.path("version").asLong()!=0 && !ended(prior))
       throw SourceApiConversation.conflict("DISCOVERY_SELECTION_CONFLICT");
     if(verified.hasNonNull("published")) permit(rights(actor).search());
-    else permit(adoptionRights(actor));
+    else permit(adoptionRights(actor,verified.required("analysisId").textValue()));
     var plan=CsvDiscoveryTargetBridge.plan(c,ordinal,verified);
     plan.set("version",prior.required("version"));
     persist(db,c.practice(),plan,true);
     return UUID.fromString(plan.required("targetRequestId").textValue());
   }
 
-  private boolean adoptionRights(PrincipalContext actor) {
-    return allowed(actor,"discovery.adopt") && allowed(actor,"review.prepare")
+  private boolean adoptionRights(PrincipalContext actor,String analysis) {
+    return csv.adoptionPermission(actor,analysis) && allowed(actor,"review.prepare")
         && allowed(actor,"approval.request") && allowed(actor,"proposal.read") && allowed(actor,"review");
   }
 
@@ -264,7 +264,7 @@ public final class RowCsvTermPlans {
     reopen(db,p,c);
     var r=rights(actor);
     if(!ended(p) && p.at("/items/0/adopt").isObject())
-      r=new Rights(r.search(),adoptionRights(actor),r.review(),r.publish(),r.reject());
+      r=new Rights(r.search(),adoptionRights(actor,p.at("/items/0/adopt/Arguments/analysisId").textValue()),r.review(),r.publish(),r.reject());
     // Older journals may have no due time after reaching the former cutoff.
     if("RETRY_EXHAUSTED".equals(p.path("reason").asText()))
       p.put("reason","WAITING").put("retryAt",Instant.EPOCH.toString());

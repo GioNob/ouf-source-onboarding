@@ -23,6 +23,7 @@ public class PermissionDelegationVerifier implements Configured.Owner {
  private static final String MANAGED_CREATE_PATH="/api/internal/v1/onboarding/managed-file-mcp/create";
  private static final int DEFAULT_MAX_BODY_BYTES=65_536;
  private final ObjectMapper json;private final String issuer,audience,workload;private final Configured<byte[]> key;
+ @Value("${ouf.onboarding.row-model.semantic-client:}") private String semantic;
  public record Delegated(PrincipalContext principal,String idempotencyKey){}
  public record Receipt(int v,String purpose,String method,String path,String bodyHash,String capability,long iat,long exp,String issuer,String audience,String workload,String subject,String tenant,String acr,String roles,String scope,String idempotencyKey){}
  /** The Gateway authenticates stream metadata; the owner must independently hash and count the bytes. */
@@ -130,16 +131,39 @@ public class PermissionDelegationVerifier implements Configured.Owner {
   return delegated.principal();
  }
  private Delegated verifyBound(String proof,String path,String capability,byte[] body,String purpose,String macDomain,int maxBodyBytes,String method,String humanScope){
+  var r=signed(proof,path,capability,body,purpose,macDomain,maxBodyBytes,method,workload);
+  try{
+   var roles=new TreeSet<String>();if(r.roles()!=null&&!r.roles().isEmpty())for(String role:r.roles().split(" ",-1)){if(!BootstrapAdministrator.validRole(role)||!roles.add(role)||roles.size()>32)throw denied();}
+   if(r.scope()==null||r.scope().length()>8192)throw denied();var scopes=new HashSet<>(Arrays.asList(r.scope().split(" +")));if(!scopes.contains(humanScope))throw denied();
+   return new Delegated(new PrincipalContext(r.subject(),r.tenant(),PrincipalContext.ActorType.HUMAN,r.workload(),r.acr(),r.issuer(),r.audience(),scopes,new PrincipalContext.IdentityClaims(roles,r.acr(),Set.of(),null)),r.idempotencyKey());
+  }catch(Exception e){throw denied();}
+ }
+
+ // The Gateway token is for verification. The original Semantic caller has only the evidence read scope.
+ void verifyCurrent(String proof,byte[] body,JsonNode args,String tenant){
+  if(semantic==null || semantic.isBlank() || semantic.equals(workload)) throw denied();
+  var r=signed(proof,RowModelApi.PATH+"/meaning-metadata/current","ouf.onboarding.meaning-metadata.current",
+      body,"source-api-owner","ouf-source-api-owner-v1.",4096,"POST",semantic);
+  if(!tenant.equals(r.tenant()) || !tenant.equals(args.path("tenantId").textValue())
+      || r.subject()==null || r.subject().isBlank() || !"".equals(r.roles()) || r.acr()!=null
+      || !it.comune.trieste.ouf.onboarding.application.RowCsvPractice.EVIDENCE.equals(r.scope())
+      || r.idempotencyKey()==null || !r.idempotencyKey().equals(args.path("operationId").textValue())) throw denied();
+ }
+
+ private Receipt signed(String proof,String path,String capability,byte[] body,String purpose,String macDomain,
+                        int maxBodyBytes,String method,String expectedWorkload){
   try{
    if(issuer.isBlank()||audience.isBlank()||proof==null||proof.length()>16384||body.length>maxBodyBytes)throw denied();
    var parts=proof.split("\\.",-1);if(parts.length!=2||!parts[0].matches("[A-Za-z0-9_-]+")||!parts[1].matches("[A-Za-z0-9_-]+"))throw denied();
    var mac=Mac.getInstance("HmacSHA256");mac.init(key());
    if(!MessageDigest.isEqual(mac.doFinal((macDomain+parts[0]).getBytes(StandardCharsets.US_ASCII)),Base64.getUrlDecoder().decode(parts[1])))throw denied();
-   var r=json.readValue(Base64.getUrlDecoder().decode(parts[0]),Receipt.class);var now=Instant.now().getEpochSecond();
-   if(r.v()!=1||!purpose.equals(r.purpose())||!method.equals(r.method())||!path.equals(r.path())||!capability.equals(r.capability())||r.iat()>now||r.exp()<=now||r.exp()<=r.iat()||r.exp()-r.iat()>30||!issuer.equals(r.issuer())||!audience.equals(r.audience())||!workload.equals(r.workload())||!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)).equals(r.bodyHash()))throw denied();
-   var roles=new TreeSet<String>();if(r.roles()!=null&&!r.roles().isEmpty())for(String role:r.roles().split(" ",-1)){if(!BootstrapAdministrator.validRole(role)||!roles.add(role)||roles.size()>32)throw denied();}
-   if(r.scope()==null||r.scope().length()>8192)throw denied();var scopes=new HashSet<>(Arrays.asList(r.scope().split(" +")));if(!scopes.contains(humanScope))throw denied();
-   return new Delegated(new PrincipalContext(r.subject(),r.tenant(),PrincipalContext.ActorType.HUMAN,r.workload(),r.acr(),r.issuer(),r.audience(),scopes,new PrincipalContext.IdentityClaims(roles,r.acr(),Set.of(),null)),r.idempotencyKey());
+   var reader=json.readerFor(Receipt.class);
+   if(!expectedWorkload.equals(workload)) reader=reader.with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+       .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+   Receipt r=reader.readValue(Base64.getUrlDecoder().decode(parts[0]));
+   var now=Instant.now().getEpochSecond();
+   if(r.v()!=1||!purpose.equals(r.purpose())||!method.equals(r.method())||!path.equals(r.path())||!capability.equals(r.capability())||r.iat()>now||r.exp()<=now||r.exp()<=r.iat()||r.exp()-r.iat()>30||!issuer.equals(r.issuer())||!audience.equals(r.audience())||!expectedWorkload.equals(r.workload())||!HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)).equals(r.bodyHash()))throw denied();
+   return r;
   }catch(DomainFailure wait){throw wait;}
   catch(Exception e){throw denied();}
  }

@@ -7,10 +7,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Origin of the live card, only through uninterrupted automatic expiry renewals.
  * A receipt and its public basis are immutable for (practice, revision). */
 record CsvReviewRenewal(UUID requestId,UUID replacementChallengeId,int replacementVersion) {
-  private static final String CHAIN="""
+  static final String CHAIN="""
         with recursive chain as (
           select challenge_id,review_version,command_key from ouf_onboarding.csv_review
-          where practice_id=:p and revision=:r and review_version=:v and challenge_id=:c
+          where practice_id=:p and revision=:r and review_version=coalesce(:v,review_version) and challenge_id=:c
           union all
           select prev.challenge_id,prev.review_version,prev.command_key
           from chain child join ouf_onboarding.csv_review prev

@@ -259,10 +259,14 @@ public class RowModelApi {
     try {
       if(request.getQueryString()!=null || !(PATH+"/meaning-metadata/current").equals(request.getRequestURI()))
         throw new SecurityException();
-      privateHeaders(request);
+      privateHeaders(request,true);
       var service=csvActor(request,MeaningMetadata.VERIFY);
-      var args=RowModelService.request(read(request,4096));
+      var raw=read(request,4096);
+      var args=RowModelService.request(raw);
+      var proof=request.getHeader(SourceApiMcpApi.HEADER);
+      receipts.verifyCurrent(proof,raw,args,service.tenantId());
       var response=OwnerWindow.csv(request).call(()->csvResponse(metadata.current(service,args)));
+      receipts.verifyCurrent(proof,raw,args,service.tenantId());
       if(!service.equals(csvActor(request,MeaningMetadata.VERIFY))) throw new SecurityException();
       return response;
     } catch(RuntimeException failure) {
@@ -305,8 +309,7 @@ public class RowModelApi {
         && (f.status()==HttpStatus.FORBIDDEN || f.status()==HttpStatus.UNAUTHORIZED);
     boolean conflict=failure instanceof DomainFailure f && "IDEMPOTENCY_KEY_REUSE".equals(f.code());
     boolean malformed=failure instanceof IllegalArgumentException;
-    boolean temporary=failure instanceof DomainFailure f && RowRetry.temporary(f.status().value())
-        && !Boolean.FALSE.equals(f.properties().get("retryable"));
+    boolean temporary=failure instanceof DomainFailure f && RowRetry.temporary(f.status().value());
     if(!denied && !malformed && !conflict && (delay!=null || temporary || RowRetry.interruptedTransport(failure))) {
       long seconds=Math.max(5,ThsRetryAfter.seconds(delay));
       out.put("status","WAITING").put("code","MEANING_VERIFICATION_UNAVAILABLE")
@@ -320,7 +323,7 @@ public class RowModelApi {
     if(!malformed && !denied && operation!=null && operation.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
       out.put("operationId",operation);
     if(failure instanceof DomainFailure problem && Set.of("DISCOVERY_OFFER_INVALID","DISCOVERY_SELECTION_CONFLICT",
-        "ASSESS_RECEIPT_EXPIRED","DISCOVERY_CARD_STALE","MEANING_METADATA_STALE").contains(problem.code()))
+        "ASSESS_RECEIPT_EXPIRED","DISCOVERY_RELEASE_CHANGED","DISCOVERY_CARD_STALE","MEANING_METADATA_STALE").contains(problem.code()))
       out.put("code",problem.code());
     int status="DISCOVERY_OFFER_INVALID".equals(out.path("code").textValue())?422:malformed?400:denied?403:409;
     return ResponseEntity.status(status).cacheControl(CacheControl.noStore())

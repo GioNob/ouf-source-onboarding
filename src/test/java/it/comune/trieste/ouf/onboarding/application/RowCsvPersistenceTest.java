@@ -3280,12 +3280,44 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(SecurityException.class);
   }
 
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void discoveryRenewalRequiresFreshEvidenceAndUnchangedConfirmation() throws Exception {
+    var data=discoveryCard(false);
+    var old=(UUID)data.review().get("challengeId");
+    var prior=data.allowed().deepCopy().retain("practiceRef","ordinal","revision","operationId","classificationGeneration","evidenceHash")
+        .put("contract","MeaningEvidenceV2");
+    db.sql("update ouf_onboarding.approval_challenge set expires_at=now() where challenge_id=:c").param("c",old).update();
+    csv.read(user,id,scope.practiceRef());
+    var after=data.metadata().read(user,data.read(),false);
+    assertThat(after.path("field").asText()).isEqualTo("HUMAN_CONFIRMED_LEXICON_TERM");
+    assertThat(after.get("operationId")).isNotEqualTo(prior.get("operationId"));
+    assertThat(after.get("classificationGeneration").asInt()).isGreaterThan(prior.get("classificationGeneration").asInt());
+    assertThatThrownBy(()->data.metadata().read(user,prior,true)).isInstanceOf(DomainFailure.class);
+    assertThat(count("csv_discovery_meaning_command")).isOne();
+    var current=db.sql("select challenge_id from ouf_onboarding.csv_review where practice_id=:p order by review_version desc limit 1")
+        .param("p",scope.practiceRef()).query(UUID.class).single();
+    var card=JSON.<ObjectNode>valueToTree(csv.card(human,current,scope.practiceRef()));
+    card.put("termVerification","COMPLETE");
+    card.putObject("verifiedTerms").set(data.root(),
+        RowModel.index(card.at("/configuration/semanticReferenceBindings"),"semanticId").get(data.root()));
+    data.metadata().discoveryChoices(human,current,card);
+    assertThat(card.has("discoveryLexicon")).isFalse();
+    db.sql("""
+        insert into ouf_onboarding.csv_discovery_lexicon
+        select tenant_id,publication_set_id,class_revision,'2026-12-02',manifest,expires_at,false
+        from ouf_onboarding.csv_discovery_lexicon where tenant_id=:t
+        """).param("t",tenant).update();
+    assertThat(data.metadata().read(user,data.read(),false).path("state").asText()).isEqualTo("WAIT_HUMAN");
+    data.metadata().discoveryChoices(human,current,card);
+    assertThat(card.at("/discoveryLexicon/columns/0/ordinal").asInt()).isEqualTo(1);
+  }
+
   private CsvDiscoveryOffers offersService() {
     return new CsvDiscoveryOffers(csv,db,transactions,semantic,termPlans());
   }
 
   @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"reject","confirm","renew","revoke","selection","request","dismiss","stop"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"reject","confirm","renew","revoke","selection","request","dismiss","stop","release","expired"})
   void discoveryDeliveryCrashAndConcurrentDecisions(String scenario) throws Exception {
     var data=discoveryCard(false);
     var review=data.review();
@@ -3320,6 +3352,8 @@ class RowCsvPersistenceTest {
     when(semantic.discoveryProof(eq(tenant),any())).thenAnswer(call->{
       assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
       switch(scenario) {
+        case "release" -> throw SourceApiConversation.conflict("DISCOVERY_RELEASE_CHANGED");
+        case "expired" -> throw SourceApiConversation.conflict("ASSESS_RECEIPT_EXPIRED");
         case "revoke" -> db.sql("update ouf_onboarding.csv_discovery_lexicon set revoked=true where tenant_id=:t").param("t",tenant).update();
         case "renew" -> {
           db.sql("update ouf_onboarding.approval_challenge set expires_at=now() where challenge_id=:c").param("c",challenge).update();
@@ -3334,6 +3368,16 @@ class RowCsvPersistenceTest {
       }
       return CsvDiscoveryOffersTest.proof(fixture,call.getArgument(1));
     });
+    if(Set.of("release","expired").contains(scenario)) {
+      boolean changed="release".equals(scenario);
+      assertThatThrownBy(()->offersService().deliver(()->user,body))
+          .hasMessage(changed?"DISCOVERY_RELEASE_CHANGED":"ASSESS_RECEIPT_EXPIRED");
+      var fresh=data.metadata().read(user,data.read(),false);
+      assertThat(fresh.path("state").asText()).isEqualTo("ALLOWED");
+      assertThat(fresh.get("operationId").equals(data.allowed().get("operationId"))).isEqualTo(!changed);
+      assertThat(count("csv_discovery_offer")).isZero();
+      return;
+    }
     if(!Set.of("request","dismiss","stop").contains(scenario)) {
       assertThatThrownBy(()->offersService().deliver(()->user,body)).isInstanceOf(RuntimeException.class);
       assertThat(count("csv_discovery_offer")).isZero();
@@ -3507,6 +3551,48 @@ class RowCsvPersistenceTest {
       doNothing().when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),eq(false));
       assertThat(metadata.current(service,query).path("state").asText()).isEqualTo("REVOKED");
     }
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess") @Tag("meanings")
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void discoveryWaitsUntilRegistryLabelsHaveBeenChecked(boolean match) throws Exception {
+    meaningOffers();
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var card=JSON.<ObjectNode>valueToTree(csv.card(human,challenge,scope.practiceRef()));
+    var metadata=new MeaningMetadata(db,csv);
+    org.springframework.test.util.ReflectionTestUtils.setField(metadata,"discoveryEnabled",true);
+    var fixture=parse(getClass().getResourceAsStream("/discovery/external-v2.json").readAllBytes());
+    var read=fixture.withObject("/read").put("practiceRef",scope.practiceRef().toString())
+        .put("analysisId",scope.analysisId().toString()).put("revision",1).put("batchId",proposal(0).get("batchId").asText());
+    read.set("unitProfileRef",open.get("unitProfileRef"));
+    assertThat(metadata.read(user,read,false).path("state").asText()).isEqualTo("WAIT_CLASSIFICATION");
+    var heading=card.at("/rowModel/source/projection/header/1").asText();
+    card.put("termVerification","COMPLETE");
+    metadata.remember(human,challenge,card,match?Set.of(heading):Set.of());
+    assertThat(metadata.read(user,read,false).path("state").asText()).isEqualTo(match?"WAIT_HUMAN":"LOCAL_ONLY");
+  }
+
+  @Test void discoveryProofWaitIsLocalUnlessTransportIsDown() {
+    var evidence=new CsvDiscoveryEvidence(db);
+    var a=UUID.randomUUID();
+    var b=UUID.randomUUID();
+    var pending=new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(30),null,null,null,503);
+    assertThatThrownBy(()->evidence.proof(tenant,a,()->{throw pending;}))
+        .isInstanceOfSatisfying(DomainFailure.class,f->assertThat(f.properties().get("retryAfter")).isEqualTo(108000L));
+    assertThatThrownBy(()->new CsvDiscoveryEvidence(db).proof(tenant,a,()->fail("early probe"))).isInstanceOf(DomainFailure.class);
+    assertThat(evidence.proof(tenant,b,()->"ready")).isEqualTo("ready");
+    assertThatThrownBy(()->evidence.proof(tenant,b,()->{throw new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null);}))
+        .isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->evidence.proof(tenant,UUID.randomUUID(),()->fail("shared outage"))).isInstanceOf(DomainFailure.class);
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_discovery_wait set opened_at=clock_timestamp()-interval '31 hours',
+          retry_at=clock_timestamp()-interval '1 second' where tenant_id=:t and resolved_at is null
+        """).param("t",tenant).update()).isEqualTo(2);
+    assertThatThrownBy(()->evidence.proof(tenant,a,()->{throw SourceApiConversation.conflict("DISCOVERY_RELEASE_CHANGED");}))
+        .hasMessage("DISCOVERY_RELEASE_CHANGED");
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_discovery_wait where tenant_id=:t and resolved_at is null")
+        .param("t",tenant).query(Integer.class).single()).isZero();
   }
 
   @Test void discoveryOutageIsSharedDurableAndNeverExhausted() {
