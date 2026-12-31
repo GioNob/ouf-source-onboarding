@@ -1045,6 +1045,74 @@ public class RowCsvPractice {
         || h.phase().decided() && h.phase()!=Phase.APPROVED || h.phase()==Phase.STALE) throw stale();
   }
 
+  private void discoveryAuthority(PrincipalContext actor,Head h,MeaningMetadata.Query query,
+                                  CsvDiscoveryEligibility.Command cmd) {
+    if(cmd==null) metadataAuthority(actor,h,query);
+    else {
+      RowCsvAccess.authority(columnAccess,actor.actorType()==PrincipalContext.ActorType.HUMAN
+          && actor.servicePrincipalId()==null);
+      h.owner(actor);
+      authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+      if(!cmd.challenge().equals(h.challenge()) || !files.confirmed(h.asset(),h.source().at("/projection/header")))
+        throw stale();
+      mandate(h,h.batch(),false);
+    }
+    if(h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus())
+        || h.withdrawn() || h.receipt()==null || h.terms()==null || h.model()==null) throw stale();
+    if(!columnAccess || !h.eligible() || h.meaning()==null || !h.meaningEnabled()) throw new SecurityException();
+    if(!h.source().equals(h.model().get("source")) || !RowDraft.basis(h.model()).equals(h.basis())
+        || !h.pin().get("catalog").equals(h.model().get("catalog")) || h.revision()!=h.model().path("revision").asInt()
+        || !"PASS".equals(h.model().at("/result/status").textValue())) throw stale();
+  }
+
+  /** One column of the current review. No mutation of the review, selection, version or model. */
+  ObjectNode discovery(PrincipalContext actor,MeaningMetadata.Query query,CsvDiscoveryEligibility.Command cmd,
+                       CsvDiscoveryEvidence evidence) {
+    var id=cmd==null?query.practice():challenge(actor.tenantId(),cmd.challenge()).orElseThrow(SecurityException::new);
+    int ordinal=cmd==null?query.ordinal():cmd.ordinal();
+    var h=head(actor.tenantId(),id,false);
+    discoveryAuthority(actor,h,query,cmd);
+    var replay=evidence.replay(actor,cmd);
+    if(replay!=null) return replay;
+    if(h.termWait()!=null || termPublication(h) || h.warnings()==null) {
+      if(cmd!=null) throw stale();
+      return CsvDiscoveryClassification.pending().response();
+    }
+    var configuration=configuration(h);
+    if(cmd!=null) RowCsvAccess.current(cmd,h.version(),configuration);
+    var column=h.meaning().offers().path("columns").path(ordinal);
+    if(column.path("ordinal").asInt(-1)!=ordinal) throw stale();
+    long epoch=catalogEpoch(h.tenant(),false);
+    var scope=CsvDiscoveryEvidence.Scope.of(h.pin(),h.model(),h.terms(),h.challenge(),ordinal,configuration);
+    var inputs=evidence.inputs(scope,h.model(),h.terms(),cmd,false);
+    var selected=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
+    var decision=evidence.guard(h.tenant(),"SCAN:"+id+":"+ordinal,()->CsvDiscoveryEligibility.classify(
+        h.model(),ordinal,column.path("use").textValue(),h.warnings(),selected,inputs.lexicon(),inputs.confirmed(),
+        inputs.label(),()->storage.getObject().get(h.staging()),evidence.progress(scope,inputs.scan())));
+    if(decision.state()==CsvDiscoveryClassification.State.ALLOWED
+        || decision.state()==CsvDiscoveryClassification.State.NEEDS_MEANING) {
+      var release=evidence.guard(h.tenant(),"CATALOG",()->catalog(h));
+      if(!release.matches(h.pin()) || !evidence.guard(h.tenant(),"BINDINGS:"+hash(h.terms()),
+          ()->reviewBindingsMatch(h,release))) throw stale();
+    }
+    return tx.execute(status->{
+      CsvResponseTime.check();
+      var current=lock(h);
+      discoveryAuthority(actor,current,query,cmd);
+      if(current.termWait()!=null || termPublication(current) || !h.challenge().equals(current.challenge())
+          || catalogEpoch(h.tenant(),true)!=epoch || !db.sql("""
+              select exists(select from ouf_onboarding.approval_challenge where challenge_id=:c
+                and onboarding_version_id=:p and config_revision=:v and configuration_hash=:h
+                and status='CREATED' and expires_at>clock_timestamp() for update)
+              """).param("c",h.challenge()).param("p",id).param("v",h.version()).param("h",configuration)
+              .query(Boolean.class).single()) throw stale();
+      var prior=evidence.replay(actor,cmd);
+      if(prior!=null) return prior;
+      if(!inputs.equals(evidence.inputs(scope,current.model(),current.terms(),cmd,true))) throw stale();
+      return evidence.record(actor,scope,inputs,decision,cmd,query!=null && query.evidence()!=null);
+    });
+  }
+
   ObjectNode meaningMetadata(PrincipalContext actor,MeaningMetadata.Query query,MeaningMetadata metadata) {
     var h=head(actor.tenantId(),query.practice(),false);
     metadataAuthority(actor,h,query);
@@ -1056,6 +1124,8 @@ public class RowCsvPractice {
         || !"PASS".equals(h.model().at("/result/status").textValue())) throw stale();
     var choice=h.meaning()==null?null:snapshot(h);
     if(choice!=null && !choice.settled()) return MeaningMetadata.local("PROFILE_CLASSIFICATION_PENDING");
+    if(h.warnings()==null || h.warnings().has(h.source().at("/projection/header").path(query.ordinal()).asText()))
+      return MeaningMetadata.local("COLUMN_RESTRICTED");
     var epoch=catalogEpoch(h.tenant(),false);
     var release=catalog(h);
     if(!release.matches(h.pin()) || !reviewBindingsMatch(h,release)) throw stale();

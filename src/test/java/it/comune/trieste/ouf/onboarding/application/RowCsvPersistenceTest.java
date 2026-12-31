@@ -3175,6 +3175,106 @@ class RowCsvPersistenceTest {
     assertThat(executionDocument("candidate")).isEqualTo(candidate);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess") @Tag("meanings")
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void discoveryConfirmationFencedAcrossRestartRevocationAndReleaseChange(boolean empty) throws Exception {
+    meaningOffers();
+    if(empty) {
+      offerSet.withObject("/columns/1").put("state","EMPTY").putArray("options");
+      var leaf=vector.withObject("/rounds/0/proposal/basis/plan/leaves/1");
+      leaf.put("action","EXCLUDE").put("verdict","ABSTAIN").put("reason","Nessuna alternativa.");
+      leaf.remove(List.of("target","reader"));
+    }
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var card=csv.card(human,challenge,scope.practiceRef());
+    var model=(JsonNode)card.get("rowModel");
+    if(empty) assertThat(RowV2.openable(model.at("/plan/leaves/1"))).isFalse();
+    var bindings=RowModel.index(((JsonNode)card.get("configuration")).get("semanticReferenceBindings"),"semanticId");
+    var root=model.at("/plan/roots/record").asText();
+    var entry=UUID.randomUUID();
+    var doc=CsvDiscoveryEligibilityTest.manifest(entry,"titolo",false);
+    doc.withObject("/rules/0").put("kind","CLOSED").putArray("values").add(hash(JSON.valueToTree("Luce")))
+        .add(hash(JSON.valueToTree("Ombra")));
+    db.sql("""
+        insert into ouf_onboarding.csv_discovery_lexicon
+        (tenant_id,publication_set_id,class_revision,lexicon_version,manifest,expires_at)
+        values(:t,:p,:r,'2026-12-01',cast(:d as jsonb),clock_timestamp()+interval '1 hour')
+        """).param("t",tenant).param("p",UUID.fromString(model.at("/catalog/publicationSetId").asText()))
+        .param("r",UUID.fromString(bindings.get(root).get("revisionId").asText())).param("d",canonical(doc)).update();
+    var fixture=parse(getClass().getResourceAsStream("/discovery/external-v2.json").readAllBytes());
+    var read=fixture.withObject("/read").put("practiceRef",scope.practiceRef().toString())
+        .put("analysisId",scope.analysisId().toString()).put("revision",1).put("batchId",proposal(0).get("batchId").asText());
+    read.set("unitProfileRef",open.get("unitProfileRef"));
+    var metadata=new MeaningMetadata(db,csv);
+    org.springframework.test.util.ReflectionTestUtils.setField(metadata,"discoveryEnabled",true);
+    assertThat(metadata.read(user,read,false)).isEqualTo(fixture.get("human"));
+    var cmd=fixture.withObject("/confirm").put("challengeId",challenge.toString()).put("lexiconEntryId",entry.toString())
+        .put("expectedVersion",(Integer)review.get("version")).put("configurationHash",(String)review.get("configurationHash"));
+    var body=JSON.writeValueAsBytes(cmd);
+    assertThatThrownBy(()->metadata.confirm(user,challenge,body)).isInstanceOf(SecurityException.class);
+    try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      Callable<ObjectNode> confirm=()->metadata.confirm(human,challenge,body);
+      var results=pool.invokeAll(List.of(confirm,confirm));
+      assertThat(results.getFirst().get()).isEqualTo(results.getLast().get());
+    }
+    assertThatThrownBy(()->metadata.confirm(human,challenge,JSON.writeValueAsBytes(cmd.deepCopy()
+        .put("lexiconEntryId",UUID.randomUUID().toString())))).isInstanceOfSatisfying(DomainFailure.class,
+          e->assertThat(e.code()).isEqualTo("IDEMPOTENCY_KEY_REUSE"));
+    var allowed=metadata.read(user,read,false);
+    assertThat(allowed.path("field").asText()).isEqualTo("HUMAN_CONFIRMED_LEXICON_TERM");
+    var proof=allowed.deepCopy().retain("practiceRef","ordinal","revision","operationId","classificationGeneration","evidenceHash")
+        .put("contract","MeaningEvidenceV2");
+    var restarted=new MeaningMetadata(db,csv);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"discoveryEnabled",true);
+    assertThat(restarted.read(user,proof,true)).isEqualTo(allowed);
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("version",review.get("version"));
+    if(empty) {
+      var exclude=choice(review,false).put("complete",false);
+      exclude.withObject("/columns/1").put("action","EXCLUDE").remove("optionId");
+      exclude.withArray("/columns").remove(0);
+      var saved=submit(challenge,exclude);
+      assertThat(metadata.read(user,read,false).path("reasonCode").asText()).isEqualTo("HUMAN_EXCLUDED");
+      assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(DomainFailure.class);
+      var other=choice(review,false).put("complete",false).put("expectedVersion",(Integer)saved.get("version"));
+      other.withArray("/columns").remove(1);
+      submit(challenge,other);
+      assertThat(metadata.read(user,read,false).path("reasonCode").asText()).isEqualTo("HUMAN_EXCLUDED");
+      return;
+    }
+    changedTerm=root;
+    assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(DomainFailure.class);
+    changedTerm=null;
+    db.sql("update ouf_onboarding.csv_discovery_lexicon set revoked=true where tenant_id=:t").param("t",tenant).update();
+    assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(DomainFailure.class);
+    db.sql("""
+        insert into ouf_onboarding.csv_discovery_lexicon
+        select tenant_id,publication_set_id,class_revision,'2026-12-02',manifest,clock_timestamp()-interval '1 second',false
+        from ouf_onboarding.csv_discovery_lexicon where tenant_id=:t
+        """).param("t",tenant).update();
+    assertThat(metadata.read(user,read,false).path("reasonCode").asText()).isEqualTo("DISCOVERY_NOT_AUTHORIZED");
+    assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(DomainFailure.class);
+    doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),eq(false));
+    assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(SecurityException.class);
+  }
+
+  @Test void discoveryOutageIsSharedDurableAndNeverExhausted() {
+    var evidence=new CsvDiscoveryEvidence(db);
+    var transientFailure=new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_SERVICE_WAIT","private",
+        Map.of("retryAfter",75,"retryable",true));
+    assertThatThrownBy(()->evidence.guard(tenant,"CATALOG",()->{throw transientFailure;}))
+        .isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(()->new CsvDiscoveryEvidence(db).guard(tenant,"CATALOG",()->fail("premature probe")))
+        .isInstanceOf(DomainFailure.class);
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_discovery_wait set failures=130,opened_at=clock_timestamp()-interval '2 days',
+          retry_at=clock_timestamp()-interval '1 second' where tenant_id=:t and resolved_at is null
+        """).param("t",tenant).update()).isOne();
+    assertThat(new CsvDiscoveryEvidence(db).guard(tenant,"CATALOG",()->"ready")).isEqualTo("ready");
+    assertThat(db.sql("select count(*) from ouf_onboarding.csv_discovery_wait where tenant_id=:t and resolved_at is null")
+        .param("t",tenant).query(Integer.class).single()).isZero();
+  }
+
   @Test @Tag("columnAccess") void verifiedMeaningFollowsTheActiveReviewAndMandate() {
     var review=controlledCard();
     var old=(UUID)review.get("challengeId");

@@ -226,6 +226,37 @@ class RowCsvBoundaryTest {
     assertThat(json.readTree((byte[])denied.getBody()).path("code").asText()).isEqualTo("MEANING_ORIGIN_DENIED");
   }
 
+  @Test void discoveryV2UsesExistingDelegatedAndIndependentChannels() throws Exception {
+    var fixture=json.readTree(getClass().getResourceAsStream("/discovery/external-v2.json"));
+    var metadata=mock(MeaningMetadata.class);
+    ReflectionTestUtils.setField(api,"metadata",metadata);
+    var allowed=(com.fasterxml.jackson.databind.node.ObjectNode)fixture.get("metadata");
+    when(metadata.read(any(),eq(fixture.get("verify")),eq(true))).thenReturn(allowed);
+    var raw=json.writeValueAsBytes(fixture.get("verify"));
+    var response=api.verifyMeaning(metadataRequest(raw,"tenant",Instant.now().getEpochSecond()+30,peer));
+    assertThat(json.readTree((byte[])response.getBody())).isEqualTo(allowed);
+    var read=ManagedOnboardingReviewService.READ;
+    var envelope=json.createObjectNode().put("CapabilityID",read).put("GatewayBindingRef","capability://"+read);
+    envelope.set("Arguments",fixture.get("read"));
+    var bytes=json.writeValueAsBytes(envelope);
+    var req=new MockHttpServletRequest("POST",RowModelApi.PATH+"/read");
+    req.setContent(bytes);
+    long now=Instant.now().getEpochSecond();
+    var receipt=new PermissionDelegationVerifier.Receipt(1,"source-api-owner","POST",req.getRequestURI(),
+        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),read,now,now+30,
+        issuer,"gateway","mcp","owner","tenant","1","",read+" "+preview,null);
+    req.addHeader(SourceApiMcpApi.HEADER,signed(receipt,"ouf-source-api-owner-v1."));
+    when(metadata.read(any(),eq(fixture.get("read")),eq(false))).thenReturn(allowed);
+    var result=api.read(req);
+    assertThat(json.readTree((byte[])result.getBody())).isEqualTo(allowed);
+    assertThat(result.getHeaders().getCacheControl()).isEqualTo("no-store");
+    var ths=new CsvDiscoveryMeaningThsApi(metadata);
+    var noSession=ths.confirm(fixture.at("/confirm/challengeId").asText(),
+        json.writeValueAsBytes(fixture.get("confirm")),new MockHttpServletRequest());
+    assertThat(noSession.getStatusCode().value()).isEqualTo(403);
+    verify(metadata,never()).confirm(any(),any(),any());
+  }
+
   @Test void temporaryMetadataFailuresReturnClosedWaitAndNoData() throws Exception {
     var errors=new ArrayList<RuntimeException>();
     errors.add(new org.springframework.transaction.TransactionTimedOutException("private"));

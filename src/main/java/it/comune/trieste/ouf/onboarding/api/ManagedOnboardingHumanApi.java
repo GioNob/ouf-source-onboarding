@@ -194,7 +194,10 @@ public class ManagedOnboardingHumanApi {
       }
     }
     if (complete && "CREATED".equals(status)) {
-      if(metadata!=null && card.path("csvPractice").asBoolean()) metadata.remember(person,id,card);
+      if(metadata!=null && card.path("csvPractice").asBoolean()) {
+        metadata.remember(person,id,card);
+        metadata.discoveryChoices(person,id,card);
+      }
       var contents=json.createObjectNode().put("tenant",person.tenantId()).put("issuer",person.issuer())
           .put("subject",person.subjectId()).put("challenge",id.toString());
       for (String field:List.of("configuration_hash","lockVersion","configuration","rowModel","comparisonFingerprint","verifiedTerms"))

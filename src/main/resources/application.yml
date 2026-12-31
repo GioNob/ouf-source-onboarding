@@ -50,6 +50,7 @@ ouf:
       poll-ms: ${OUF_ONB_ROW_CONTROL_POLL_MS:1000}
     row-model:
       meaning-metadata-enabled: ${OUF_ONB_ROW_MODEL_MEANING_METADATA_ENABLED:false}
+      discovery-v2-enabled: ${OUF_ONB_ROW_MODEL_DISCOVERY_V2_ENABLED:false}
       codelist-v1-enabled: ${OUF_ONB_ROW_CODELIST_V1_ENABLED:false}
       codelist-v3-enabled: ${OUF_ONB_ROW_CODELIST_V3_ENABLED:false}
       codelist-v2-enabled: ${OUF_ONB_ROW_CODELIST_V2_ENABLED:false}

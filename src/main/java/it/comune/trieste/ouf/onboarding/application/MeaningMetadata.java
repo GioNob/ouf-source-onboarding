@@ -4,23 +4,24 @@ import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
-import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.*;
 import java.text.Normalizer;
 import java.util.*;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
-/** Only verified Registry labels, never the text of an MCP offer or a profile heading. */
+/** Verified Registry labels in V1 and owner-approved lexical entries in V2. */
 @Service
 @ConditionalOnProperty(name={"ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled",
     "ouf.onboarding.row-model.meaning-metadata-enabled"},havingValue="true")
 public final class MeaningMetadata {
   public static final String VIEW="MEANING_METADATA_V1";
+  public static final String VIEW_V2="MEANING_METADATA_V2";
+  @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.discovery-v2-enabled:false}")
+  private boolean discoveryEnabled;
   public static final String VERIFY="ouf.onboarding.meaning-metadata.verify";
   private static final String CONTRACT="MeaningMetadataV1";
   private static final String BAD="SEM_DISCOVERY_ARGUMENTS_INVALID";
@@ -35,9 +36,11 @@ public final class MeaningMetadata {
     this.csv=csv;
   }
 
-  record Query(UUID practice,int revision,int ordinal,UUID analysis,String batch,JsonNode unit,String evidence) {
+  record Query(UUID practice,int revision,int ordinal,UUID analysis,String batch,JsonNode unit,String evidence,
+               boolean discovery,UUID operation,int generation) {
     static Query parseRequest(JsonNode args,boolean verification) {
-      require(args.isObject() && args.size()==(verification?4:8),BAD);
+      boolean v2=verification?args.has("contract"):VIEW_V2.equals(args.path("view").textValue());
+      require(args.isObject() && args.size()==(verification?(v2?7:4):8),BAD);
       var practice=VisibilityWire.uuid(args.path("practiceRef"));
       var revision=args.path("revision");
       var ordinal=args.path("ordinal");
@@ -46,16 +49,20 @@ public final class MeaningMetadata {
       if(verification) {
         var hash=args.path("evidenceHash");
         require(hash.isTextual() && hash.asText().matches("sha256:[0-9a-f]{64}"),BAD);
-        return new Query(practice,revision.intValue(),ordinal.intValue(),null,null,null,hash.asText());
+        var generation=args.path("classificationGeneration");
+        require(!v2 || "MeaningEvidenceV2".equals(args.path("contract").textValue())
+            && generation.isInt() && generation.intValue()>0,BAD);
+        return new Query(practice,revision.intValue(),ordinal.intValue(),null,null,null,hash.asText(),
+            v2,v2?VisibilityWire.uuid(args.path("operationId")):null,generation.asInt());
       }
       var unit=args.path("unitProfileRef");
-      require(RowV2.is(args) && VIEW.equals(args.path("view").textValue())
+      require(RowV2.is(args) && (v2 || VIEW.equals(args.path("view").textValue()))
           && "table:0".equals(SourceUnitProfiles.Reference.parse(unit).unitRef()),BAD);
       // The opening binds the MCP batch by its digest, not by a UUID.
       var batch=args.path("batchId");
       require(batch.isTextual() && batch.asText().matches("[a-f0-9]{64}"),BAD);
       return new Query(practice,revision.intValue(),ordinal.intValue(),VisibilityWire.uuid(args.path("analysisId")),
-          batch.asText(),unit,null);
+          batch.asText(),unit,null,v2,null,0);
     }
 
     void matches(int current,UUID analysisId,String batchId,JsonNode profile) {
@@ -64,14 +71,29 @@ public final class MeaningMetadata {
     }
 
     ObjectNode checked(ObjectNode result) {
-      if(evidence!=null && !evidence.equals(result.path("evidenceHash").textValue())) throw RowModelArchive.stale();
+      if(evidence!=null && (!evidence.equals(result.path("evidenceHash").textValue()) || discovery &&
+          (!operation.toString().equals(result.path("operationId").textValue())
+              || generation!=result.path("classificationGeneration").asInt()
+              || !evidence.equals(hash(result.deepCopy().without("evidenceHash")))))) throw RowModelArchive.stale();
       return result;
     }
   }
 
   public ObjectNode read(PrincipalContext actor,JsonNode args,boolean verification) {
     var query=Query.parseRequest(args,verification);
+    if(query.discovery()) {
+      if(!discoveryEnabled) throw new SecurityException();
+      return query.checked(csv.discovery(actor,query,null,new CsvDiscoveryEvidence(db)));
+    }
     return query.checked(csv.meaningMetadata(actor,query,this));
+  }
+
+  public ObjectNode confirm(PrincipalContext actor,UUID challenge,byte[] body) {
+    if(!discoveryEnabled || actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null)
+      throw new SecurityException();
+    var command=CsvDiscoveryEligibility.parseCommand(body);
+    require(challenge.equals(command.challenge()),BAD);
+    return csv.discovery(actor,null,command,new CsvDiscoveryEvidence(db));
   }
 
   // This method is called only after the direct HUMAN review checked the exact
@@ -82,6 +104,10 @@ public final class MeaningMetadata {
     var model=card.path("rowModel");
     if(!RowV2.is(model) || !RowV2.columnPolicy(model) || !"COMPLETE".equals(card.path("termVerification").asText())) return;
     var labels=labels(model,card.path("verifiedTerms"));
+    if(discoveryEnabled && card.has("meaningReview")) {
+      for(var leaf:model.at("/plan/leaves")) if(RowV2.openable(leaf) && "PROPERTY".equals(leaf.at("/target/role").textValue()))
+        add(labels,card.path("verifiedTerms"),leaf.at("/target/propertyIri").asText(),"PROPERTY");
+    }
     if(labels.isEmpty()) return;
     db.sql("""
         insert into ouf_onboarding.csv_meaning_metadata(challenge_id,profile_hash,labels)
@@ -96,6 +122,27 @@ public final class MeaningMetadata {
         .param("labels",canonical(labels)).param("tenant",actor.tenantId()).param("issuer",actor.issuer())
         .param("subject",actor.subjectId()).param("config",card.required("configuration_hash").textValue())
         .param("revision",model.required("revision").intValue()).update();
+  }
+
+  /** Optional, local-only choices. Never amend the review, its fingerprint or its selection. */
+  public void discoveryChoices(PrincipalContext actor,UUID challenge,ObjectNode card) {
+    if(!discoveryEnabled || !card.has("meaningReview") || !challenge.toString().equals(card.path("challenge_id").asText())
+        || !"COMPLETE".equals(card.path("termVerification").asText())) return;
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null
+        || !actor.scopes().contains(RowModelService.REVIEW)) throw new SecurityException();
+    try {
+      var model=card.path("rowModel");
+      var root=card.path("verifiedTerms").path(model.at("/plan/roots/record").asText());
+      if(!"CLASS".equals(root.path("artifactType").textValue())) return;
+      var lexicon=new CsvDiscoveryEvidence(db).lexicon(actor.tenantId(),VisibilityWire.uuid(model.at("/catalog/publicationSetId")),
+          VisibilityWire.uuid(root.path("revisionId")),false);
+      if(lexicon==null) return;
+      var choices=lexicon.choices(card.at("/meaningReview/columns"),card.path("personalWarnings"));
+      if(!choices.path("columns").isEmpty()) card.set("discoveryLexicon",choices);
+    } catch(IllegalArgumentException | org.springframework.dao.DataAccessException unavailable) {
+      // The separate discovery channel reports the fault. The ordinary review stays usable.
+      card.remove("discoveryLexicon");
+    }
   }
 
   static ObjectNode labels(JsonNode model,JsonNode verified) {
@@ -128,7 +175,7 @@ public final class MeaningMetadata {
     return JSON.createObjectNode().put("contract",CONTRACT).put("state","LOCAL_ONLY").put("reasonCode",reason);
   }
 
-  private static String normalize(String label) {
+  static String normalize(String label) {
     var value=Normalizer.normalize(label,Normalizer.Form.NFC);
     if(value.length()<2 || value.length()>32 || !WORD.matcher(value).matches()
         || value.split("_").length>3) return null;
@@ -139,12 +186,12 @@ public final class MeaningMetadata {
     return Normalizer.normalize(term,Normalizer.Form.NFKC).toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT);
   }
 
-  private static String fold(String value) {
+  static String fold(String value) {
     var compatible=Normalizer.normalize(value,Normalizer.Form.NFKD).toUpperCase(Locale.ROOT).toLowerCase(Locale.ROOT);
     return MARKS.matcher(compatible).replaceAll("");
   }
 
-  private static boolean matches(Set<String> words,String cell) {
+  static boolean matches(Set<String> words,String cell) {
     if(cell.isEmpty()) return false;
     var value=fold(cell);
     if(words.contains(value)) return true;
@@ -193,15 +240,19 @@ public final class MeaningMetadata {
     return document(projected,model,config,labels,ordinal,human,bytes);
   }
 
-  static ObjectNode document(JsonNode pin,JsonNode model,JsonNode config,JsonNode labels,int ordinal,
-                             boolean human,Supplier<byte[]> bytes) {
-    var source=model.required("source");
+  static void validateProjection(JsonNode pin) {
     var tenant=pin.path("tenant").asText("");
     require(!tenant.isBlank() && tenant.length()<=256 && tenant.chars().noneMatch(Character::isISOControl),BAD);
     require(pin.path("sourceId").asText().matches("csv-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),BAD);
     VisibilityWire.uuid(pin.path("assetId"));
     VisibilityWire.uuid(pin.path("practiceRef"));
     require("table:0".equals(SourceUnitProfiles.Reference.parse(pin.path("unitProfileRef")).unitRef()),BAD);
+  }
+
+  static ObjectNode document(JsonNode pin,JsonNode model,JsonNode config,JsonNode labels,int ordinal,
+                             boolean human,Supplier<byte[]> bytes) {
+    var source=model.required("source");
+    validateProjection(pin);
     var name=source.at("/projection/header").path(ordinal);
     if(!name.isTextual()) throw RowModelArchive.stale();
     var leaf=RowModel.index(model.at("/plan/leaves"),"field").get(name.textValue());

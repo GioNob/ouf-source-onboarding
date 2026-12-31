@@ -238,7 +238,12 @@ public class RowModelApi {
   }
 
   private ResponseEntity<?> meaning(HttpServletRequest request,byte[] raw,boolean verification) {
+    boolean discovery=false;
+    String operation=null;
     try {
+      var body=RowModelService.request(raw);
+      var args=verification?body:body.required("Arguments");
+      discovery=verification?args.has("contract"):MeaningMetadata.VIEW_V2.equals(args.path("view").textValue());
       String path=request.getRequestURI();
       if(request.getQueryString()!=null || !(PATH+(verification?"/meaning-metadata/verify":"/read")).equals(path))
         throw new SecurityException();
@@ -249,15 +254,38 @@ public class RowModelApi {
           :receipts.verifySourceApi(proof,path,ManagedOnboardingReviewService.READ,raw).principal();
       var actor=delegated.get();
       if(verification && !service.tenantId().equals(actor.tenantId())) throw new SecurityException();
-      var body=RowModelService.request(raw);
-      var args=verification?body:body.required("Arguments");
+      if(discovery && verification) operation=args.path("operationId").textValue();
       var result=OwnerWindow.csv(request).call(()->csvResponse(metadata.read(actor,args,verification)));
       if(!actor.equals(delegated.get()) || verification && !service.equals(csvActor(request,MeaningMetadata.VERIFY)))
         throw new SecurityException();
       return result;
     } catch(RuntimeException failure) {
+      if(discovery) return discoveryError(failure,operation,false);
       return meaningError(failure);
     }
+  }
+
+  static ResponseEntity<?> discoveryError(RuntimeException failure,String operation,boolean human) {
+    var out=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    var delay=ThsRetryAfter.csvDelay(failure);
+    boolean denied=failure instanceof SecurityException || failure instanceof DomainFailure f
+        && (f.status()==HttpStatus.FORBIDDEN || f.status()==HttpStatus.UNAUTHORIZED);
+    boolean conflict=failure instanceof DomainFailure f && "IDEMPOTENCY_KEY_REUSE".equals(f.code());
+    boolean malformed=failure instanceof IllegalArgumentException;
+    if(!denied && !malformed && !conflict && (delay!=null || RowRetry.interruptedTransport(failure))) {
+      long seconds=Math.max(5,ThsRetryAfter.seconds(delay));
+      out.put("status","WAITING").put("code","MEANING_VERIFICATION_UNAVAILABLE")
+          .put("retryable",true).put("retryAfterSeconds",seconds);
+      return ResponseEntity.status(503).cacheControl(CacheControl.noStore()).header("Retry-After",Long.toString(seconds))
+          .contentType(MediaType.APPLICATION_JSON).body(RowModelService.csvBytes(out));
+    }
+    out.put("status","REJECTED").put("code",malformed?"SEM_DISCOVERY_ARGUMENTS_INVALID":
+        denied?"MEANING_ORIGIN_DENIED":conflict?"IDEMPOTENCY_KEY_REUSE":
+        human?"DISCOVERY_CARD_STALE":"MEANING_METADATA_STALE").put("retryable",false);
+    if(!malformed && !denied && operation!=null && operation.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
+      out.put("operationId",operation);
+    return ResponseEntity.status(malformed?400:denied?403:409).cacheControl(CacheControl.noStore())
+        .contentType(MediaType.APPLICATION_JSON).body(RowModelService.csvBytes(out));
   }
 
   static ResponseEntity<?> meaningError(RuntimeException failure) {
@@ -310,7 +338,7 @@ public class RowModelApi {
       throw invalid;
     }
     if(metadata!=null && ManagedOnboardingReviewService.READ.equals(capability)
-        && MeaningMetadata.VIEW.equals(RowModelService.request(raw).at("/Arguments/view").textValue()))
+        && Set.of(MeaningMetadata.VIEW,MeaningMetadata.VIEW_V2).contains(RowModelService.request(raw).at("/Arguments/view").asText()))
       return meaning(request,raw,false);
     var p = verify(request,raw,capability);
     var args = RowModelService.request(raw).required("Arguments");

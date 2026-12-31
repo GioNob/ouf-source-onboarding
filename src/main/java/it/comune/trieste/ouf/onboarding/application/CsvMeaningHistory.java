@@ -79,6 +79,19 @@ record CsvMeaningHistory(JdbcClient db) {
         }).optional().orElseGet(()->new Snapshot(State.UNCONFIRMED,JSON.createArrayNode()));
   }
 
+  /** Omission from a partial snapshot or a failed carry is not permission to reopen discovery. */
+  JsonNode discoveryChoice(UUID practice,int version,int ordinal,Snapshot snapshot) {
+    for(var choice:snapshot.choices()) if(choice.path("ordinal").asInt(-1)==ordinal) return choice;
+    return db.sql("""
+        select item::text from ouf_onboarding.csv_meaning_command m
+        cross join lateral jsonb_array_elements(m.choices::jsonb->'columns') as c(item)
+        where m.practice_id=:p and m.version<=:v and (item->>'ordinal')::integer=:o
+        order by m.version desc limit 1
+        """).param("p",practice).param("v",version).param("o",ordinal)
+        .query(String.class).optional().map(CsvMeaningHistory::document)
+        .filter(c->!c.path("open").asBoolean()).orElse(null);
+  }
+
   static Map<String,Object> saved(int version,JsonNode basis,JsonNode offers,JsonNode choices,JsonNode warnings) {
     var reply=new HashMap<>(RowCsvMeanings.Conflict.report(RowCsvMeanings.conflicts(basis,offers,choices,warnings)));
     reply.putAll(Map.of("state","SAVED","version",version,"confirmed",choices.size(),"total",offers.get("columns").size()));

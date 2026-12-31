@@ -1,0 +1,119 @@
+{
+  "schema": [
+    "TABLE",
+    ",",
+    [
+      "id",
+      "c"
+    ]
+  ],
+  "batchBasis": [
+    "CSV_EXTERNAL_DISCOVERY_V2",
+    "00000000-0000-4000-8000-000000000003"
+  ],
+  "configurationBasis": {
+    "challengeId": "00000000-0000-4000-8000-000000000006",
+    "revision": 2,
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "expectedVersion": 7
+  },
+  "read": {
+    "contract": "ouf.row-model.v2",
+    "view": "MEANING_METADATA_V2",
+    "analysisId": "00000000-0000-4000-8000-000000000003",
+    "batchId": "b116198c72b68f9341ae7521951ea1e7c9cc05c62c3675142ba057bb9c65fdae",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "unitProfileRef": {
+      "profileId": "00000000-0000-4000-8000-000000000005",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+    },
+    "revision": 2,
+    "ordinal": 1
+  },
+  "metadata": {
+    "contract": "MeaningMetadataV2",
+    "state": "ALLOWED",
+    "tenant": "t1",
+    "sourceId": "csv-00000000-0000-4000-8000-000000000001",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "assetId": "00000000-0000-4000-8000-000000000004",
+    "unitProfileRef": {
+      "profileId": "00000000-0000-4000-8000-000000000005",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:6222c1175a5941de44982392edfe8304b490f07cfe6b5721aa90b21076bb8cb1"
+    },
+    "revision": 2,
+    "ordinal": 1,
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "policyVersion": "CSV_DISCOVERY_POLICY_V2",
+    "lexiconVersion": "2026-12-01",
+    "field": "APPROVED_LEXICON_TERM",
+    "meaningTerms": [
+      "colore"
+    ],
+    "classTerms": [
+      "oggetto"
+    ],
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202"
+  },
+  "pending": {
+    "contract": "MeaningMetadataV2",
+    "state": "WAIT_CLASSIFICATION",
+    "reasonCode": "PROFILE_CLASSIFICATION_PENDING",
+    "retryAfterSeconds": 15
+  },
+  "human": {
+    "contract": "MeaningMetadataV2",
+    "state": "WAIT_HUMAN",
+    "reasonCode": "NO_APPROVED_MEANING"
+  },
+  "local": {
+    "contract": "MeaningMetadataV2",
+    "state": "LOCAL_ONLY",
+    "reasonCode": "COLUMN_RESTRICTED"
+  },
+  "confirm": {
+    "contract": "ouf.csv.discovery-meaning.v1",
+    "commandKey": "00000000-0000-4000-8000-000000000011",
+    "challengeId": "00000000-0000-4000-8000-000000000006",
+    "expectedVersion": 7,
+    "configurationHash": "sha256:18b4b2d354f169bf6eff80efee2fd984bca404a3d7d059f6e597c1231029059b",
+    "ordinal": 1,
+    "lexiconVersion": "2026-12-01",
+    "lexiconEntryId": "00000000-0000-4000-8000-000000000012",
+    "action": "CONFIRM_MEANING"
+  },
+  "recorded": {
+    "contract": "ouf.csv.discovery-meaning.v1",
+    "state": "RECORDED",
+    "ordinal": 1,
+    "classificationGeneration": 3,
+    "searchState": "QUEUED",
+    "practiceVersion": 7
+  },
+  "verify": {
+    "contract": "MeaningEvidenceV2",
+    "practiceRef": "00000000-0000-4000-8000-000000000002",
+    "revision": 2,
+    "ordinal": 1,
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "classificationGeneration": 3,
+    "evidenceHash": "sha256:5c1cbacff19fb665bba09b5d5481d9150eba6f97c107b99d23403b6fd34ba202"
+  },
+  "stale": {
+    "status": "REJECTED",
+    "code": "MEANING_METADATA_STALE",
+    "operationId": "00000000-0000-4000-8000-000000000010",
+    "retryable": false
+  },
+  "waiting": {
+    "status": "WAITING",
+    "code": "MEANING_VERIFICATION_UNAVAILABLE",
+    "retryable": true,
+    "retryAfterSeconds": 60
+  }
+}

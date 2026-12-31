@@ -8,6 +8,20 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void discoveryErrorsHaveOnlySafeFieldsAndRespectTheDelay() throws Exception {
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var fixture=json.readTree(getClass().getResourceAsStream("/discovery/external-v2.json"));
+    var unavailable=new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+        org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"CSV_SERVICE_WAIT","private",java.util.Map.of("retryAfter",60));
+    var id=fixture.at("/verify/operationId").asText();
+    var wait=RowModelApi.discoveryError(unavailable,id,false);
+    assertThat(json.readTree((byte[])wait.getBody())).isEqualTo(fixture.get("waiting"));
+    assertThat(wait.getHeaders().getFirst("Retry-After")).isEqualTo("60");
+    var stale=RowModelApi.discoveryError(new IllegalStateException("private"),id,false);
+    assertThat(json.readTree((byte[])stale.getBody())).isEqualTo(fixture.get("stale"));
+    assertThat(stale.getHeaders().getCacheControl()).isEqualTo("no-store");
+  }
+
   @Test void verificationRequiresGatewayEvenWithAWellFormedEvidence() throws Exception {
     var api=new RowModelApi(mock(PermissionDelegationVerifier.class),mock(RowModelService.class));
     org.springframework.test.util.ReflectionTestUtils.setField(api,"metadata",
