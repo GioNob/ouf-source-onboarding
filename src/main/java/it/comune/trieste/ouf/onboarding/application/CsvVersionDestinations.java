@@ -153,7 +153,8 @@ final class CsvVersionDestinations {
         join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id and o.bundle_ref=b.bundle_ref
         join ouf_onboarding.csv_practice newer on newer.base_practice=p.practice_id and newer.source_id=p.source_id
         join ouf_onboarding.onboarding_version head on head.onboarding_version_id=newer.practice_id
-        where newer.practice_id=:current and head.state='ACTIVE' and newer.tenant_id=p.tenant_id
+        where newer.practice_id=:current and head.state in ('ACTIVE','SUPERSEDED') and newer.tenant_id=p.tenant_id
+          and newer.issuer=p.issuer and newer.subject_id=p.subject_id
           and p.tenant_id=:t and p.issuer=:i and p.subject_id=:u and p.practice_id=:p
           and v.state='SUPERSEDED' and not c.active and b.bundle_ref=:bundle and x.phase='VISIBLE'
         """).param("current",current).param("t",owner.tenant()).param("i",owner.issuer()).param("u",owner.subject())

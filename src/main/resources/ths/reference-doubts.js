@@ -18,10 +18,6 @@ globalThis.ReferenceDoubts=(()=>{
     let epoch=0, pendingCommand, saving=false;
     const turn=()=>ThsSession.turn('doubts','Controlla un gruppo e conferma solo la scelta che hai verificato.',
       ()=>list.querySelector('select')||byId('title'));
-    // Keep only an opaque command in memory while the outcome is uncertain.
-    function sameIntent(a,b) {
-      return a && Object.keys(b).every(k=>k==='commandKey' || b[k]===a[k]);
-    }
     function add(parent,tag,text) {
       const node=document.createElement(tag);
       if(text!==undefined) node.textContent=text;
@@ -62,51 +58,77 @@ globalThis.ReferenceDoubts=(()=>{
       reason.onchange=()=>{save.disabled=!reason.value;};
       change();
       save.onclick=async()=>{
-        if(version!==epoch || saving || save.disabled || ThsSession.denied) return;
+        if(version!==epoch || saving || pendingCommand || save.disabled || ThsSession.denied) return;
         if(Date.now()>=Date.parse(page.expiresAt)) return stop('Elenco scaduto. Apri un nuovo elenco prima di decidere.');
         const data=command(page,item,choice,option,reason.value,crypto.randomUUID());
-        if(sameIntent(pendingCommand,data)) data.commandKey=pendingCommand.commandKey;
         pendingCommand=data;
-        saving=true;
-        ThsSession.turn('saving','Il sistema verifica la versione e registra la scelta per questo gruppo.');
         select.disabled=reason.disabled=save.disabled=true;
-        status.textContent='Il sistema verifica il gruppo e registra la tua scelta.';
-        try {
-          const res=await ThsSession.fetch('api/decide',{method:'POST',redirect:'error',cache:'no-store',
-            headers:{'Content-Type':'application/json',...csrf},body:JSON.stringify(data)});
-          if(version!==epoch) return;
-          if(ThsSession.temporary(res.status)) throw new Error();
-          if(!res.ok) return stop('Pagina non più valida o accesso terminato. Riapri l’elenco e controlla i gruppi.');
-          const result=await res.json();
-          if(version!==epoch || ThsSession.denied) return;
-          if(pendingCommand===data) pendingCommand=null;
-          box.replaceChildren();
-          add(box,'p',result.state==='APPLYING'?'Il sistema sta applicando la scelta a tutto il gruppo.':
-            result.state==='NEEDS_REVIEW'?'Regola rinviata alla revisione.':'Scelta registrata per '+result.affected+' righe.');
-          status.textContent='Puoi controllare gli altri gruppi oppure chiudere la pagina.';
-        } catch {
-          if(version!==epoch || ThsSession.denied) return;
-          await load(query(page,page.page),true,data);
-        } finally {
-          saving=false;
-          if(version===epoch && !ThsSession.denied) {
+        await send(false);
+        async function send(recover) {
+          if(version!==epoch || saving || pendingCommand!==data || ThsSession.denied) return;
+          saving=true;
+          status.textContent=recover?'Verifico la ricevuta della stessa scelta.':'Il sistema verifica il gruppo e registra la tua scelta.';
+          ThsSession.turn('saving',status.textContent);
+          try {
+            // THS fences writes after a lost response. Verify current access
+            // and CSRF on a fresh list, never on the stale cursor. Its groups
+            // cannot change the frozen decision or prove the outcome.
+            if(recover) {
+              const access=await ThsSession.read('api/page',{afterWrite:true,cache:'no-store',redirect:'error',
+                current:()=>version===epoch && pendingCommand===data});
+              if(!access.ok) throw new Error();
+              await access.json();
+              if(version!==epoch || ThsSession.denied) return;
+              csrf={[access.headers.get('X-CSRF-Header')]:access.headers.get('X-CSRF-Token')};
+            }
+            const res=await ThsSession.fetch('api/decide',{method:'POST',redirect:'error',cache:'no-store',
+              headers:{'Content-Type':'application/json',...csrf},body:JSON.stringify(data)});
+            if(version!==epoch || ThsSession.denied) return;
+            if(ThsSession.temporary(res.status)) throw new Error();
+            if(!res.ok) {
+              pendingCommand=null;
+              return stop('Ricevuta non disponibile o accesso terminato. Riapri l’elenco e controlla i gruppi.');
+            }
+            const result=await res.json();
+            if(version!==epoch || ThsSession.denied) return;
+            if(result.commandKey!==data.commandKey || result.groupId!==data.groupId ||
+                result.version!==data.expectedVersion+1 || !['DECIDED','APPLYING','NEEDS_REVIEW'].includes(result.state)) throw new Error();
+            pendingCommand=null;
+            const message=result.state==='APPLYING'?'Il sistema sta applicando la scelta a tutto il gruppo.':
+              result.state==='NEEDS_REVIEW'?'Regola rinviata alla revisione.':'Scelta registrata per '+result.affected+' righe.';
+            if(recover || Date.now()>=Date.parse(page.expiresAt)) {
+              clear();
+              status.textContent=message+' Apri un nuovo elenco per continuare.';
+              ThsSession.turn('done',status.textContent);
+              return;
+            }
+            box.replaceChildren();
+            add(box,'p',message);
+            status.textContent='Puoi controllare gli altri gruppi oppure chiudere la pagina.';
             if(list.querySelector('select')) turn();
             else if(page.nextPage) ThsSession.turn('choices','Puoi passare alla pagina successiva.',()=>nav.lastElementChild);
             else ThsSession.turn('done','Hai esaminato la pagina.');
-          }
+          } catch {
+            if(version!==epoch || ThsSession.denied) return;
+            list.replaceChildren();
+            nav.replaceChildren();
+            status.textContent='Risposta interrotta. Recupera la ricevuta prima di fare altre scelte.';
+            const retry=add(nav,'button','Recupera la ricevuta');
+            retry.onclick=()=>send(true);
+            ThsSession.turn('choices',status.textContent,()=>retry);
+          } finally { saving=false; }
         }
       };
     }
     const query=(page,n)=>'?'+new URLSearchParams({listId:page.listId,page:n});
-    async function load(search,afterWrite=false,pending=null) {
-      if(saving && !afterWrite) return;
+    async function load(search) {
+      if(saving || pendingCommand) return;
       clear();
       const version=epoch;
-      status.textContent=afterWrite?'Il sistema verifica l’esito prima di permettere altre scelte.':'Il sistema controlla quali gruppi puoi vedere.';
+      status.textContent='Il sistema controlla quali gruppi puoi vedere.';
       ThsSession.turn('reading');
       try {
-        const res=await ThsSession.read('api/page'+search,{cache:'no-store',redirect:'error',afterWrite,
-          ...(afterWrite?{reconcileAfter:'5'}:{}),current:()=>epoch===version});
+        const res=await ThsSession.read('api/page'+search,{cache:'no-store',redirect:'error',current:()=>epoch===version});
         if(epoch!==version) return;
         if(!res.ok) return stop('Elenco non disponibile, scaduto o accesso terminato. Apri un nuovo elenco.');
         const page=await res.json();
@@ -115,15 +137,14 @@ globalThis.ReferenceDoubts=(()=>{
         history.replaceState(null,'',query(page,page.page));
         status.textContent='Pagina '+page.page+' · '+page.groups+' gruppi nell’elenco. '+(page.items.length?
           'Tocca a te scegliere quali risolvere.':'Nessun gruppo da decidere in questa pagina.')+
-          (page.arrivedLater?' Altri '+page.arrivedLater+' gruppi sono arrivati dopo. Apri un nuovo elenco per vederli.':'')+
-          (pending?' La risposta si è interrotta. Verifica quali gruppi restano aperti.':'');
+          (page.arrivedLater?' Altri '+page.arrivedLater+' gruppi sono arrivati dopo. Apri un nuovo elenco per vederli.':'');
         for(const item of page.items) show(item,page,csrf,version);
         if(page.page>1) add(nav,'button','Pagina precedente').onclick=()=>load(query(page,page.page-1));
         if(page.nextPage) add(nav,'button','Pagina successiva').onclick=()=>load(query(page,page.nextPage));
         if(page.items.length) turn();
         else ThsSession.turn('done','Nessun gruppo da decidere in questa pagina.');
         if(globalThis.setTimeout) setTimeout(()=>{
-          if(version===epoch) stop('Elenco scaduto. Apri un nuovo elenco per continuare.');
+          if(version===epoch && !pendingCommand) stop('Elenco scaduto. Apri un nuovo elenco per continuare.');
         },Math.max(0,Date.parse(page.expiresAt)-Date.now()));
       } catch { if(version===epoch) stop('Controllo sospeso. Riapri l’elenco per riprendere.'); }
     }
