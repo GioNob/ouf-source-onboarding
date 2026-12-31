@@ -219,6 +219,8 @@ final class OpenDataRule {
       boolean numeric=ValueReader.DATATYPES.get("integer").equals(datatype) || ValueReader.DATATYPES.get("decimal").equals(datatype);
       var scheme=leaf.at("/codelist/rule/target/schemeIri");
       if(!numeric && !term.has("unit") && !term.has("vocabularyRef") && !scheme.isTextual()) continue;
+      // National properties exist without a unit. The number still goes out with its type.
+      if(numeric && !term.hasNonNull("unit") && !term.has("vocabularyRef")) continue;
       var metadata=((ObjectNode)column).putObject("term");
       var label=text(term,"labelIt",200);
       require(label.codePoints().noneMatch(Character::isISOControl),INVALID);
@@ -231,8 +233,9 @@ final class OpenDataRule {
         metadata.put("datatype",datatype);
         metadata.set("unit",term.get("unit"));
       } else {
+        // A national property seldom names its list. The list is then the one of the approved plan, never a different one.
         require(!term.has("unit") && !term.has("datatype") && scheme.isTextual()
-            && scheme.equals(term.path("vocabularyRef")) && ValueReader.DATATYPES.get("concept").equals(datatype),INVALID);
+            && (!term.has("vocabularyRef") || scheme.equals(term.get("vocabularyRef"))) && ValueReader.DATATYPES.get("concept").equals(datatype),INVALID);
         metadata.set("vocabularyRef",scheme);
       }
     }

@@ -116,6 +116,19 @@ class RowCsvTermPlanTest {
     assertEquals("urn:test:scheme",rule.at("/columns/1/term/vocabularyRef").asText());
     assertFalse(rule.toString().contains("private"));
     var list=terms.withObject("/urn:test:list");
+    // National properties declare neither the list nor the unit.
+    list.remove("vocabularyRef");
+    var plain=(com.fasterxml.jackson.databind.node.ObjectNode)terms.get("urn:test:count");
+    var unit=plain.remove("unit");
+    var national=rule.deepCopy();
+    national.get("columns").forEach(c->((com.fasterxml.jackson.databind.node.ObjectNode)c).remove("term"));
+    OpenDataRule.bindTerms(national,model,terms);
+    assertFalse(national.at("/columns/0").has("term"));
+    assertEquals("urn:test:scheme",national.at("/columns/1/term/vocabularyRef").asText());
+    list.put("vocabularyRef","urn:test:other");
+    assertThrows(IllegalArgumentException.class,()->OpenDataRule.bindTerms(rule,model,terms));
+    list.put("vocabularyRef","urn:test:scheme");
+    plain.set("unit",unit);
     for(String invalid:List.of("", "x".repeat(201),"a\nb")) {
       list.put("labelIt",invalid);
       assertThrows(IllegalArgumentException.class,()->OpenDataRule.bindTerms(rule,model,terms));

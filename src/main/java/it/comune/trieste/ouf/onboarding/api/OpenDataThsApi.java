@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 @ConditionalOnProperty(name={"ouf.onboarding.open-data.enabled","ouf.onboarding.published-data.enabled",
     "ouf.authorization.ths.enabled"},havingValue="true")
 final class OpenDataThsApi {
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(OpenDataThsApi.class);
   private final OpenData commands;
   private final RowCsvPractice csv;
   private final ReviewTermsReader terms;
@@ -172,6 +173,10 @@ final class OpenDataThsApi {
   }
   @ExceptionHandler(DomainFailure.class) ResponseEntity<?> domain(DomainFailure f) { return ProblemHandler.waiting(ResponseEntity.status(f.status()),f)
       .cacheControl(CacheControl.noStore()).body(Map.of("code",f.code())); }
-  @ExceptionHandler(IllegalArgumentException.class) ResponseEntity<?> invalid() { return error(422,"OPEN_DATA_INVALID"); }
+  @ExceptionHandler(IllegalArgumentException.class) ResponseEntity<?> invalid(IllegalArgumentException failure) {
+    // The person can only read that the request is not valid. Whoever assists them needs the check that refused it.
+    LOG.warn("OPEN_DATA_REFUSED cause={}",RowAuthorityApi.trace(failure));
+    return error(422,"OPEN_DATA_INVALID");
+  }
   @ExceptionHandler(SecurityException.class) ResponseEntity<?> denied() { return error(403,"THS_ACCESS_DENIED"); }
 }
