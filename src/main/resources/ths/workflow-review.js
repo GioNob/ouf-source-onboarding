@@ -858,6 +858,7 @@
       delete job.rejected;
       rememberMeaning(job,row);
     }
+    /* discovery */ if (item.article.meanings.discovery?.defer()) { persistMeaning(job); controls(); return; }
     if (job.body || job.read) {
       controls();
       persistMeaning(job);
@@ -960,6 +961,7 @@
         flag.box.checked=old.box.checked;
         flag.comment.value=old.comment.value;
         flag.comment.hidden=!old.box.checked;
+        /* discovery */ if (flag.share && old.share) flag.share.checked=old.share.checked;
       }
     }
     if (item?.consent && current.consent) current.consent.value=item.consent.value;
@@ -968,6 +970,7 @@
     const sent=new Map(job.sent);
     for (const row of view.rows) {
       const edit=job.edits[row.column.ordinal];
+      /* discovery */ if (job.discovery && item) CsvDiscovery.compare(item,row,edit,choiceTitle);
       if (!edit || sameChoice(row.base,edit.choice)) continue;
       // The verification has already refused this attempt. Only the person can make it again.
       if (row.column.refused && sameChoice(row.column.refused.choice,edit.choice)) continue;
@@ -975,6 +978,7 @@
       const lost=!choice || edit.key && edit.key!==row.column.options[0]?.optionId;
       if (lost || row.base && !sameChoice(row.base,edit.base) && !sameChoice(row.base,sent.get(row.column.ordinal))) {
         row.notice=lost?'La proposta è cambiata. Scegli di nuovo.':'Questa colonna è cambiata in un’altra finestra. Controlla la scelta mostrata.';
+        /* discovery */ if (job.discovery && lost) row.notice=CsvDiscovery.lost(item,row,edit,choiceTitle);
         if (!lost) row.pending=edit;
         conflict=true;
       } else if (!decided(edit.choice)) {
@@ -1210,6 +1214,7 @@
           card.meaningReview.settled=false;
           const view=article.meanings;
           for (const row of view.rows) row.base=sent.get(row.column.ordinal) || null;
+          /* discovery */ view.discovery?.reset();
           view.showConflicts(result.conflicts,result.conflictReasons);
           finishMeaning(item,job,result.conflicts.length?'Le tue scelte sono salvate. Controlla le colonne indicate.':'Le tue scelte sono salvate.');
           if (expired(card)) return readMeaning(item);
@@ -1374,6 +1379,7 @@
     const group=element('div','',root);
     const tools=[];
     let plan, sending=false, timer, failures=0;
+    /* discovery */ let reloadPlan=false;
     const view=ThsSession.epoch;
     const here=()=>view===ThsSession.epoch && cards.get(id)?.card===card;
     const focus=e=>{ e.tabIndex=-1; e.focus(); };
@@ -1424,6 +1430,7 @@
       } catch { /* Reconcile with the server, including a lost decision response. */ }
       finally { sending=false; root.removeAttribute('aria-busy'); timer?.drain?.(); }
       if (!here()) return;
+      /* discovery */ if (reloadPlan) { reloadPlan=false; return request(); }
       if (!response || ThsSession.temporary(response.status) || response.ok && !data) {
         const delay=[5,15,60,300,900][Math.min(4,failures++)];
         help.textContent='Il servizio non risponde. Ricontrollo la proposta salvata appena possibile.';
@@ -1456,6 +1463,7 @@
       if (data.detached && data.originalChallenge===id && plan?.state==='PUBLISHING')
         return location.reload();
       plan=data;
+      /* discovery */ item.article?.meanings?.discovery?.plan(plan);
       draw();
       if (!payload && pendingSearch) {
         const saved=pendingSearch;
@@ -1475,6 +1483,7 @@
       const {state,columns=[],reason,canEdit,canPublish,itemCount,completedCount}=plan;
       for(const tool of tools) tool.update();
       if ((state==='DONE' || plan.targetStop) && plan.originalChallenge===id && uuid.test(plan.replacementChallengeId) && id!==plan.replacementChallengeId) {
+        /* discovery */ if (cards.get(id)?.article?.meanings?.discovery) return cards.get(id).article.meanings.discovery.replace(plan.replacementChallengeId);
         location.replace('?challenge='+plan.replacementChallengeId);
         return;
       }
@@ -1684,6 +1693,7 @@
       tools.push({editor,update,ordinal,resume:saved=>edit('SEARCH',saved)});
       update();
     }
+    /* discovery */ attach.refresh=()=>{ timer?.cancel?.(); if (sending) reloadPlan=true; else return request(); };
     Promise.resolve().then(()=>request());
     return attach;
   }
@@ -1763,6 +1773,9 @@
     let cursor=-1;
     const view=article.meanings={rows,build,message,update,showConflicts,confirmChoices,ready:()=>!view.recordProblem &&
       rows.length===total && rows.every(r=>decided(r.choice) && !r.problem && !r.notice)};
+    /* discovery */ if (editable && card.termVerification==='COMPLETE' && typeof CsvDiscovery!=='undefined')
+      /* discovery */ view.discovery=CsvDiscovery.mount({card,summary,element,uuid,terms:offerTerms,current:()=>cards.get(card.challenge_id),
+        /* discovery */ available:item=>!busy && canApprove(item),controls,queueMeanings,readMeaning,meaningJob});
     article.matchesAccess=()=>view.drawn && card.meaningReview.settled===true && card.rowModel.result.status==='PASS' && view.ready() && rows.every(r=>sameChoice(r.choice,r.base)) &&
       !(fileRows && pendingRows(rowBook(card)));
     if (fileRows) rowsView(rowBook(card),fileRows,{source:'api/'+card.challenge_id+'/rows',counts:card.rowCounts,card});
@@ -1881,6 +1894,7 @@
         const {title,lines}=row.keyView || optionView(option,false,false);
         return radio(group,'meaning','meaning-'+ordinal+'-'+i,title || 'Proposta '+(i+1),
           ()=>{
+            /* discovery */ if (row.added?.has(option.optionId) && row.choice?.optionId!==option.optionId) return change({action:'SELECT',optionId:option.optionId,open:false});
             const keep=row.choice?.open===true;
             const review=!keep?'':!option.openable?'Questo significato non può essere pubblico. Scegli di nuovo la visibilità o il significato.':
               option.requiresReopening?'Questa proprietà è riservata finché non la riapri. Scegli di nuovo chi potrà leggerla.':
@@ -1889,6 +1903,7 @@
           },option,lines);
       });
       if (!key && offerTerms) offerTerms(group,column);
+      /* discovery */ if (!key) view.discovery?.attach(body,row);
       if (!key) element('p','Se la escludi, la colonna rimane nel file originale e non entra nei dati caricati.',group);
       const exclude=!key && radio(group,'meaning','exclude-'+ordinal,'Non usare questa colonna',()=>change({action:'EXCLUDE'}));
       if (warning) element('p',meaningText(warning) || 'Possibili dati personali.',body).className='warnings';
@@ -2999,6 +3014,7 @@
   // The same journal of the choices on the columns: one command at a time, and the same bytes until its answer is known.
   function applyRows(card,book) {
     const item=cards.get(card.challenge_id);
+    /* discovery */ if (item?.article.meanings?.discovery?.locked()) return;
     if (!item || item.card!==card || busy || !canApprove(item) || !pendingRows(book)) return;
     const job=meaningJob(item);
     // The new card starts from what the server has saved: what this page shows comes back on it.
@@ -3677,6 +3693,7 @@
     if (flagged) return 'Hai segnalato modifiche. Chiedi modifiche all’agente oppure togli le segnalazioni.';
     for (const item of items) {
       const {card,article}=item, view=article?.meanings;
+      /* discovery */ if (view?.discovery?.locked()) return 'Sto aggiornando la proposta. Puoi continuare a preparare le scelte.';
       if (item.stale) return 'La scheda è superata.';
       if (['CREATED','OPEN','EXPIRED'].includes(card.status) && expired(card)) return 'La richiesta è scaduta.';
       if (item.stopped) return 'Controllo sospeso. Lo stato è da verificare.';
@@ -3831,6 +3848,10 @@
     const personal=$('personalReject');
     personal.hidden=!((csvCard?.columnAccess || csvCard?.meaningReview) && csvCard.personalWarnings && canApprove({card:csvCard}));
     ThsSession.limit(personal,busy || personal.hidden || items[0].stale || !!items[0].pendingDecision || !!(csvCard.meaningReview && items[0].editing));
+    /* discovery */ if (items.some(i=>i.article?.meanings?.discovery?.locked())) {
+      /* discovery */ for (const id of ['changes','reject','personalReject']) ThsSession.limit($(id),true);
+      /* discovery */ $('refresh').disabled=true;
+    /* discovery */ }
     personal.onclick=()=>{
       if (busy || personal.disabled) return;
       clearTimeout(accessTimer);
@@ -3871,6 +3892,7 @@
       return turn('terms','Premi «Apri la revisione del lotto».',()=>article.querySelector('a[href^="?challenge="]'));
     if (card.progress?.activationProgress?.humanBudgetGrantAvailable && item.reason && ThsSession.limited($('budget')))
       return turn('recovery','Scrivi il motivo, poi premi «'+$('budget').textContent+'».',item.reason);
+    /* discovery */ if (article.meanings?.discovery?.locked() && !item.editing) return turn('choices','Puoi preparare le altre scelte mentre aggiorno la proposta.');
     if (item.editing || item.pendingDecision || restoringMeanings)
       return turn('checking',reason.build ? 'Verifico le scelte. '+reason.text : null);
     if (article.meanings?.rows.some(r=>r.review) && reason.build)
@@ -4162,6 +4184,7 @@
   }
   function mountReview(id, review) {
     const previous = cards.get(id);
+    /* discovery */ previous?.article?.meanings?.discovery?.stop();
     if (previous) previous.article.replaceWith(review.article);
     else $('cards').append(review.article);
     cards.set(id, review);
@@ -4337,6 +4360,7 @@
   async function refresh() {
     if (restoringMeanings) return;
     const current=cards.get(ids[0]);
+    /* discovery */ if (current?.article.meanings?.discovery?.locked()) return;
     if (current?.editing && !current.stopped) return;
     if (!busy && current?.card.meaningReview) {
       if (!current.editing) return readMeaning(current);
@@ -4395,6 +4419,7 @@
   }
   async function decide(action,personal=false) {
     const items = selected(); if (busy || !items.length) return;
+    /* discovery */ if (items.some(i=>i.article?.meanings?.discovery?.locked())) return;
     if (action === 'resume' ? !items.every(canResume) : action === 'budget' ? !items.every(canBudget) : action === 'complete' ? !items.every(canComplete) : !items.every(canApprove)) return;
     const feedback = items.flatMap(item => item.flags.filter(flag => flag.box.checked)
       .map(flag => {
@@ -4616,6 +4641,7 @@
         return reconcileAccess(id,pending,item);
       }
       const item=cards.get(ids[0]);
+      /* discovery */ if (item?.article?.meanings?.discovery?.locked() && !item.editing) return readMeaning(item);
       if (item?.editing && item.job && !item.stopped) {
         const job=item.job;
         await ThsSession.waitUntil(job.due);

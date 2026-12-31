@@ -1,0 +1,12 @@
+.discovery-offer:not(:empty) {
+  margin-block: 1rem;
+  padding: .8rem 1rem;
+  border-inline-start: .25rem solid #16665c;
+  background: #edf8f5;
+  color: #163f3c;
+  overflow-wrap: anywhere;
+}
+.discovery-offer h5 { margin: .5rem 0; font-size: 1.1rem; }
+.discovery-offer p { margin: .4rem 0; }
+.discovery-offer button { margin: .5rem .5rem 0 0; max-width: 100%; white-space: normal; }
+.discovery-offer button:focus-visible { outline: 3px solid #163f3c; outline-offset: 3px; }

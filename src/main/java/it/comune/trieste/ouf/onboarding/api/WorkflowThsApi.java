@@ -65,6 +65,8 @@ public class WorkflowThsApi {
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private it.comune.trieste.ouf.onboarding.application.ReferenceReview references;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private CsvDiscoveryThsApi discovery;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
   private it.comune.trieste.ouf.onboarding.application.RowCsvPractice csv;
 
   @GetMapping("/") public ResponseEntity<byte[]> page(HttpServletRequest request)throws IOException {
@@ -90,7 +92,8 @@ public class WorkflowThsApi {
     token(request);
     var script=asset("workflow-review.js",MediaType.valueOf("text/javascript"),
         versions && request.getRequestURI().endsWith("/onboarding/review.js"),
-        references!=null && request.getRequestURI().endsWith("/onboarding/review.js"));
+        references!=null && request.getRequestURI().endsWith("/onboarding/review.js"),
+        discovery!=null && request.getRequestURI().endsWith("/onboarding/review.js"));
     if (thirdEnabled) return script;
     // The shared page is also served by installations with the legacy profile.
     var legacy=new String(script.getBody(),StandardCharsets.UTF_8).replace(
@@ -98,7 +101,11 @@ public class WorkflowThsApi {
         "I dubbi richiedono una verifica della persona. L’acquisizione continua e gli originali restano riservati.");
     return new ResponseEntity<>(legacy.getBytes(StandardCharsets.UTF_8),script.getHeaders(),script.getStatusCode());
   }
-  @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{token(request);return asset("workflow-review.css",MediaType.valueOf("text/css"));}
+  @GetMapping("/review.css") public ResponseEntity<byte[]> css(HttpServletRequest request)throws IOException{
+    token(request);
+    return asset("workflow-review.css",MediaType.valueOf("text/css"),false,false,
+        discovery!=null && request.getRequestURI().endsWith("/onboarding/review.css"));
+  }
   @GetMapping("/api/{id}") public ResponseEntity<?> card(@PathVariable String flow,@PathVariable UUID id,HttpServletRequest request)throws Exception{
     String access=token(request);var response=send(HttpRequest.newBuilder(owner(flow,id,"")).GET(),access);
     // An accepted access command invalidates the old challenge. Supply a fresh
@@ -343,13 +350,13 @@ public class WorkflowThsApi {
     return reply.body(response.body());
   }
   static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
-    return asset(name,type,false,false);
+    return asset(name,type,false,false,false);
   }
-  private static ResponseEntity<byte[]> asset(String name,MediaType type,boolean versions,boolean references)throws IOException{
+  private static ResponseEntity<byte[]> asset(String name,MediaType type,boolean versions,boolean references,boolean discovery)throws IOException{
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())
         .header("X-Content-Type-Options","nosniff").header("Referrer-Policy","no-referrer").header("X-Frame-Options","DENY")
         .header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-        .body(ThsAssets.read(name,versions,references));
+        .body(ThsAssets.read(name,versions,references,discovery));
   }
 }
 

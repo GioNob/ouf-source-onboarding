@@ -310,6 +310,49 @@
     "practiceVersion": 7,
     "selectionChanged": false
   },
+  "dismiss": {
+    "contract": "ouf.csv.discovery-decision.v1",
+    "commandKey": "00000000-0000-4000-8000-000000000058",
+    "challengeId": "00000000-0000-4000-8000-000000000006",
+    "expectedVersion": 7,
+    "configurationHash": "sha256:18b4b2d354f169bf6eff80efee2fd984bca404a3d7d059f6e597c1231029059b",
+    "expectedDiscoveryVersion": 12,
+    "ordinal": 1,
+    "offerId": "00000000-0000-4000-8000-000000000051",
+    "action": "DISMISS"
+  },
+  "dismissed": {
+    "contract": "ouf.csv.discovery-decision.v1",
+    "state": "DISMISSED",
+    "ordinal": 1,
+    "practiceVersion": 7,
+    "selectionChanged": false
+  },
+  "cancel": {
+    "contract": "ouf.csv.discovery-decision.v1",
+    "commandKey": "00000000-0000-4000-8000-000000000059",
+    "challengeId": "00000000-0000-4000-8000-000000000006",
+    "expectedVersion": 7,
+    "configurationHash": "sha256:18b4b2d354f169bf6eff80efee2fd984bca404a3d7d059f6e597c1231029059b",
+    "expectedDiscoveryVersion": 12,
+    "ordinal": 1,
+    "action": "CANCEL_SEARCH"
+  },
+  "cancelled": {
+    "contract": "ouf.csv.discovery-decision.v1",
+    "state": "CANCELLED",
+    "ordinal": 1,
+    "practiceVersion": 7,
+    "selectionChanged": false
+  },
+  "ready": {
+    "contract": "ouf.csv.discovery-decision.v1",
+    "state": "READY_FOR_REVISION",
+    "requestId": "00000000-0000-4000-8000-000000000053",
+    "ordinal": 1,
+    "practiceVersion": 7,
+    "selectionChanged": false
+  },
   "adoption": {
     "assessRef": "00000000-0000-4000-8000-000000000040",
     "analysisId": "d6e09ddd7ae2ea01bf4d6e80a8329b4eebe0674e7c9d748da4a872d04aa40959",

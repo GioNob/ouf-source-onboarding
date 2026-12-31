@@ -55,7 +55,7 @@ function review(id,data,state='IN_REVIEW') {
       choice:ordinal?{action:'SELECT',optionId:option(ordinal).optionId,open:true,checked:false}:{action:'KEEP',open:false,checked:false}}))}}};
 }
 
-async function visit(answer,run,start='?challenge='+first) {
+async function visit(answer,run,start='?challenge='+first,features={}) {
   const server=http.createServer((req,res)=>{
     const name=req.url.split('?')[0].endsWith('.js')?'workflow-review.js':req.url.endsWith('.css')?'workflow-review.css':'workflow-review.html';
     res.setHeader('Content-Type',{js:'text/javascript',css:'text/css',html:'text/html'}[name.split('.')[1]]+';charset=UTF-8');
@@ -66,7 +66,7 @@ async function visit(answer,run,start='?challenge='+first) {
         rename:{configurationHash:hash(first),previous:['campo_a'],current:['campo_b']}});
       return res.end(assets(name).toString().replace('</head>',`<meta name="csv-review" content='${session}'></head>`));
     }
-    res.end(assets(name));
+    res.end(assets(name,features));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   let browser;
@@ -93,6 +93,44 @@ async function visit(answer,run,start='?challenge='+first) {
     await new Promise(resolve=>server.close(resolve));
   }
 }
+test('Discovery preserves the typing position and allows a keyboard-only dismissal',async()=>{
+  const {view,decision,dismissed}=require('../../src/test/resources/discovery/offers-v2.json');
+  const data=sheet(true), reviewPage=review(view.challengeId,data);
+  reviewPage.card.configuration_hash=decision.configurationHash;
+  const label='<img src=x onerror=alert(1)>';
+  let deliver;
+  const pending=new Promise(resolve=>deliver=resolve);
+  await visit((name,method)=>{
+    if(name.endsWith('/rows')) return [200,data];
+    if(name.endsWith('discovery?after=0')) return pending;
+    if(name.endsWith('/discovery-decision') && method==='POST')
+      return [200,dismissed];
+    if(name.endsWith('discovery?after=12')) return [200,{...view,discoveryVersion:13,columns:[{ordinal:1,state:'DISMISSED',actions:[]}]}];
+    if(name.endsWith('discovery?after=13')) return [204];
+    return [200,reviewPage];
+  },async(page,posts)=>{
+    const column=page.locator('.meaning-column').nth(2);
+    await column.getByRole('checkbox',{name:/Nessuna di queste/}).check();
+    const note=column.locator('textarea');
+    await note.fill('Testo locale');
+    const position=()=>note.evaluate(e=>[e===document.activeElement,e.getBoundingClientRect().top,e.selectionStart,e.value]);
+    const before=await position();
+    deliver([200,{...view,columns:[{...view.columns[0],label}]}]);
+    await page.getByRole('status').filter({hasText:'Nuova proposta per la colonna 2'}).waitFor();
+    assert.deepEqual(await position(),before);
+    assert.equal(posts.length,0);
+    await page.getByText(label,{exact:true}).waitFor();
+    assert.equal(await page.locator('.discovery-offer img, .discovery-offer a').count(),0);
+    await page.getByRole('button',{name:'Chiedi questa proposta'}).focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.textContent),'Ignora');
+    await page.keyboard.press('Enter');
+    await page.locator('.discovery-offer').getByText('Proposta ignorata.').waitFor();
+    assert.equal(posts.length,1);
+    assert.deepEqual({...posts[0].body,commandKey:decision.commandKey},{...decision,action:'DISMISS'});
+  },'?challenge='+view.challengeId,{discovery:true});
+});
+
 test('CSV version: same instant, historical list, private text and exact option',async()=>{
   const items=[first,next,practice].map((optionId,i)=>({optionId,name:'<b>Lista '+i+'</b>',
     visibleSince:'2026-12-30T09:00:00Z',visibleRows:12,reasonCode:i===2?'CSV_BEFORE_VERSIONS':null}));

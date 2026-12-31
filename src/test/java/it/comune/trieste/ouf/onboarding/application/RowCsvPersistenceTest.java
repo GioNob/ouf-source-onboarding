@@ -3371,6 +3371,15 @@ class RowCsvPersistenceTest {
     decision.put("commandKey",UUID.randomUUID().toString());
     assertThatThrownBy(()->offersService().decide(actor,challenge,JSON.writeValueAsBytes(decision))).isInstanceOf(RuntimeException.class);
     assertThat(count("csv_term_plan")).isEqualTo("dismiss".equals(scenario)?0:1);
+    if("dismiss".equals(scenario)) {
+      // Reopening without a browser cursor must yield the same tombstone as incremental polling.
+      var page=offersService().read(human,challenge,0);
+      assertThat(page).isEqualTo(offersService().read(human,challenge,1));
+      assertThat(page.at("/columns/0/state").asText()).isEqualTo("DISMISSED");
+      assertThat(page.at("/columns/0/actions").isEmpty()).isTrue();
+      assertThat(page.at("/columns/0").has("offerId")).isFalse();
+      assertThat(offersService().read(human,challenge,page.path("discoveryVersion").longValue())).isNull();
+    }
     if("stop".equals(scenario)) {
       var page=JSON.createObjectNode();
       page.putArray("missing");

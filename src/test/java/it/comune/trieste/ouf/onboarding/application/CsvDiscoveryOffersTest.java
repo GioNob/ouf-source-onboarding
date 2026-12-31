@@ -103,6 +103,19 @@ class CsvDiscoveryOffersTest {
     assertThatThrownBy(()->candidate.accept(CsvDiscoveryOffers.State.NO_MATCH,4,5)).isInstanceOf(RuntimeException.class);
   }
 
+  @Test void browserDecisionsAndReceiptsMatchTheOwner() throws Exception {
+    var u=CsvDiscoveryDelivery.parse(body);
+    for (var pair:Map.of("dismiss","dismissed","cancel","cancelled","decision","ready").entrySet()) {
+      var command=f.required(pair.getKey());
+      assertThat(command.required("configurationHash")).isEqualTo(u.update().required("configurationHash"));
+      var parsed=CsvDiscoveryDecision.parse(u.challenge(),JSON.writeValueAsBytes(command));
+      var from=pair.getKey().equals("cancel")?CsvDiscoveryOffers.State.RETRY_WAIT:CsvDiscoveryOffers.State.CANDIDATE_AVAILABLE;
+      var receipt=f.required(pair.getValue());
+      var request=receipt.has("requestId")?UUID.fromString(receipt.get("requestId").asText()):null;
+      assertThat(parsed.receipt(parsed.transition(from,true),request)).isEqualTo(receipt);
+    }
+  }
+
   @Test void cancellationDoesNotAcceptAnOfferOrAnAlternativeValue() throws Exception {
     var u=CsvDiscoveryDelivery.parse(body);
     var cmd=f.withObject("/decision").put("action","CANCEL_SEARCH");

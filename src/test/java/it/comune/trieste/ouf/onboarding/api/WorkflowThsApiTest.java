@@ -548,6 +548,29 @@ class WorkflowThsApiTest {
     }finally{server.stop(0);SecurityContextHolder.clearContext();}
   }
 
+  @Test void discoveryIsBundledOnlyOnTheEnabledOnboardingSurface() throws Exception {
+    var clients=mock(OAuth2AuthorizedClientService.class);
+    var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");
+    var request=session(clients);
+    try {
+      request.setRequestURI("/trusted-human/onboarding/review.js");
+      var plain=api.script(request).getBody();
+      assertThat(new String(plain,java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("CsvDiscovery","discovery-decision");
+      request.setRequestURI("/trusted-human/onboarding/review.css");
+      var css=api.css(request).getBody();
+      org.springframework.test.util.ReflectionTestUtils.setField(api,"discovery",mock(CsvDiscoveryThsApi.class));
+      request.setRequestURI("/trusted-human/onboarding/review.js");
+      assertThat(new String(api.script(request).getBody(),java.nio.charset.StandardCharsets.UTF_8))
+          .contains("CsvDiscovery.mount","ouf.csv.discovery-decision.v1","ouf.csv.discovery-meaning.v1","?after=");
+      request.setRequestURI("/trusted-human/onboarding/review.css");
+      assertThat(new String(api.css(request).getBody(),java.nio.charset.StandardCharsets.UTF_8)).contains(".discovery-offer");
+      request.setRequestURI("/trusted-human/semantic/review.js");
+      assertThat(api.script(request).getBody()).isEqualTo(plain);
+      request.setRequestURI("/trusted-human/semantic/review.css");
+      assertThat(api.css(request).getBody()).isEqualTo(css);
+    } finally { SecurityContextHolder.clearContext(); }
+  }
+
   @Test void reviewScriptKeepsLegacyBytesUnlessThirdProfileIsEnabled() throws Exception {
     var clients=mock(OAuth2AuthorizedClientService.class);
     var api=new WorkflowThsApi(clients,new ObjectMapper(),"https://gateway.invalid");

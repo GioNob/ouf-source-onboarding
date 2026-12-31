@@ -281,7 +281,8 @@ async function page(fetch,storage=new Map(),start=1000,initialId=firstId,browser
     const source=require('./ths-asset.cjs')('session.js')+'\nThsSession';
     context.ThsSession=require('node:vm').runInNewContext(source,{...context,fetch:context.ThsSession.fetch});
   }
-  require('node:vm').runInNewContext(view('workflow-review'),context);
+  const discovery=browser.discovery ? view('discovery-offers')+'\n;\n' : '';
+  require('node:vm').runInNewContext(discovery+view('workflow-review'),context);
   await flush();
   return {fields,calls,nodes,storage,timers,frames,prompts,context,time:()=>time,box:()=>nodes.findLast(n=>n.id==='csv-open-1'),
     async tick(){assert.ok(timers.size,'attesa programmata');const [[fn,ms]]=[...timers].sort((a,b)=>a[1]-b[1]);
@@ -3025,4 +3026,257 @@ test('scelta parziale già registrata dopo una risposta persa, senza nuova confe
   assert.equal(posts(ui).length,1);
   assert.equal(ui.timers.size,0);
   assert.match(ui.fields.status.textContent,/salvate/);
+});
+
+const external=require('../../src/test/resources/discovery/external-v2.json');
+const {view:offers,decision,requested,cancel,cancelled,dismiss,dismissed:dismissReceipt,ready:reuseReceipt}=require('../../src/test/resources/discovery/offers-v2.json');
+function discoveryData() {
+  const data=meaningData(4,offers.challengeId);
+  data.card.configuration_hash=decision.configurationHash;
+  data.card.personalWarnings={Fioritura:'Da controllare'};
+  data.card.discoveryLocalReasons={3:'Nessuna etichetta simile nel catalogo pubblicato. Ricerca solo locale.'};
+  const {lexiconVersion,lexiconEntryId}=external.confirm;
+  data.card.discoveryLexicon={lexiconVersion,columns:[{ordinal:1,lexiconEntryIds:[lexiconEntryId]}],
+    entries:{[lexiconEntryId]:['colore']}};
+  return data;
+}
+const discoveryPage=(answer,browser={},data=discoveryData())=>page((path,o)=>
+  path==='api/'+offers.challengeId?response(200,data):answer(path,o),new Map(),1000,offers.challengeId,{discovery:true,...browser});
+const offerPage=(version,state,actions=[])=>response(200,{...offers,discoveryVersion:version,columns:[{ordinal:1,state,actions}]});
+const live=(ui,text)=>{
+  const article=ui.nodes.findLast(n=>n.tag==='article' && n.isConnected);
+  return ui.nodes.findLast(n=>n.isConnected && n.textContent===text && article?.contains(n));
+};
+const askOffer='Chiedi questa proposta';
+test('Discovery · arrivo durante la scrittura, azioni native e testo inerte senza ridisegno',async()=>{
+  let send;
+  const ui=await discoveryPage(()=>new Promise(resolve=>send=resolve));
+  const typing=ui.nodes.findLast(n=>n.tag==='textarea');
+  typing.value='testo privato';
+  choose(ui,'meaning-2-0');choose(ui,'checked-2');choose(ui,'public-2');
+  typing.focus();
+  const prior=meaningNode(ui,'meaning-2-0');
+  const label='<img src=x onerror=alert(1)>';
+  send(response(200,{...offers,columns:[{...offers.columns[0],label}]}));
+  await flush();
+  assert.equal(typing.value,'testo privato');
+  assert.equal(ui.context.document.activeElement,typing);
+  assert.equal(ui.context.window.scrollY,500);
+  assert.equal(meaningNode(ui,'meaning-2-0'),prior);
+  for(const id of ['checked-2','public-2','meaning-2-0']) assert.ok(meaningNode(ui,id).checked);
+  assert.equal(posts(ui).length,0);
+  assert.ok(live(ui,label));
+  assert.ok(ui.nodes.some(n=>n.role==='status' && /proposta.*colonna 2/i.test(n.textContent)));
+  assert.equal(live(ui,askOffer).type,'button');
+  assert.equal(live(ui,'Ignora').tag,'button');
+  assert.ok(!ui.nodes.some(n=>n.tag==='img' || n.innerHTML || n.href===label));
+  assert.ok(live(ui,discoveryData().card.discoveryLocalReasons[3]));
+});
+test('Discovery · conferma dal lessico senza testo libero, attesa, annullamento senza offerId',async()=>{
+  let stage=0;
+  const ui=await discoveryPage((path,o)=>{
+    if(path.endsWith('/discovery-meaning')) {stage=1;return response(200,external.recorded);}
+    if(path.endsWith('/discovery-decision')) {stage=2;return response(200,cancelled);}
+    return stage===1?offerPage(12,'RETRY_WAIT',['CANCEL_SEARCH']):response(204);
+  });
+  const button=live(ui,'Cerca «colore»');
+  button.onclick();button.onclick();await flush();
+  const first=posts(ui)[0];
+  assert.equal(first.options.headers['X-CSRF'],'fresh-token');
+  assert.deepEqual({...JSON.parse(first.options.body),commandKey:external.confirm.commandKey},external.confirm);
+  assert.equal(posts(ui).length,1);
+  assert.ok(ui.nodes.some(n=>/temporaneamente indisponibile/.test(n.textContent)));
+  live(ui,'Interrompi ricerca').onclick();await flush();
+  assert.deepEqual({...JSON.parse(posts(ui)[1].options.body),commandKey:cancel.commandKey},cancel);
+  assert.equal(posts(ui).length,2);
+});
+test('Discovery · risposta tardiva dopo Ignora, riapertura da zero e 204',async()=>{
+  let dismissed=false,late;
+  const answer=(path,o)=>{
+    if(o.method){dismissed=true;return response(200,dismissReceipt);}
+    if(path.endsWith('after=0')) return dismissed?offerPage(13,'DISMISSED'):response(200,offers);
+    if(!dismissed) return new Promise(resolve=>late=resolve);
+    return path.endsWith('after=12')?offerPage(13,'DISMISSED'):response(204);
+  };
+  const ui=await discoveryPage(answer);
+  await ui.tick();
+  live(ui,'Ignora').onclick();await flush();
+  assert.deepEqual({...JSON.parse(posts(ui)[0].options.body),commandKey:dismiss.commandKey},dismiss);
+  late(response(200,{...offers,discoveryVersion:13}));await flush();
+  assert.ok(!live(ui,askOffer));
+  const reopened=await discoveryPage(answer);
+  await reopened.tick();
+  assert.ok(!live(reopened,askOffer));
+  assert.ok(reopened.calls.some(c=>c.path.endsWith('discovery?after=13') && c.options.cache==='no-store'));
+  assert.equal(posts(reopened).length,0);
+});
+test('Discovery · termine da pubblicare, esame e rifiuto nel piano esistente',async()=>{
+  let asked=false;
+  const ui=await discoveryPage((path,o)=>{
+    if(o.method){asked=true;return response(200,requested);}
+    return asked?offerPage(13,'TERM_REVIEW_REQUIRED'):response(200,offers);
+  },{termPlan:(path,o)=>response(200,{contract:'ouf.csv.term-plan.v1',originalChallenge:offers.challengeId,
+    version:1,state:o.method?'CANCELLED':asked?'READY':'EDITING',canEdit:!!o.method,canDecide:true,canReject:true,
+    choice:o.method?'REJECTED':undefined,columns:asked && !o.method?[{ordinal:1,label:'Colore'}]:[],itemCount:1})});
+  live(ui,askOffer).onclick();await flush();
+  assert.deepEqual({...JSON.parse(posts(ui)[0].options.body),commandKey:decision.commandKey},decision);
+  assert.equal(posts(ui).length,1);
+  ui.nodes.findLast(n=>n.type==='text').value='Motivazione sintetica';
+  live(ui,'Rifiuta tutto il gruppo').onclick();await flush();
+  assert.ok(posts(ui)[1].path.endsWith('/term-plan/decision'));
+  assert.equal(JSON.parse(posts(ui)[1].options.body).decision,'REJECTED');
+  assert.ok(live(ui,'Hai rifiutato il gruppo.'));
+  assert.ok(!live(ui,askOffer));
+});
+test('Discovery · alternativa pubblicata, modifiche locali durante la verifica, salvataggio sulla nuova scheda',async()=>{
+  let requestedNow=false,ready=false;
+  const replacement=discoveryData();
+  replacement.card.challenge_id=nextId;
+  replacement.card.lockVersion=9;
+  replacement.card.rowModel.revision=3;
+  const ui=await discoveryPage((path,o)=>{
+    if(path==='api/'+nextId) return response(200,replacement);
+    if(path.endsWith('/meanings')) return new Promise(()=>{});
+    if(path.endsWith('/discovery-decision')) {requestedNow=true;return response(200,reuseReceipt);}
+    return requestedNow?response(204):response(200,{...offers,columns:[{...offers.columns[0],requiresPublication:false}]});
+  },{termPlan:()=>response(200,{contract:'ouf.csv.term-plan.v1',version:1,originalChallenge:offers.challengeId,
+    state:ready?'DONE':requestedNow?'REFRESHING':'EDITING',awaitingCsv:requestedNow&&!ready,replacementChallengeId:ready?nextId:null})});
+  live(ui,askOffer).onclick();await flush();
+  choose(ui,'meaning-2-0');choose(ui,'checked-2');choose(ui,'public-2');
+  assert.ok(ui.fields.approve.disabled);
+  ready=true;
+  await ui.tick();
+  assert.equal(ui.context.location.searchParams.get('challenge'),nextId);
+  assert.equal(posts(ui).length,1);
+  assert.ok(meaningNode(ui,'public-2').checked && meaningNode(ui,'checked-2').checked);
+  assert.ok(!meaningNode(ui,'meaning-1-0').checked);
+  await ui.tick();
+  assert.equal(posts(ui)[1].path,'api/'+nextId+'/meanings');
+  assert.equal(JSON.parse(posts(ui)[1].options.body).expectedVersion,9);
+});
+test('Discovery · pagine incrementali, scadenza, errori definitivi e sessione',async()=>{
+  for(const [status,code,pattern] of [[401,'THS_SESSION_EXPIRED',/Accedi di nuovo/],[403,'MEANING_ORIGIN_DENIED',/autorizza/],
+    [409,'ASSESS_RECEIPT_EXPIRED',/scaduta/],[422,'DISCOVERY_OFFER_INVALID',/verific/]]) {
+    const ui=await discoveryPage((path,o)=>o.method?response(status,{code}):path.endsWith('after=0')?
+      response(200,{...offers,discoveryVersion:11,hasMore:true,columns:[{ordinal:1,state:'SEARCHING',actions:['CANCEL_SEARCH']}]}):
+      path.endsWith('after=11')?response(200,offers):response(204));
+    if(!live(ui,askOffer)) await ui.tick();
+    live(ui,askOffer).onclick();await flush();
+    assert.ok(ui.nodes.some(n=>pattern.test(n.textContent)),code);
+    assert.ok(!live(ui,askOffer));
+    assert.equal(posts(ui).length,1);
+  }
+});
+test('Discovery · esito incerto, sola rilettura e nessuna seconda mutazione',async()=>{
+  let sent=false;
+  const ui=await discoveryPage((path,o)=>{
+    if(o.method){sent=true;return response(504);}
+    return sent?offerPage(13,'DISMISSED'):response(200,offers);
+  });
+  live(ui,'Ignora').onclick();await flush();
+  if(!live(ui,'Proposta ignorata.')) await ui.tick();
+  assert.ok(live(ui,'Proposta ignorata.'));
+  assert.equal(posts(ui).length,1);
+});
+
+test('Discovery · sessione THS condivisa, attesa di ore e ripresa sulla stessa posizione',async()=>{
+  let reads=0;
+  const ui=await discoveryPage(()=>++reads===1?response(503,{status:'WAITING',retryable:true},'108000'):
+    response(200,offers),{sharedSession:true});
+  assert.deepEqual([...ui.timers.values()],[108000000]);
+  assert.ok(ui.nodes.some(n=>/Ricerca in attesa/.test(n.textContent)));
+  assert.doesNotMatch(JSON.stringify([...ui.storage]),/fresh-token|Fioritura|colore/);
+  await ui.tick();
+  assert.ok(live(ui,askOffer));
+  assert.equal(posts(ui).length,0);
+  assert.deepEqual(ui.calls.filter(c=>c.path.includes('/discovery')).map(c=>c.path),
+    Array(2).fill('api/'+offers.challengeId+'/discovery?after=0'));
+});
+test('Discovery · il diniego sul canale facoltativo non disabilita il lavoro locale',async()=>{
+  const ui=await discoveryPage(()=>response(403,{code:'MEANING_ORIGIN_DENIED'}),{sharedSession:true});
+  assert.ok(ui.nodes.some(n=>/non autorizzata/.test(n.textContent)));
+  assert.equal(ui.context.ThsSession.denied,false);
+  assert.equal(ui.timers.size,0);
+  choose(ui,'meaning-2-0');
+  assert.ok(meaningNode(ui,'meaning-2-0').checked);
+});
+test('Discovery · risposte estranee o non chiuse non installano candidati',async()=>{
+  for (const patch of [{challengeId:firstId},{revision:99},{practiceVersion:1},{columns:[{...offers.columns[0],url:'x'}]}]) {
+    const ui=await discoveryPage(()=>response(200,{...offers,...patch}));
+    assert.ok(!live(ui,askOffer));
+    assert.equal(posts(ui).length,0);
+  }
+});
+test('Discovery · la modifica preparata durante la decisione viene salvata anche dopo Ignora',async()=>{
+  let reply;
+  const ui=await discoveryPage((path,o)=>path.endsWith('/discovery-decision')?new Promise(r=>reply=r):
+    path.endsWith('after=0')?response(200,offers):response(204));
+  live(ui,'Ignora').onclick();
+  choose(ui,'meaning-2-0');
+  reply(response(200,dismissReceipt));
+  await flush();await ui.tick();
+  assert.equal(posts(ui)[1]?.path,'api/'+offers.challengeId+'/meanings');
+});
+test('Discovery · sostituzione con scelta non più dimostrabile, nessun invio automatico',async()=>{
+  const replacement=discoveryData();
+  replacement.card.challenge_id=nextId;
+  replacement.card.lockVersion=10;
+  replacement.card.meaningReview.columns[2].options=[];
+  let asked=false,ready=false;
+  const ui=await discoveryPage((path,o)=>{
+    if(path.endsWith('/discovery-decision')) {asked=true;return response(200,reuseReceipt);}
+    if(path==='api/'+nextId) return response(200,replacement);
+    return asked?response(204):response(200,{...offers,columns:[{...offers.columns[0],requiresPublication:false}]});
+  },{termPlan:()=>response(200,{contract:'ouf.csv.term-plan.v1',version:1,originalChallenge:offers.challengeId,
+    state:ready?'DONE':asked?'REFRESHING':'EDITING',awaitingCsv:asked&&!ready,replacementChallengeId:ready?nextId:null})});
+  live(ui,askOffer).onclick();await flush();
+  choose(ui,'meaning-2-0');
+  ready=true;
+  await ui.tick();
+  assert.match(meaningNode(ui,'conflict-2').textContent,/Misura 0.*Scegli di nuovo/);
+  assert.equal(posts(ui).length,1);
+  assert.ok(ui.fields.approve.disabled);
+});
+
+test('Discovery · un’altra identità non può aggiornare la scheda aperta',async()=>{
+  const ui=await discoveryPage(()=>({...response(200,offers),headers:{get:()=> 'b'.repeat(64)}}));
+  assert.ok(!live(ui,askOffer));
+  assert.equal(ui.timers.size,0);
+});
+test('Discovery · una risposta per una versione precedente non sposta indietro il cursore',async()=>{
+  let turn=0;
+  const ui=await discoveryPage(()=>++turn===1?response(200,offers):turn===2?offerPage(11,'DISMISSED'):response(204));
+  await ui.tick();await ui.tick();
+  assert.ok(live(ui,askOffer));
+  assert.equal(ui.calls.at(-1).path,'api/'+offers.challengeId+'/discovery?after=12');
+});
+test('Discovery · la scheda superata viene riletta senza ripetere la decisione',async()=>{
+  let reread=false;
+  const ui=await page((path,o)=>{
+    if(path.endsWith('/discovery-decision')) {reread=true;return response(409,{code:'DISCOVERY_CARD_STALE'});}
+    if(path.includes('/discovery?')) return reread?offerPage(13,'DISMISSED'):response(200,offers);
+    return response(200,discoveryData());
+  },new Map(),1000,offers.challengeId,{discovery:true});
+  live(ui,askOffer).onclick();await flush();
+  assert.equal(ui.calls.filter(c=>c.path==='api/'+offers.challengeId).length,2);
+  assert.ok(!live(ui,askOffer));
+  assert.equal(posts(ui).length,1);
+});
+
+test('Discovery · attesa esplicita, rilettura e stessa conferma deduplicata',async()=>{
+  let sends=0;
+  const ui=await discoveryPage((path,o)=>{
+    if (!o.method) return response(204);
+    return ++sends===1?response(503,{status:'WAITING',code:'MEANING_VERIFICATION_UNAVAILABLE',retryable:true,retryAfterSeconds:7200},'7200'):
+      response(200,external.recorded);
+  },{sharedSession:true});
+  live(ui,'Cerca «colore»').onclick();await flush();
+  assert.equal(posts(ui).length,1);
+  assert.deepEqual([...ui.timers.values()],[7200000]);
+  await ui.tick();
+  assert.equal(posts(ui).length,2);
+  assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
+  const calls=ui.calls.filter(c=>c.path.includes('discovery'));
+  assert.ok(calls[2].path.endsWith('?after=0'));
+  assert.ok(live(ui,'Ricerca programmata.'));
 });

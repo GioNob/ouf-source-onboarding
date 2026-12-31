@@ -1,8 +1,8 @@
-# CSV_EXTERNAL_DISCOVERY_V2 · Offerte supplementari · 1291
+# CSV_EXTERNAL_DISCOVERY_V2 · Offerte supplementari · 1291 e 1293
 
 ## Stato di attivazione
 
-Applicare la migrazione additiva V142 dopo V141. Lasciare spento
+Applicare le migrazioni additive fino alla V143. Lasciare spento
 `OUF_ONB_ROW_MODEL_DISCOVERY_V2_ENABLED` fino alla verifica congiunta dei canali
 descritti qui sotto. Restano necessari i prerequisiti della
 [classificazione](CSV_DISCOVERY_ELIGIBILITY.md), la sessione THS e il piano
@@ -36,10 +36,8 @@ per condividere l'origine del lessico con la classificazione.
   `csv_continuation.go`. Dopo una risposta persa, READ su `row-model/reconcile`
   restituisce la ricevuta con la stessa impronta. Se manca in entrambi i
   registri, una pratica V2 in revisione con classificazione ammessa riceve
-  la risposta chiusa UNKNOWN della fixture. La richiesta PROPOSE ordinaria
-  e quella supplementare sono indistinguibili quando la chiave manca.
-  Si propone di aggiungere un discriminatore esplicito alla lettura di
-  riconciliazione per evitare di dipendere dallo stato della pratica.
+  la risposta chiusa UNKNOWN della fixture. Entrambe le varianti usano
+  PROPOSE con la propria impronta, senza altri discriminatori.
 * D-155 riusa `csv_discovery_wait` e `RowRetry` per la rilettura autenticata,
   con sonda riservata e incidente condiviso per tenant e dipendenza.
   Ripresa alla chiamata autorizzata successiva, senza limite di tempo o
@@ -49,6 +47,10 @@ per condividere l'origine del lessico con la classificazione.
 
 ## Scheda HUMAN
 
+* §3.3 mostra le voci di `discoveryLexicon` associate all'ordinale e i motivi
+  di `discoveryLocalReasons`. Il POST `discovery-meaning` contiene la versione
+  del lessico e l'identificativo della voce scelta. Non contiene testo libero.
+  RECORDED non sceglie una proprietà e non cambia la visibilità.
 * §3.8 usa `GET /trusted-human/onboarding/api/{id}/discovery?after=0`.
   La pagina contiene lo stato più recente delle colonne cambiate, al massimo
   32, ordinato per posizione. Con `hasMore` continuare dalla posizione
@@ -57,11 +59,10 @@ per condividere l'origine del lessico con la classificazione.
   Il client deve rileggere dalla posizione zero quando cambia la scheda.
   La scadenza viene controllata in lettura e alla decisione. Da sola non
   genera una nuova posizione. Il rendering e il polling sono parte della UI.
-* §3.9 propone `POST /trusted-human/onboarding/api/{id}/discovery-decision`
+* §3.9 usa `POST /trusted-human/onboarding/api/{id}/discovery-decision`
   con la sessione e il filtro CSRF esistenti. REQUEST_OFFER e DISMISS
-  richiedono l'offerId corrente. Per CANCEL_SEARCH, non esistendo ancora
-  un'offerta, si propone di omettere offerId e usare challenge, versione
-  della raccolta e ordinale. La cancellazione ferma la generazione.
+  richiedono l'offerId corrente. CANCEL_SEARCH omette offerId quando non
+  esiste ancora un'offerta. La cancellazione ferma la generazione.
   DISMISS impedisce la ripresentazione dello stesso identificatore semantico
   nella stessa operazione. Nessuna azione modifica la selezione.
 * La richiesta e il piano termini vengono registrati insieme. Una sola
@@ -80,12 +81,36 @@ per condividere l'origine del lessico con la classificazione.
   Una ricevuta tecnica non trasferibile o una revisione incompatibile
   producono un conflitto. La vecchia scelta resta nello storico.
 
-## Due raccordi ancora da concordare
+## Continuità della revisione
 
-1. **Rilettura autenticata.** Semantic 1289 espone `TableDiscoveryApi.assess`
-   ma non la rilettura necessaria. La proposta privata
+Onboarding include `discovery-offers.js` e il foglio di stile solo quando
+il controller V2 è disponibile. La superficie Semantic non li carica.
+La lettura parte da zero, anche alla riapertura del browser. La pagina
+controlla sessione, attore, challenge, revisione e versione prima di
+aggiornare i soli contenitori delle colonne ricevute.
+
+Le letture usano la ripresa D-155 di `ThsSession.read`. Un WAITING esplicito
+permette un nuovo invio con corpo e chiave invariati solo dopo una rilettura
+autenticata senza novità. Una risposta persa consente solo la rilettura.
+Prima della prima consegna di MCP, un 204 non permette di distinguere una
+conferma del lessico persa da una ricerca ancora in coda. La pagina non
+deduce un esito. Per distinguerle anche alla riapertura servirebbe una
+proiezione dell'avvenuta conferma da parte dell'owner.
+
+Dopo REQUEST_OFFER il piano termini continua nella stessa pagina. In attesa
+della nuova challenge, la pagina conserva le modifiche nel giornale delle
+scelte e sospende l'invio e l'approvazione della vecchia revisione. Alla
+sostituzione usa la riconciliazione delle scelte ordinarie. I conflitti
+richiedono una decisione della persona. La chiusura del browser conserva
+le decisioni registrate dall'owner. I testi locali non inviati restano
+legati alla pagina.
+
+## Raccordi concordati il 31 dicembre da verificare in integrazione
+
+1. **Rilettura autenticata.** Il contratto
    [CsvDiscoveryProofV1](../src/test/resources/discovery/owner-proof-proposal.json)
-   usa POST tramite Gateway con mTLS e credenziale esistente di lettura
+   usa POST `/api/internal/v2/semantic/csv-discovery/proof` tramite Gateway
+   con mTLS e credenziale esistente di lettura
    Row Model. La richiesta contiene solo identificativi, stato e impronte.
    Semantic deve verificare l'associazione dell'operazione alla ricerca,
    al profilo, alla classe, alla release e al candidato, e ricontrollare FIT,
@@ -95,10 +120,10 @@ per condividere l'origine del lessico con la classificazione.
    pagine mancanti, troncamenti o provider in attesa. Il solo reasonCode
    SEARCH_COMPLETE non è una prova. Nessun dato di questa chiamata è
    destinato al catalogo esterno.
-2. **Adozione HUMAN.** Il Gateway 1290 riserva la rotta interna di adozione
-   al workload MCP. Occorre un adattatore sul Gateway per la sessione HUMAN
-   a `/api/semantic/v1/proposal-commands/adopt` che verifichi il mandato e
-   produca la ricevuta richiesta da `SemanticProposalReceiptVerifier`.
+2. **Adozione HUMAN.** La rotta `/api/semantic/v1/proposal-commands/adopt`
+   richiede la sessione HUMAN, il mandato, la capacità
+   `ouf.semantic.discovery.adopt` e la ricevuta firmata verificata da
+   `SemanticProposalReceiptVerifier`.
    Onboarding invia Arguments e TableContext con la chiave nell'header
    Idempotency-Key. Non usa l'identità di servizio MCP. Confermare in
    integrazione anche la rilettura della ricevuta della bozza e la
@@ -114,7 +139,11 @@ corrispondono ai documenti locali di Semantic 1289 e MCP 1292. Il bindingHash
 lo confronta con la prova autenticata. Le altre basi sintetiche sono nella
 fixture per consentire il ricalcolo con RowJson.
 
-Le prove PostgreSQL di `RowCsvPersistenceTest` da eseguire dopo V142 sono
+La prova della pagina con trasporto simulato è in `tests/browser/csv-execution.test.cjs`.
+La prova Chromium con tastiera e posizione del cursore è in
+`tests/browser/csv-rows.test.cjs`. Entrambe usano le fixture degli owner.
+
+Le prove PostgreSQL di `RowCsvPersistenceTest` da eseguire dopo V143 sono
 
 * `discoveryDeliveryCrashAndConcurrentDecisions` con otto scenari
 * `discoveryCancellationRollsBackAtomicallyThenStopsVerificationAcrossRestart`
