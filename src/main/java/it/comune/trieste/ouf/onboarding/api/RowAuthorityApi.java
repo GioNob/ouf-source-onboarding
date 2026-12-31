@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @ConditionalOnProperty(name="ouf.onboarding.row-control.enabled",havingValue="true")
 class RowAuthorityApi {
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowAuthorityApi.class);
   @Autowired private CsvBinding binding;
   @Autowired private CsvExecutionAccess access;
   private final RowIngestionDecision decisions;
@@ -124,7 +125,23 @@ class RowAuthorityApi {
       return ResponseEntity.status(503).cacheControl(CacheControl.noStore())
           .header(HttpHeaders.RETRY_AFTER,Long.toString(dependency.callerWait())).build();
     }
+    // The caller only learns that it was refused. The operator needs the check that refused it.
+    LOG.warn("ROW_AUTHORITY_REFUSED path={} cause={}",request.getRequestURI(),trace(failure));
     return ResponseEntity.status(403).cacheControl(CacheControl.noStore()).build();
+  }
+
+  /** Types, public codes and lines of our own code. Never a message, which may hold a value. */
+  static String trace(Throwable failure) {
+    var out=new StringBuilder();
+    for (int depth=0;failure!=null && depth<4;depth++,failure=failure.getCause()) {
+      if (depth>0) out.append(" < ");
+      out.append(failure.getClass().getSimpleName());
+      String code=failure.getMessage();
+      if (code!=null && code.matches("[A-Z][A-Z0-9_]{1,63}")) out.append(':').append(code);
+      java.util.Arrays.stream(failure.getStackTrace()).filter(f->f.getClassName().startsWith("it.comune.trieste.ouf.")).limit(3)
+          .forEach(f->out.append(" at ").append(f.getFileName()).append(':').append(f.getLineNumber()));
+    }
+    return out.toString();
   }
 
   static String scopeHash(HttpServletRequest request) {
