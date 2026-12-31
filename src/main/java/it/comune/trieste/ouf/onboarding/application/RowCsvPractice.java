@@ -2648,7 +2648,10 @@ public class RowCsvPractice {
     invalidate(actor,release,null,null);
   }
 
+  @Value("${ouf.onboarding.row-model.references-enabled:false}") private boolean referencesEnabled;
+
   private long advanceCatalog(String tenant) {
+    if(referencesEnabled) db.sql("insert into ouf_onboarding.csv_reference_wake(tenant_id) values(?)").param(tenant).update();
     return db.sql("""
         insert into ouf_onboarding.csv_catalog_epoch as e(tenant_id,epoch) values(:t,1)
         on conflict(tenant_id) do update set epoch=e.epoch+1 returning epoch
@@ -3695,11 +3698,16 @@ public class RowCsvPractice {
     var h=lock?head(actor.tenantId(),id,true):reviewer(actor,id);
     h.owner(actor);
     referenceAuthority(actor,h.sourceId());
-    if(h.phase()!=Phase.IN_REVIEW || h.expired() || h.withdrawn() || h.challenge()==null ||
-        !"CREATED".equals(h.challengeStatus()) || h.model()==null) throw staleCard();
+    if(h.withdrawn() || h.challenge()==null || h.model()==null) throw staleCard();
+    boolean published=h.phase()==Phase.APPROVED && "CONFIRMED".equals(h.challengeStatus())
+        && CsvVersionDestinations.publishedReference(db,actor,id);
+    if(!published && (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus()))) throw staleCard();
+    if(db.sql("select exists(select from ouf_authorization.row_iam_revocation where tenant_id=? and source_id=? and closes)")
+        .param(h.tenant()).param(h.sourceId()).query(Boolean.class).single()) throw new SecurityException();
     mandate(h,h.batch());
-    if(CsvVersions.replaces(h.opening())) versions.current(owner(h),h.opening());
-    return new ReferenceReview.Card(id,h.tenant(),h.sourceId(),h.version(),h.revision(),configuration(h),h.expiresAt(),
+    if(!published && CsvVersions.replaces(h.opening())) versions.current(owner(h),h.opening());
+    return new ReferenceReview.Card(id,h.tenant(),h.sourceId(),h.version(),h.revision(),configuration(h),
+        published?Instant.now().plusSeconds(900):h.expiresAt(),
         h.model(),h.opening(),binding->readFile(h,bytes->ReferenceReview.samples(h.model(),bytes,h.choices(),h.rowsHash(),binding)));
   }
 

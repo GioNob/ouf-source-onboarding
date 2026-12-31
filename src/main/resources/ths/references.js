@@ -1,8 +1,6 @@
 'use strict';
 globalThis.ReferenceReview=(()=>{
-  const effects={MATCH:'collegamento certo',OPEN:'in attesa dell’altro elenco o della voce',
-    MULTIPLE:'più voci possibili',TYPE:'tipo diverso da quello previsto',
-    CONTRADICTED:'le regole sono in conflitto',IGNORED:'valore vuoto, ripetuto o da ignorare'};
+  const effects={LOOKUP:'cercherò questa voce',IGNORED:'da ignorare',INCOMPLETE:'manca una parte della chiave',INVALID:'valore non valido'};
   const states={DELIVERED:'Regola già consegnata. Non occorre confermarla di nuovo.',
     REVOKED:'Regola revocata.',NOT_A_REFERENCE:'Hai già escluso questa colonna dai collegamenti.',
     NEEDS_REVIEW:'Controlla la regola prima di riutilizzarla.',PREVIEWED:'Rivedi gli effetti prima di decidere.',
@@ -39,7 +37,7 @@ globalThis.ReferenceReview=(()=>{
     add(parent,'br');
     return input;
   }
-  function review(root,item,binding,auth,url) {
+  function review(root,item,data,auth,url,more) {
     const decided=['DELIVERED','NOT_A_REFERENCE','REVOKED'].includes(item.state);
     const box=add(root,decided?'details':'section');
     box.className='meaning-column';
@@ -49,144 +47,209 @@ globalThis.ReferenceReview=(()=>{
       button(box,'Controlla lo stato',()=>location.reload());
       return;
     }
-    if(!binding) { add(box,'p','La scheda è cambiata. Riaprila per vedere la proposta aggiornata.'); return; }
-    const spec=binding.spec, state=selection();
-    const columns=auth.card.rowModel?.source?.projection?.header;
-    if(columns) add(box,'p','Colonne esaminate · '+spec.components.map(c=>columns[c.ordinal]).join(' · '));
-    const settings=add(box,'fieldset');
-    add(settings,'legend','Come leggere la colonna');
-    add(settings,'p',(spec.direction==='OUTBOUND'?'Cerca le voci in':'Ricevi riferimenti da')+
-        (spec.target.sourceId?' un elenco specifico ('+spec.target.sourceId+')':' un elenco del tipo previsto')+'.');
-    const info=add(settings,'details');
-    add(info,'summary','Tipo di elenco e proprietà confrontate');
-    add(info,'p',spec.target.type);
-    for(const c of spec.components) add(info,'p','Colonna '+(c.ordinal+1)+' · '+c.from+' → '+c.to);
-    const separator=field(settings,'Separatore tra più voci (lascia vuoto per una sola voce)',spec.separator??'');
-    separator.maxLength=8;
-    separator.disabled=spec.components.length!==1;
-    const skip=field(settings,'Valori da ignorare, uno per riga',spec.placeholders.join('\n'),'lines');
-    const profile=field(settings,'Profilo di confronto ammesso',spec.profileId);
-    const precise=field(settings,'Confermo che i riferimenti hanno la precisione richiesta',spec.precisionConfirmed,'check');
-    const follow=field(settings,'Consenti la pubblicazione solo se autorizzata anche per le colonne',spec.visibility==='FOLLOW_COLUMNS','check');
-    const actions=add(box,'div'), note=add(box,'p',''), output=add(box,'div');
-    note.setAttribute('role','status');
-    let loading=false;
-    function clear() { output.replaceChildren(); note.textContent=''; return state.change(); }
-    settings.oninput=clear;
-    const options=data=>({cache:'no-store',redirect:'error',method:'POST',
-      headers:{'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken},body:JSON.stringify(data)});
-    async function preview(revoke) {
-      if(loading) return;
-      loading=true;
-      const serial=clear();
-      const edited=structuredClone(binding);
-      if(!revoke) Object.assign(edited.spec,{separator:separator.value||null,profileId:profile.value,
-        placeholders:skip.value.split('\n').filter(Boolean),precisionConfirmed:precise.checked,
-        visibility:follow.checked?'FOLLOW_COLUMNS':'RESTRICTED'});
-      note.textContent='Il sistema controlla gli effetti su un campione del file.';
-      try {
-        const response=await ThsSession.observation(url+'/preview',item.ruleId,{
-          ...options(edited),current:()=>state.valid(serial),
-          onPause:()=>{note.textContent='Servizio in attesa. Il controllo riprenderà automaticamente.';}});
-        if(!state.valid(serial) || ThsSession.denied) return;
-        const data=await response.json();
-        if(!response.ok) {
-          note.textContent=data.code==='REFERENCE_PRECISION_REQUIRED'?'Controlla la precisione e confermala esplicitamente.':
-            response.status===422?'Controlla separatore, profilo e valori da ignorare.':'La scheda non è più valida. Riaprila per continuare.';
-          return;
-        }
-        if(!state.valid(serial) || data.binding.ruleId!==item.ruleId || data.binding.configurationHash!==binding.configurationHash) return;
-        state.show(data);
-        if(globalThis.setTimeout) setTimeout(()=>{
-          if(state.current()===data && !settings.disabled) {
-            clear();
-            note.textContent='Anteprima scaduta. Ricalcola gli effetti.';
-          }
-        },Math.max(0,Date.parse(data.expiresAt)-Date.now()));
-        note.textContent=revoke?'Se revochi, questa regola smetterà di collegare le voci. I valori originali resteranno nel file.':
-            'Tocca a te. La conferma applica la regola a tutta la colonna, anche alle righe future compatibili.';
-        const title=revoke?'Effetti della regola da revocare':'Esempi dal tuo file';
-        add(output,'h4',title);
-        if(!data.examples.length) add(output,'p','Nessuna riga disponibile per il confronto.');
-        const examples=add(output,'ol');
-        for(const row of data.examples) {
-          add(examples,'li','Riga '+(row.row+1)+' · '+JSON.stringify(row.values)+' → '+row.effects.map(e=>effects[e]).join(' · '));
-        }
-        add(output,'p','Puoi correggere le impostazioni e rifare l’anteprima. Le correzioni richiedono una nuova conferma.');
-        const submit=(label,choice)=>button(output,label,()=>decide(data,choice));
-        if(revoke) submit('Revoca la regola','REVOKE');
-        else {
-          submit('Conferma la regola','CONFIRM');
-          if(!binding.expectedVersion || ['NOT_A_REFERENCE','REVOKED'].includes(item.state)) submit('Non è un riferimento','NOT_A_REFERENCE');
-        }
-      } catch {
-        if(state.valid(serial)) note.textContent='Anteprima sospesa. Riprendi il controllo appena il servizio torna disponibile.';
-      } finally { loading=false; }
-    }
-    let pending;
-    async function decide(data,decision) {
-      if(state.current()!==data || settings.disabled) return;
-      if(Date.parse(data.expiresAt)<=Date.now()) { clear(); note.textContent='Anteprima scaduta. Ricalcola gli effetti.'; return; }
-      settings.disabled=true;
-      actions.hidden=true;
-      output.hidden=true;
-      note.textContent='Il sistema sta registrando la tua scelta.';
-      if(!pending || pending.previewHash!==data.previewHash || pending.decision!==decision)
-        pending={commandKey:crypto.randomUUID(),expectedVersion:data.expectedVersion,revision:binding.revision,
-          ruleId:item.ruleId,previewHash:data.previewHash,decision};
-      try {
-        const response=await ThsSession.fetch(url+'/decide',options(pending));
-        if(ThsSession.temporary(response.status)) throw new Error();
-        if(!response.ok) {
-          clear(); settings.disabled=false; actions.hidden=output.hidden=false;
-          note.textContent='Scelta non registrata. Riapri la scheda e controlla la nuova anteprima.';
-          return;
-        }
-        const result=await response.json();
-        clear();
-        note.textContent=result.state==='NOT_A_REFERENCE'?'Scelta salvata. Questa colonna non creerà collegamenti.':
-          result.state==='REVOKED'?'Revoca registrata. Il sistema la sta consegnando.':
-          'Regola confermata. Tocca al sistema consegnarla. Puoi proseguire con il file.';
-      } catch {
-        note.textContent='Risposta in attesa. Il sistema verifica se la decisione è stata registrata.';
+    const state=selection(), choices=add(box,'div'), editor=add(box,'div');
+    let selected, pending;
+    const reconcile=async()=>{
+      try { await ThsSession.read(url,{afterWrite:true,cache:'no-store',redirect:'error',reconcileAfter:'5'}); }
+      catch { /* The same command remains fenced until a verified read. */ }
+    };
+    const base=option=>({expectedVersion:data.expectedVersion,revision:data.revision,ruleId:item.ruleId,optionId:option.optionId});
+    const post=body=>({cache:'no-store',redirect:'error',method:'POST',
+      headers:{'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken},body:JSON.stringify(body)});
+    function choose(option) {
+      if(pending) return;
+      selected=option;
+      state.change();
+      editor.replaceChildren();
+      const note=add(editor,'p','');
+      note.setAttribute('role','status');
+      const settings=add(editor,'fieldset');
+      add(settings,'legend','Come leggere i valori');
+      const separator=field(settings,'Separatore tra più voci, per esempio ; (lascia vuoto per una sola voce)','');
+      separator.maxLength=8;
+      separator.disabled=item.ordinals.length!==1;
+      const skip=field(settings,'Valori da ignorare, uno per riga','','lines');
+      const profile=add(add(settings,'label','Come confrontare le voci '),'select');
+      for(const name of option.profiles) add(profile,'option',name).value=name;
+      profile.value=option.profiles[0];
+      add(settings,'br');
+      const precise=option.precise && field(settings,'Confermo che i riferimenti hanno la precisione richiesta',false,'check');
+      const follow=field(settings,'Consenti la pubblicazione del collegamento solo se autorizzata anche per le colonne',false,'check');
+      const actions=add(editor,'div'), output=add(editor,'div');
+      function clear() { output.replaceChildren(); note.textContent=''; return state.change(); }
+      settings.oninput=clear;
+      const show=()=>button(actions,'Mostra gli esempi',preview);
+      if(option.requiresPublication) {
+        note.textContent='Per usare questo collegamento serve una relazione nuova. Preparala per esaminarla prima di decidere.';
+        const command={contract:'ReferencePrepareV1',commandKey:crypto.randomUUID(),...base(option)};
+        button(actions,'Prepara la relazione',async()=>{
+          const serial=clear();
+          try {
+            const response=await ThsSession.fetch(url+'/prepare',post(command));
+            const reply=await response.json();
+            if(!state.valid(serial) || ThsSession.denied) return;
+            if(response.status===202) { note.textContent='Preparazione in corso. Riprendi da questa scheda.'; return; }
+            if(!response.ok || reply.state!=='READY' || reply.optionId!==option.optionId) throw new Error();
+            actions.replaceChildren();
+            note.textContent='Relazione pronta. Controlla la scheda e gli esempi prima di confermare.';
+            show();
+          } catch { await reconcile(); note.textContent='Preparazione sospesa. Riprova dalla stessa scheda.'; }
+        });
+      } else show();
+      async function preview() {
+        const serial=clear();
+        const body={contract:'ReferenceLocalPreviewV1',...base(option),separator:separator.value||null,
+          profileId:profile.value,placeholders:skip.value.split('\n').filter(Boolean),precisionConfirmed:!!precise?.checked,
+          visibility:follow.checked?'FOLLOW_COLUMNS':'RESTRICTED'};
+        note.textContent='Controllo come leggere i valori del file.';
         try {
-          const check=await ThsSession.read(url,{afterWrite:true,cache:'no-store',redirect:'error',reconcileAfter:'5'});
-          if(!check.ok) return;
-          const itemNow=(await check.json()).items.find(i=>i.ruleId===item.ruleId);
-          if(itemNow?.state==='PREVIEWED') {
-            settings.disabled=false; actions.hidden=output.hidden=false;
-            note.textContent='Anteprima ancora aperta. Puoi ripetere la stessa scelta.';
-          } else note.textContent=states[itemNow?.state]||'Riapri la scheda per verificare la scelta.';
-        } catch { /* An uncertain command stays fenced. */ }
+          const response=await ThsSession.observation(url+'/preview',item.ruleId,{
+            ...post(body),current:()=>state.valid(serial),onPause:()=>{note.textContent='Controllo in attesa. Puoi proseguire con il file.';}});
+          const result=await response.json();
+          if(!state.valid(serial) || ThsSession.denied) return;
+          if(!response.ok) {
+            note.textContent=response.status===422?'Controlla separatore, profilo, precisione e valori da ignorare.':
+              'La proposta non è più disponibile. Riapri la pagina.';
+            return;
+          }
+          if(result.contract!=='ReferenceLocalPreviewResultV1' || Object.entries(base(option)).some(([k,v])=>result[k]!==v)) throw new Error();
+          state.show(result);
+          if(globalThis.setTimeout) setTimeout(()=>{
+            if(state.current()===result && !pending) { clear(); note.textContent='Anteprima scaduta. Ricalcola gli esempi.'; }
+          },Math.max(0,Date.parse(result.expiresAt)-Date.now()));
+          add(output,'h4','Esempi dal tuo file');
+          const examples=add(output,'ol');
+          for(const row of result.examples) {
+            const li=add(examples,'li','Riga '+(row.row+1)+' · '+row.values.join(' · '));
+            for(const citation of row.citations) add(li,'div',citation.parts.join(' + ')+' — '+effects[citation.effect]);
+          }
+          add(output,'p','La ricerca delle voci avverrà sui dati pubblicati. Qui puoi controllare come verranno letti i valori.');
+          if(result.publication) {
+            const p=result.publication;
+            add(output,'h4',p.label);
+            add(output,'p',p.description);
+            const link=add(output,'a','Leggi la scheda completa della relazione');
+            link.href='/trusted-human/semantic/?challenge='+encodeURIComponent(p.reviewBatchId);
+            link.target='_blank';
+            link.rel='noopener';
+          }
+          note.textContent='Se confermi, la regola si applicherà a tutta la colonna e alle versioni compatibili. Il file originale resta invariato.';
+          button(output,result.publication?'Pubblica la relazione e conferma la regola':'Conferma la regola',()=>decide(result,'CONFIRM'));
+          if(['DELIVERED','NEEDS_REVIEW'].includes(item.state))
+            button(output,'Revoca la regola',()=>decide(result,'REVOKE'));
+          else button(output,'Non è un collegamento',()=>decide(result,'NOT_A_REFERENCE'));
+        } catch { if(state.valid(serial)) note.textContent='Anteprima sospesa. Riprova dalla stessa scheda.'; }
+      }
+      async function decide(result,decision,resume=false) {
+        if(state.current()!==result || pending && !resume) return;
+        if(Date.parse(result.expiresAt)<=Date.now()) { clear(); note.textContent='Anteprima scaduta. Riapri la pagina.'; return; }
+        pending??={commandKey:crypto.randomUUID(),expectedVersion:data.expectedVersion,revision:data.revision,
+          ruleId:item.ruleId,previewHash:result.previewHash,decision};
+        settings.disabled=true;
+        choices.hidden=true;
+        output.replaceChildren();
+        actions.replaceChildren();
+        note.textContent='Sto verificando e registrando la tua scelta.';
+        try {
+          const response=await ThsSession.fetch(url+'/decide',post(pending));
+          if(response.status===202 || ThsSession.temporary(response.status)) throw new Error();
+          if(!response.ok) {
+            note.textContent='La scelta richiede una nuova verifica. Riapri la scheda prima di decidere.';
+            return;
+          }
+          const receipt=await response.json();
+          if(receipt.ruleId && receipt.ruleId!==item.ruleId) throw new Error();
+          state.change();
+          note.textContent=receipt.state==='NOT_A_REFERENCE'?'Scelta salvata. Questa colonna non creerà collegamenti.':
+            receipt.state==='REVOKED'?'Revoca registrata. Il sistema la sta consegnando.':
+            'Regola confermata. Il sistema la consegnerà e verificherà le voci sui dati pubblicati.';
+        } catch {
+          await reconcile();
+          if(ThsSession.denied) return;
+          note.textContent='Risposta in attesa. Riprendi la verifica della stessa scelta.';
+          button(actions,'Verifica la scelta',()=>decide(result,decision,true));
+        }
       }
     }
-    button(actions,'Mostra gli effetti',()=>preview(false));
-    if(binding.expectedVersion && !['NOT_A_REFERENCE','REVOKED'].includes(item.state))
-      button(actions,'Mostra cosa cambia revocando',()=>preview(true));
+    function alternatives(list) {
+      for(const option of list) {
+        const label=add(choices,'label');
+        const radio=add(label,'input');
+        radio.type='radio';
+        radio.name='reference-'+item.ruleId;
+        add(label,'span',option.label+' · '+(option.direction==='OUTBOUND'?'da questo elenco':'verso questo elenco'));
+        add(choices,'br');
+        radio.onchange=()=>{ if(radio.checked && selected!==option) choose(option); };
+        if(item.options.length===1 && !item.nextCursor && !selected && !option.label.startsWith("Questa colonna rimanda")) { radio.checked=true; choose(option); }
+      }
+    }
+    alternatives(item.options);
+    if(item.nextCursor) {
+      let cursor=item.nextCursor;
+      const next=button(choices,'Mostra altre alternative',async()=>{
+        try {
+          const page=await more(cursor);
+          const extra=page.items[0];
+          if(extra.ruleId!==item.ruleId) throw new Error();
+          alternatives(extra.options);
+          cursor=extra.nextCursor;
+          next.hidden=!cursor;
+        } catch { root.replaceChildren(); add(root,'p','Scheda cambiata. Riapri la pagina.'); }
+      });
+    }
   }
 
   async function mount(parent,auth) {
     const {card}=auth;
-    const url='api/'+card.onboarding_version_id+'/references';
+    const url='/trusted-human/onboarding/api/'+card.onboarding_version_id+'/references';
     const panel=add(parent,'section');
     panel.className='term-plan';
     add(panel,'h2','Collegamenti fra elenchi');
-    const note=add(panel,'p','Il sistema cerca le colonne che rimandano ad altri elenchi.');
+    const note=add(panel,'p','Cerco le colonne che rimandano ad altri elenchi.');
     note.setAttribute('role','status');
     add(panel,'a','Controlla i collegamenti dubbi').href='/trusted-human/reference-doubts/';
-    try {
-      const reply=await ThsSession.read(url,{cache:'no-store',redirect:'error',
-        onPause:()=>{note.textContent='Il sistema riprenderà il controllo. Puoi continuare con il file.';}});
+    const items=add(panel,'div');
+    let first,attempt=0,timer;
+    const standalone=!!auth.lists;
+    const turn=(key,text)=>{if(standalone) ThsSession.turn(key,text,()=>items.querySelector('input,button'));};
+    async function read(cursor) {
+      const reply=await ThsSession.read(url+(cursor?'?cursor='+encodeURIComponent(cursor):''),{cache:'no-store',redirect:'error'});
       if(!reply.ok) throw new Error();
       const data=await reply.json();
-      if(ThsSession.denied || data.practiceRef!==card.onboarding_version_id || data.configurationHash!==card.configuration_hash ||
-          data.expectedVersion!==card.lockVersion) throw new Error();
-      const open=data.items.filter(i=>['PROPOSED','NEEDS_REVIEW','PREVIEWED'].includes(i.state));
-      note.textContent=open.length?'Tocca a te controllare le colonne proposte. Se confermi, il sistema collegherà le voci certe e lascerà in attesa quelle dubbie. Il file originale resta invariato.':
-        data.items.length?'Non occorrono nuove conferme. Il sistema mantiene le scelte compatibili e gestisce le consegne.':'Nessuna colonna da collegare. Puoi continuare con il file.';
-      for(const item of data.items) review(panel,item,card.referenceBindings?.find(b=>b.ruleId===item.ruleId),auth,url);
-      if(!card.referenceBindings && data.items.length) button(panel,'Riapri la scheda',()=>location.reload());
-    } catch { note.textContent='Controllo dei collegamenti sospeso. Riapri la scheda per riprenderlo. Puoi continuare con il file.'; }
+      if(ThsSession.denied || data.contract!=='ReferenceQuestionsV1' || data.practiceRef!==card.onboarding_version_id ||
+          card.configuration_hash && data.configurationHash!==card.configuration_hash ||
+          card.lockVersion!=null && data.expectedVersion!==card.lockVersion ||
+          first && (first.expectedVersion!==data.expectedVersion || first.configurationHash!==data.configurationHash)) throw new Error();
+      first??=data;
+      return data;
+    }
+    async function load(cursor) {
+      if(timer) clearTimeout(timer);
+      items.replaceChildren();
+      try {
+        const data=await read(cursor);
+        if(data.state==='WAITING' || !data.items.length && data.state==='NEEDS_REVIEW') {
+          note.textContent='Controllo sospeso. Puoi proseguire con il file.';
+          if(data.state==='WAITING' && globalThis.setTimeout && attempt<128) {
+            const delay=[5,15,60,300,900][Math.min(4,attempt++)];
+            timer=setTimeout(()=>{if(panel.isConnected && !ThsSession.denied) load(cursor);},delay*1000);
+            turn('checking',note.textContent);
+          } else turn('choices',note.textContent);
+          button(items,'Riprendi il controllo',()=>load(cursor));
+          return;
+        }
+        note.textContent=data.items.length?'Scegli che cosa indicano i valori, poi controlla gli esempi. Puoi anche escludere la colonna.':
+          'Al momento non ci sono colonne da collegare. Puoi continuare con il file.';
+        attempt=0;
+        turn(data.items.length?'choices':'done',note.textContent);
+        for(const item of data.items) review(items,item,data,auth,url,read);
+        if(data.nextCursor) button(items,'Altre domande',()=>load(data.nextCursor));
+      } catch {
+        note.textContent='Controllo sospeso. Riapri la pagina per riprenderlo. Puoi continuare con il file.';
+        turn('unknown',note.textContent);
+      }
+    }
+    await load(null);
   }
   return {mount,selection};
 })();

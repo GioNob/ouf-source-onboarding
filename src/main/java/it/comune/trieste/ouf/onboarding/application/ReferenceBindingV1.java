@@ -43,6 +43,43 @@ final class ReferenceBindingV1 {
     return s;
   }
 
+  static void keysRequest(JsonNode query) {
+    fields(query,"contract","binding","recordType","targetType","targetSourceId","relationIri","cursor");
+    require("ReferenceKeysV1".equals(query.path("contract").textValue()),BAD);
+    var b=query.get("binding");
+    fields(b,"tenant","sourceId","practiceRef","revision","configurationHash","ruleId");
+    text(b.get("tenant"),256);
+    source(b.get("sourceId"));
+    id(b.get("practiceRef").textValue());
+    number(b.get("revision"),1,Integer.MAX_VALUE);
+    digest(b.get("configurationHash"));
+    id(b.get("ruleId").textValue());
+    iri(query.get("recordType"));
+    for(var k:List.of("targetType","relationIri")) if(query.hasNonNull(k)) iri(query.get(k));
+    if(query.hasNonNull("targetSourceId")) source(query.get("targetSourceId"));
+    if(query.hasNonNull("cursor")) text(query.get("cursor"),512);
+  }
+
+  static void candidatesRequest(JsonNode query) {
+    fields(query,"contract","recordType","properties","links","targetType","key","cursor");
+    require("ReferenceCandidatesV1".equals(query.path("contract").textValue()),BAD);
+    iri(query.get("recordType"));
+    boolean target=query.hasNonNull("targetType");
+    if(target) iri(query.get("targetType"));
+    array(query.get("properties"),1,512);
+    array(query.get("key"),target?1:0,target?16:0);
+    for(var k:List.of("properties","key")) {
+      var seen=new HashSet<String>();
+      for(var p:query.get(k)) require(seen.add(iri(p)),BAD);
+    }
+    array(query.get("links"),0,512);
+    for(var link:query.get("links")) {
+      fields(link,"property","relation","targetType");
+      for(var k:List.of("property","relation","targetType")) iri(link.get(k));
+    }
+    if(query.hasNonNull("cursor")) text(query.get("cursor"),512);
+  }
+
   static void command(JsonNode c) {
     fields(c,"commandKey","expectedVersion","revision","ruleId","previewHash","decision");
     id(c.get("commandKey").textValue());
@@ -102,10 +139,17 @@ final class ReferenceBindingV1 {
         Set.of("ouf","ontopia").contains(def.get("origin").asText("")),DEFINITION);
     id(def.get("revisionId").textValue());
     number(def.get("version"),1,MAX);
-    for(String k:List.of("iri","inverseIri","domain","range")) iri(def.get(k));
-    for(String k:List.of("maxOut","maxIn")) if(!def.get(k).isNull()) number(def.get(k),0,Integer.MAX_VALUE);
     boolean outbound="OUTBOUND".equals(s.get("direction").asText());
     require(s.at("/target/type").equals(def.get(outbound?"range":"domain")),DEFINITION);
+    var selected=profile(def,s.get("profileId").textValue(),s.get("components").size());
+    require(!selected.get("precise").booleanValue() || s.get("precisionConfirmed").booleanValue(),"REFERENCE_PRECISION_REQUIRED");
+    return selected;
+  }
+
+  static JsonNode profile(JsonNode def,String profileId,int width) {
+    require(Set.of("ouf","ontopia").contains(def.path("origin").asText("")),DEFINITION);
+    for(String k:List.of("iri","inverseIri","domain","range")) iri(def.get(k));
+    for(String k:List.of("maxOut","maxIn")) if(!def.get(k).isNull()) number(def.get(k),0,Integer.MAX_VALUE);
     array(def.get("profiles"),1,32);
     var names=new HashSet<String>();
     JsonNode selected=null;
@@ -129,10 +173,9 @@ final class ReferenceBindingV1 {
         require(old==null || old.equals(to),PROFILE);
       }
       for(var entry:aliases.entrySet()) require(!aliases.containsKey(List.of(entry.getKey().getFirst(),entry.getValue())),PROFILE);
-      if(name.equals(s.get("profileId").textValue())) selected=p;
+      if(name.equals(profileId)) selected=p;
     }
-    require(selected!=null && selected.get("modes").size()==s.get("components").size(),PROFILE);
-    require(!selected.get("precise").booleanValue() || s.get("precisionConfirmed").booleanValue(),"REFERENCE_PRECISION_REQUIRED");
+    require(selected!=null && selected.get("modes").size()==width,PROFILE);
     return selected;
   }
 
@@ -155,6 +198,54 @@ final class ReferenceBindingV1 {
     int count=1;
     for(int pos=0;(pos=value.indexOf(separator,pos))>=0;pos+=separator.length()) if(++count>1024) break;
     return count;
+  }
+
+  /** Interpret a cell locally. Only the publisher can establish a match. */
+  static ArrayNode examples(JsonNode spec,ArrayNode samples,JsonNode profile) {
+    array(samples,0,20);
+    var out=JSON.createArrayNode();
+    String separator=spec.path("separator").textValue();
+    var placeholders=new HashSet<String>();
+    spec.path("placeholders").forEach(p->placeholders.add(p.asText()));
+    for(var sample:samples) {
+      fields(sample,"row","values");
+      number(sample.get("row"),0,9999);
+      var values=sample.get("values");
+      array(values,profile.path("modes").size(),profile.path("modes").size());
+      var row=out.addObject().put("row",sample.path("row").intValue());
+      row.set("values",values);
+      var citations=row.putArray("citations");
+      if(separator==null) citation(values,profile,placeholders,citations);
+      else {
+        require(values.size()==1 && tokenCount(values.get(0).asText(),separator)<=1024,COMPONENT);
+        for(String part:values.get(0).asText().split(java.util.regex.Pattern.quote(separator),-1))
+          citation(JSON.createArrayNode().add(part.strip()),profile,placeholders,citations);
+      }
+    }
+    return out;
+  }
+
+  private static void citation(JsonNode values,JsonNode profile,Set<String> placeholders,ArrayNode citations) {
+    var entry=citations.addObject();
+    var parts=entry.putArray("parts");
+    int missing=0;
+    for(int i=0;i<values.size();i++) {
+      var value=values.get(i);
+      require(value.isValueNode(),COMPONENT);
+      if(value.isNull() || value.asText().isBlank() || placeholders.contains(value.asText())) {
+        missing++;
+        parts.add(value);
+      } else if(value.isTextual()) {
+        String mode=profile.path("modes").get(i).asText();
+        String normalized=value.asText();
+        if(!"identico".equals(mode))
+          normalized=Normalizer.normalize(normalized,Normalizer.Form.NFC).strip().replaceAll("(?U)\\s+"," ").toLowerCase(Locale.ROOT);
+        for(var alias:profile.path("aliases")) if(i==alias.path("component").intValue()
+            && normalized.equals(alias.path("from").textValue())) { normalized=alias.path("to").textValue(); break; }
+        parts.add(normalized);
+      } else parts.add(value);
+    }
+    entry.put("effect",missing==0?"LOOKUP":missing==values.size()?"IGNORED":"INCOMPLETE");
   }
 
   static ObjectNode preview(ObjectNode binding,ArrayNode samples,ObjectNode response) {

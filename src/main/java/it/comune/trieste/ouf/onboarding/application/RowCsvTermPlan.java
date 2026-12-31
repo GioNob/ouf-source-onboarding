@@ -91,6 +91,20 @@ final class RowCsvTermPlan {
     return p;
   }
 
+  static ObjectNode reference(JsonNode candidate,String ns,String owner,String authority) {
+    require(!owner.isBlank() && !authority.isBlank() && java.net.URI.create(ns).isAbsolute()
+        && ns.matches(".*[/#:]"),CONTEXT);
+    var draft=candidate.required("draft");
+    var identity=JSON.createArrayNode().add(draft.required("iri")).add(draft.required("domain")).add(draft.required("range"));
+    var local="reference"+hash(identity).substring(7);
+    var p=empty();
+    add(p,"RELATIONSHIP",text(candidate.path("label"),160),(ObjectNode)draft,ns,owner,authority);
+    var create=p.withObject("/items/0/create").put("semanticId",ns+local).put("localName",local);
+    require(size(create)<=65536 && (ns+local).length()<=256,LIMIT);
+    move(p,State.PREPARING);
+    return p;
+  }
+
   static ObjectNode prepare(ObjectNode body,int width,String domain,String namespace,String owner,String authority,
                             IntFunction<JsonNode> values) {
     envelope(body);

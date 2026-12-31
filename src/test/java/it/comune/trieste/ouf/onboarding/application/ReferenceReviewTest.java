@@ -131,13 +131,14 @@ class ReferenceReviewTest {
     assertEquals(actor,ReferenceDelivery.principal(saved));
     var event=read(EVENT);
     for(boolean preview:List.of(true,false)) {
-      var body=event.deepCopy();
-      if(preview) {
-        body.remove(List.of("action","eventId","previewHash","decisionRef"));
-        body.putArray("samples").addObject().put("row",0).putArray("values").add("A;B;??");
-      }
+      var body=preview?ReferenceDiscoveryTest.fixture("ReferenceKeysV1"):event.deepCopy();
       var human=new CsvHuman.Reviewer(actor,"ths-test",Instant.now().plusSeconds(120));
       var raw=body.toString().getBytes(StandardCharsets.UTF_8);
+      if(preview) {
+        var unsafe=body.deepCopy();
+        unsafe.putArray("samples").addObject().put("row",0).putArray("values").add("A;B;??");
+        assertThrows(IllegalArgumentException.class,()->signer.reference(human,unsafe,raw,"onboarding-test",true));
+      }
       var signed=signer.reference(human,body,raw,"onboarding-test",preview);
       var proof=parse(Base64.getUrlDecoder().decode(signed.substring(0,signed.indexOf('.'))));
       assertEquals(hash(body).substring(7),proof.get("requestHash").asText());

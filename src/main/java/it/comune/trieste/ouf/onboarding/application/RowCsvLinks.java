@@ -8,6 +8,14 @@ import java.util.*;
 final class RowCsvLinks {
   static final String FIELD="openLinksV1", INVALID="CSV_LINKS_INVALID";
 
+  static Set<String> materialized(JsonNode model) {
+    var fields=new HashSet<String>();
+    for(var group:model.at("/plan/groups")) for(var key:group.path("key")) fields.add(key.asText());
+    for(var node:model.at("/plan/nodes")) for(var edge:node.path("path"))
+      for(var key:edge.path("key")) fields.add(key.asText());
+    return fields;
+  }
+
   static boolean confirmed(JsonNode document) {
     if (!document.has(FIELD)) return false;
     require(document.get(FIELD).isBoolean() && document.get(FIELD).booleanValue(),INVALID);

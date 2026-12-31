@@ -279,6 +279,16 @@
     if (card.authority_ref && card.authority_ref !== publisher) fact('Autorità di riferimento', card.authority_ref);
     fact('Descrizione', card.description_json?.it || card.description_json?.en ||
       card.definition_json?.description?.it || 'Descrizione non disponibile nella fonte.');
+    if (card.definition_json?.contract==='ReferenceDefinitionV1') {
+      const d=card.definition_json;
+      fact('Provenienza',d.origin);
+      fact('Relazione',d.iri);
+      fact('Inversa',d.inverseIri);
+      fact('Tipi collegati',d.domain+' → '+d.range);
+      fact('Numero massimo per voce in uscita',d.maxOut??'Nessun limite dichiarato');
+      fact('Numero massimo per voce in entrata',d.maxIn??'Nessun limite dichiarato');
+      for(const p of d.profiles) fact('Confronto '+p.id,p.modes.join(' · ')+(p.precise?' · richiede conferma di precisione':''));
+    }
     const details = termDetails(card.definition_json);
     if (details) fact('Dettagli del termine', details);
     if (source.license) fact('Licenza', source.license);
@@ -3975,7 +3985,8 @@
       return;
     }
     if (card.fileExpiry) element('p',card.fileExpiry.note,article).className = card.fileExpiry.phase === 'NOTICE' ? 'warnings' : '';
-    /* references */ if (!semantic && card.csvPractice && card.status==='CREATED' && globalThis.ReferenceReview) ReferenceReview.mount(article,response);
+    /* references */ if (!semantic && card.csvPractice && card.status==='CREATED' && globalThis.ReferenceReview) void ReferenceReview.mount(article,response);
+    /* references */ if (!semantic && card.csvPractice && card.status==='CONFIRMED' && globalThis.ReferenceReview) element('a','Controlla i collegamenti fra elenchi',article).href='/trusted-human/onboarding/references/?practice='+encodeURIComponent(card.onboarding_version_id);
     if (card.csvPractice) csvOutcome(card,article,response);
     const replacement=card.csvPractice && card.listVersion ? listVersion(card,article) : null;
   // BEGIN CSV VERSION

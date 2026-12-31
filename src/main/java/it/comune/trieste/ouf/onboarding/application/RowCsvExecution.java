@@ -771,9 +771,15 @@ final class RowCsvExecution {
         """).params(ids).update();
   }
 
+  @Value("${ouf.onboarding.row-model.references-enabled:false}") private boolean referencesEnabled;
+
   private void promote(Work w,String extra,JsonNode head) {
     replace(w);
     transition(w,RowCsvFlow.PROMOTION,",visible_head=:h,visible_at=clock_timestamp()"+extra,Map.of("h",canonical(head)));
+    if(referencesEnabled) db.sql("""
+        insert into ouf_onboarding.csv_reference_wake(tenant_id,practice_id)
+        select tenant_id,practice_id from ouf_onboarding.csv_practice where practice_id=?
+        """).param(w.id).update();
     if(w.row.get("opening")!=null) practice.promoted(w.id);
   }
 

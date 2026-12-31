@@ -118,15 +118,6 @@ public class WorkflowThsApi {
       if(!(card instanceof ObjectNode)||!id.toString().equals(card.path("challenge_id").textValue()))
         throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_REVIEW_INVALID");
     }
-    if(references!=null && "onboarding".equals(flow) && card.path("csvPractice").asBoolean()
-        && "CREATED".equals(card.path("status").asText())) {
-      try {
-        var defaults=references.defaults(SourceApiThs.principal(request),UUID.fromString(card.path("onboarding_version_id").asText()));
-        ((ObjectNode)card).set("referenceBindings",json.valueToTree(defaults));
-      } catch(RuntimeException unavailable) {
-        // Leave the rest of the review available. The separate section offers a fresh read.
-      }
-    }
     return ThsRetryAfter.apply(ResponseEntity.ok(),ThsRetryAfter.seconds(response.retryAfter())).cacheControl(CacheControl.noStore()).body(Map.of("card",card,"csrfHeader",csrf.getHeaderName(),"csrfToken",csrf.getToken()));
   }
 

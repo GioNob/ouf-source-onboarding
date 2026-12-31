@@ -116,6 +116,7 @@ final class RowCsvTermGateway implements RowCsvTermCommands.Gateway {
 
   @Override public JsonNode command(String operation,String key,ObjectNode body) {
     if(!Set.of("create","validate","review","read").contains(operation)) throw new IllegalArgumentException();
+    if(RowCsvTermCommands.payload(body).length>65536) throw new Refusal("CSV_TERM_GROUP_LIMIT",null);
     return call("/api/semantic/v1/proposal-commands/"+operation,key,body);
   }
   @Override public JsonNode card(String batch) { return call(THS+batch,null,null); }

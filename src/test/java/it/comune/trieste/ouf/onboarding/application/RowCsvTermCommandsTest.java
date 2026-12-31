@@ -24,7 +24,7 @@ class RowCsvTermCommandsTest {
     return p;
   }
 
-  private static class Semantic implements RowCsvTermCommands.Gateway {
+  static class Semantic implements RowCsvTermCommands.Gateway {
     final String batch=id(), set=id();
     final Map<String,ObjectNode> receipts=new HashMap<>();
     final Map<String,ObjectNode> drafts=new LinkedHashMap<>();

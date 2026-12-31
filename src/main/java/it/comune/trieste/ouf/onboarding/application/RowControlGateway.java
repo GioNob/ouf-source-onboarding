@@ -71,6 +71,14 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       java.util.function.BooleanSupplier valid,java.util.function.BiFunction<byte[],String,String> delegation) {
     require(references && REFERENCE_ROUTES.contains(operation) && (!lookup || REFERENCES.equals(operation))
         && (delegation!=null)==(!lookup && !DEFINITION.equals(operation)),"ROW_ROUTE");
+    if(PREVIEW.equals(operation)) {
+      ReferenceBindingV1.keysRequest(body);
+      require(tenant.equals(body.at("/binding/tenant").textValue()) && source.equals(body.at("/binding/sourceId").textValue()),"ROW_ROUTE");
+    } else if(DEFINITION.equals(operation)) {
+      if(body.has("contract")) ReferenceBindingV1.candidatesRequest(body);
+      else CsvHuman.fields(body,"definitionId","version");
+    } else if(lookup) CsvHuman.fields(body,"tenant","sourceId","eventId","bodyHash");
+    else CsvHuman.fields(body,"eventId","action","binding","previewHash","decisionRef");
     var route=resolve(new Key(tenant,source,"ONBOARDING",DEFINITION.equals(operation)?"SEMANTIC":"UDP",operation));
     require(route.template,"ROW_ROUTE");
     return send(route,lookup?route.lookup:route.post,null,body,lookup?4096:1<<20,1<<20,valid,delegation);
@@ -1068,7 +1076,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
       Thread.currentThread().interrupt();
       throw new RowDelivery.Transient(0);
     } catch (IOException | ExecutionException invalid) {
-      if(VERSION.equals(route.key.operation) || REFERENCE_ROUTES.contains(route.key.operation)) throw new RowDelivery.Transient(0);
+      if(REFERENCE_ROUTES.contains(route.key.operation)) {
+        if(RowRetry.interruptedTransport(invalid)) throw new RowDelivery.Transient(0,503);
+        throw new IllegalArgumentException("REFERENCE_EVENT_CONFLICT");
+      }
+      if(VERSION.equals(route.key.operation)) throw new RowDelivery.Transient(0);
       // The peer may have committed before a disconnect. Only a lookup can settle that attempt.
       if (RowRetry.interruptedTransport(invalid)) throw new RowDelivery.Transient(0);
       for (Throwable cause=invalid;cause!=null;cause=cause.getCause()) {

@@ -14,6 +14,19 @@ public final class RowCsvMeanings {
   static final String REQUIRED="CSV_MEANING_REVIEW_REQUIRED";
   static final String SELECTION="CSV_MEANING_SELECTION_INVALID";
   private static final String HASH="sha256:[0-9a-f]{64}";
+  static String referenceKind(JsonNode leaf) {
+    if(!"INCLUDE".equals(leaf.path("action").textValue()) || !"record".equals(leaf.at("/target/node").textValue())
+        || !"PROPERTY".equals(leaf.at("/target/role").textValue()) || !leaf.path("dependsOn").isEmpty()
+        || leaf.has("constructor") || leaf.has("nativeList") || leaf.has("valueMapRef") || leaf.has("codelist")) return null;
+    for(var reader:ValueReader.values()) if(reader.name().equals(leaf.path("reader").textValue()))
+      return switch(reader.output) {
+        case "string" -> "TEXT";
+        case "integer","boolean","datetime","date","decimal" -> reader.output.toUpperCase(Locale.ROOT);
+        default -> null;
+      };
+    return null;
+  }
+
   private RowCsvMeanings() {}
 
   public record Command(String configurationHash,int expectedVersion,UUID key,boolean complete,JsonNode columns)

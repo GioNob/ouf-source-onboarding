@@ -273,6 +273,20 @@ public final class RowCsvTermCommands {
     }
   }
 
+  static ObjectNode referenceDefinition(JsonNode item) {
+    ObjectNode definition=item.requiredAt("/create/definition").deepCopy();
+    require("ReferenceDefinitionV1".equals(definition.path("contract").textValue())
+        && !definition.has("definitionId") && !definition.has("revisionId") && !definition.has("version"),INTEGRITY);
+    return definition.put("definitionId",uuid(item.path("artifactId"))).put("version",1)
+        .put("revisionId",uuid(item.path("revisionId")));
+  }
+
+  private static boolean sameCardDefinition(JsonNode item,JsonNode actual) {
+    if("ReferenceDefinitionV1".equals(item.at("/create/definition/contract").textValue()))
+      return referenceDefinition(item).equals(actual);
+    return sameDefinition(item.at("/create/definition"),actual);
+  }
+
   private static boolean sameDefinition(JsonNode expected,JsonNode actual) {
     if(expected.equals(actual)) return true;
     if(!expected.path("unit").isObject() || expected.path("unit").has("iri") || !actual.at("/unit/iri").isTextual())
@@ -311,7 +325,7 @@ public final class RowCsvTermCommands {
       var create=wanted.path("create");
       require(create.path("semanticId").equals(row.path("semantic_id")) && create.path("labels").equals(row.path("label_json"))
           && create.path("artifactType").equals(row.path("artifact_type"))
-          && sameDefinition(create.path("definition"),row.path("definition_json")) && !row.hasNonNull("replacesActiveRevision"),INTEGRITY);
+          && sameCardDefinition(wanted,row.path("definition_json")) && !row.hasNonNull("replacesActiveRevision"),INTEGRITY);
       if(row.has("artifact_id")) require(wanted.required("artifactId").equals(row.get("artifact_id")),INTEGRITY);
       if(row.has("row_version")) require(version(wanted.path("rowVersion"))==version(row.get("row_version")),INTEGRITY);
       if(row.has("semantic_version")) require(create.get("semanticVersion").equals(row.get("semantic_version")),INTEGRITY);

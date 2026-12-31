@@ -54,14 +54,13 @@ public class ReferenceReview {
     RowCsvChecked.requireOriginal(source,bytes);
     var outcome=RowCsv.freeze(model,bytes,choices).rows().outcome();
     require(hash(outcome).equals(outcomeHash),CHANGED);
-    var request=JSON.createObjectNode();
-    request.set("binding",binding);
-    var rows=request.putArray("samples");
-    int remaining=LIMIT-request.toString().getBytes(StandardCharsets.UTF_8).length;
+    var rows=JSON.createArrayNode();
+    int remaining=LIMIT-(int)size(binding);
     String separator=binding.at("/spec/separator").textValue();
     try(var parser=new CsvRecords(CsvFormatAdapter.decode(bytes),RowCsv.format(source.required("projection")))) {
       for(var row:parser) {
         int n=parser.count()-1;
+        if(n>9999) break;
         if(outcome.path(n).asText("!").startsWith("!") || row.size()!=parser.getHeaderNames().size()) continue;
         var values=JSON.createArrayNode();
         for(var part:binding.at("/spec/components")) {
@@ -69,7 +68,8 @@ public class ReferenceReview {
           if(!RowCsv.delivered(cell).equals(cell)) { values.removeAll(); break; }
           values.add(cell);
         }
-        if(values.isEmpty() || tokenCount(values.get(0).asText(),separator)>1024) continue;
+        if(values.isEmpty()) continue;
+        require(tokenCount(values.get(0).asText(),separator)<=1024,COMPONENT);
         var sample=JSON.createObjectNode().put("row",n);
         sample.set("values",values);
         int cost=sample.toString().getBytes(StandardCharsets.UTF_8).length+(rows.isEmpty()?0:1);
@@ -131,51 +131,16 @@ public class ReferenceReview {
     return b;
   }
 
-  private Map<UUID,Proposal> proposals(Card card) {
-    var byOrdinal=new TreeMap<Integer,Proposal>();
-    var duplicate=new HashSet<Integer>();
-    record Selector(String key,String spec,String question) {}
-    db.sql("select template_id,spec::text,question from ouf_onboarding.csv_reference_template where tenant_id=:t order by template_id")
-        .param("t",card.tenant).query((r,i)->new Selector(r.getString(1),r.getString(2),r.getString(3))).list().forEach(entry->{
-      try {
-        var spec=parseFile(entry.spec);
-        var rule=UUID.nameUUIDFromBytes(canonical(JSON.createArrayNode().add(card.tenant).add(card.source)
-            .add(entry.key)).getBytes(StandardCharsets.UTF_8));
-        var b=resolve(card,rule,spec,0);
-        var prior=head(card,rule);
-        if(prior!=null) {
-          b.put("expectedVersion",prior.version);
-          if(hash(spec).equals(prior.template))
-            b=resolve(card,rule,prior.binding.get("spec"),prior.version);
-        }
-        int ordinal=b.at("/spec/components/0/ordinal").intValue();
-        if(prior==null || !hash(spec).equals(prior.template))
-          ((ObjectNode)b.get("spec")).put("precisionConfirmed",false);
-        String question=entry.question;
-        if(byOrdinal.putIfAbsent(ordinal,new Proposal(b,prior,hash(spec),question))!=null) duplicate.add(ordinal);
-      } catch(IllegalArgumentException invalid) { /* A non-matching selector cannot exclude another column. */ }
-    });
-    var out=new LinkedHashMap<UUID,Proposal>();
-    byOrdinal.forEach((ordinal,p)->{ if(!duplicate.contains(ordinal)) out.put(p.rule(),p); });
-    return out;
-  }
-
-  /** Local form defaults for the existing THS card only. No sample, actor or authority. */
-  public List<ObjectNode> defaults(PrincipalContext actor,UUID practice) {
-    return proposals(practices.referenceCard(actor,practice,false)).values().stream().map(Proposal::binding).toList();
-  }
-
-  private ObjectNode definition(Card card,ObjectNode b) {
-    var s=b.get("spec");
-    var query=JSON.createObjectNode().put("definitionId",s.get("definitionId").textValue())
-        .put("version",s.get("definitionVersion").longValue());
-    var response=gateway.reference(card.tenant,card.source,RowControlGateway.DEFINITION,query,false,()->true,null);
-    fields(response,"definition","definitionHash");
-    require(response.get("definitionHash").equals(s.get("definitionHash")) && response.get("definition").isObject(),DEFINITION);
-    var def=(ObjectNode)response.get("definition");
-    boolean from="OUTBOUND".equals(s.get("direction").asText());
-    require(card.model.at("/plan/roots/record").equals(def.get(from?"domain":"range")),DEFINITION);
-    return def;
+  static String columnHash(JsonNode model,JsonNode binding) {
+    var leaves=RowModel.index(model.at("/plan/leaves"),"field");
+    var proof=JSON.createArrayNode().add(model.at("/plan/roots/record"));
+    for(var part:binding.at("/spec/components")) {
+      var field=model.at("/source/projection/header").get(part.get("ordinal").intValue()).asText();
+      var leaf=leaves.get(field);
+      proof.addArray().add(leaf.get("target")).add(leaf.get("reader")).add(leaf.path("dataAccessLabel").asText())
+          .add(leaf.path("dependsOn"));
+    }
+    return hash(proof);
   }
 
   static String modelHash(JsonNode model,JsonNode binding,JsonNode def) {
@@ -197,9 +162,16 @@ public class ReferenceReview {
     var proof=parseFile(prior.actor);
     if(!actor.subjectId().equals(proof.path("subject").textValue()) || !actor.issuer().equals(proof.path("issuer").textValue())) return false;
     if(prior.practice.equals(card.id)) return card.config.equals(prior.binding.path("configurationHash").asText());
+    return corresponds(actor,card,proposal);
+  }
+
+  private boolean corresponds(PrincipalContext actor,Card card,Proposal proposal) {
+    var prior=proposal.prior;
+    var b=proposal.binding;
     if(!CsvVersions.replaces(card.opening)) return false;
     var owner=new CsvVersions.Owner(card.tenant,actor.issuer(),actor.subjectId());
-    var base=versions.getObject().base(owner,card.opening.get("destination"));
+    var base=CsvVersionDestinations.referenceBase(db,owner,card.id,card.opening.get("destination"))
+        .orElseGet(()->versions.getObject().base(owner,card.opening.get("destination")));
     base.continuity(card.opening.get("destination"));
     var previous=id(base.start().get("practiceRef").textValue());
     if(!db.sql("""
@@ -210,14 +182,21 @@ public class ReferenceReview {
     var changes=correspondences.getObject().correspondences(new CsvComparisons.Key(card.id,card.revision),base,card.model);
     var old=resolve(new Card(previous,card.tenant,card.source,0,1,card.config,card.expiry,base.model(),null,null),
         proposal.rule(),prior.binding.get("spec"),prior.version);
-    for(int i=0;i<b.at("/spec/components").size();i++) {
-      var left=base.model().at("/source/projection/header").get(old.at("/spec/components/"+i+"/ordinal").intValue());
-      var right=card.model.at("/source/projection/header").get(b.at("/spec/components/"+i+"/ordinal").intValue());
+    if(!sameColumns(base.model(),card.model,old,b,changes)) return false;
+    adopt(card,proposal.rule(),prior.decision);
+    return true;
+  }
+
+  static boolean sameColumns(JsonNode before,JsonNode after,JsonNode old,JsonNode binding,JsonNode changes) {
+    if(old.at("/spec/components").size()!=binding.at("/spec/components").size()) return false;
+    for(int i=0;i<binding.at("/spec/components").size();i++) {
+      var left=before.at("/source/projection/header").get(old.at("/spec/components/"+i+"/ordinal").intValue());
+      var right=after.at("/source/projection/header").get(binding.at("/spec/components/"+i+"/ordinal").intValue());
       boolean valid=left.equals(right);
-      for(var rename:changes) if(left.equals(rename.get("from")) && right.equals(rename.get("to"))) valid=true;
+      for(var rename:changes) if("RENAME".equals(rename.path("kind").asText()) && rename.hasNonNull("decisionRef")
+          && left.equals(rename.get("from")) && right.equals(rename.get("to"))) valid=true;
       if(!valid) return false;
     }
-    adopt(card,proposal.rule(),prior.decision);
     return true;
   }
 
@@ -230,63 +209,168 @@ public class ReferenceReview {
         """).param("p",card.id).param("v",card.revision).param("r",rule).param("d",decision).update();
   }
 
-  public ObjectNode list(CsvHuman.Reviewer human,UUID practice) {
+  @org.springframework.beans.factory.annotation.Autowired
+  ReferencePreparation preparation;
+
+  private ReferenceDiscovery discovery(Card card,CsvHuman.Reviewer human,ReferenceWork work) {
+    return new ReferenceDiscovery(db,gateway,signer,card,human,work);
+  }
+
+  private static void same(Card before,Card now) {
+    require(before.version==now.version && before.revision==now.revision && before.config.equals(now.config),CHANGED);
+  }
+
+  private boolean current(Card card,Head prior,ReferenceWork work) {
+    var event=db.sql("select body from ouf_onboarding.csv_reference_delivery where decision_ref=? and state='DELIVERED'")
+        .param(prior.decision).query(String.class).optional().map(RowJson::parseFile).orElse(null);
+    if(event==null) return false;
+    work.dependency="UDP";
+    var result=gateway.reference(card.tenant,card.source,RowControlGateway.REFERENCES,ReferenceDelivery.lookup(event),true,
+        ()->{work.check(); return true;},null);
+    return ReferenceDelivery.accepted(event,result,true)
+        && !Set.of("NEEDS_REVIEW","SUPERSEDED","REVOKED").contains(result.at("/state/status").asText())
+        && !"REVIEW_RULE".equals(result.at("/state/code").asText());
+  }
+
+  private String priorState(CsvHuman.Reviewer human,Card card,Head prior,ObjectNode option,ReferenceWork work) {
+    if(prior==null) return "PROPOSED";
+    if(prior.state!=null && !"DELIVERED".equals(prior.state)) {
+      if(db.sql("""
+          select exists(select from ouf_onboarding.csv_reference_delivery where decision_ref=? and budget_state='PAUSED_EXHAUSTED')
+          """).param(prior.decision).query(Boolean.class).single()) return "NEEDS_REVIEW";
+      return prior.state;
+    }
+    if("REVOKE".equals(prior.choice)) return "REVOKED";
+    var rule=id(option.path("ruleId").asText());
+    if("NOT_A_REFERENCE".equals(prior.choice))
+      return excluded(human.actor(),card,rule,prior)?"NOT_A_REFERENCE":"NEEDS_REVIEW";
+    if(!prior.template.equals(option.at("/offer/keyId").asText()) || option.at("/candidate/draft").isObject())
+      return "NEEDS_REVIEW";
+    try {
+      var def=option.get("definition");
+      var b=ReferenceOptions.binding(card,option,prior.binding.get("spec"),def);
+      if(!current(card,prior,work)) return "NEEDS_REVIEW";
+      return continuous(human.actor(),card,new Proposal(b,prior,prior.template,null),def)?"DELIVERED":"NEEDS_REVIEW";
+    } catch(IllegalArgumentException incompatible) { return "NEEDS_REVIEW"; }
+  }
+
+  private boolean excluded(PrincipalContext actor,Card card,UUID rule,Head prior) {
+    if(prior.review) return false;
+    var proof=parseFile(prior.actor);
+    if(!actor.subjectId().equals(proof.path("subject").textValue()) || !actor.issuer().equals(proof.path("issuer").textValue())) return false;
+    if(prior.practice.equals(card.id)) return card.config.equals(prior.binding.path("configurationHash").asText());
+    try {
+      var b=resolve(card,rule,prior.binding.get("spec"),prior.version);
+      return prior.model.equals(columnHash(card.model,b)) && corresponds(actor,card,new Proposal(b,prior,prior.template,null));
+    } catch(IllegalArgumentException changed) { return false; }
+  }
+
+  private ObjectNode questions(Card card,String state) {
+    var result=JSON.createObjectNode().put("contract","ReferenceQuestionsV1").put("practiceRef",card.id.toString())
+        .put("revision",card.revision).put("expectedVersion",card.version).put("configurationHash",card.config)
+        .put("state",state).putNull("nextCursor");
+    result.putArray("items");
+    return result;
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  private ReferenceDelivery delivery;
+
+  public ObjectNode renew(CsvHuman.Reviewer human,UUID practice,String operation,byte[] raw) {
+    var grant=CsvHuman.selector("renew",raw);
+    return tx.execute(status->{
+      var card=practices.referenceCard(human.actor(),practice,true);
+      human.active();
+      if(Set.of("DISCOVER","PREPARE","PREVIEW","DECIDE").contains(operation))
+        new ReferenceWork(db,card,operation).renew(human,grant);
+      else delivery.renew(human,practice,id(operation),raw);
+      return JSON.createObjectNode().put("decisionRef",grant.get("decisionRef").asText()).put("state","WAITING");
+    });
+  }
+
+  public ArrayNode published(CsvHuman.Reviewer human) {
+    human.active();
+    var actor=human.actor();
+    var out=JSON.createArrayNode();
+    for(var practice:CsvVersionDestinations.publishedReferences(db,actor)) {
+      try {
+        var card=practices.referenceCard(actor,practice,false);
+        var label=db.sql("""
+            select display_name from ouf_onboarding.managed_file_asset a join ouf_onboarding.csv_practice p using(asset_id)
+            where p.practice_id=? and a.tenant_id=p.tenant_id
+            """).param(practice).query(String.class).optional().orElse("Elenco pubblicato");
+        out.addObject().put("practiceRef",card.id.toString()).put("label",label).set("recoveries",ReferenceWork.exhausted(db,card));
+      } catch(SecurityException denied) { /* No signal about inaccessible sources. */ }
+      catch(it.comune.trieste.ouf.onboarding.domain.DomainFailure gone) {
+        if(CsvHuman.retry(gone)>0) throw gone;
+      }
+    }
+    human.active();
+    return out;
+  }
+
+  public ObjectNode list(CsvHuman.Reviewer human,UUID practice) { return list(human,practice,null); }
+
+  public ObjectNode list(CsvHuman.Reviewer human,UUID practice,String cursor) {
     human.active();
     var card=practices.referenceCard(human.actor(),practice,false);
-    var response=JSON.createObjectNode().put("practiceRef",practice.toString()).put("revision",card.revision)
-        .put("expectedVersion",card.version).put("configurationHash",card.config);
-    var items=response.putArray("items");
-    var cache=new HashMap<String,ObjectNode>();
-    var waits=new HashMap<String,RowDelivery.Transient>();
-    var header=card.model.at("/source/projection/header");
-    for(var p:proposals(card).values()) {
-      var b=p.binding;
-      String state="PROPOSED";
-      try {
-        String digest=b.at("/spec/definitionHash").asText();
-        if(waits.containsKey(digest)) throw waits.get(digest);
-        var def=cache.computeIfAbsent(digest,k->definition(card,b));
-        var check=b.deepCopy();
-        ((ObjectNode)check.get("spec")).put("precisionConfirmed",true);
-        validate(check,def);
-        if(p.prior!=null) {
-          var h=p.prior;
-          if(h.state!=null && !"DELIVERED".equals(h.state)) state=h.state;
-          else if(!continuous(human.actor(),card,p,def)) state="NEEDS_REVIEW";
-          else state=switch(h.choice) { case "REVOKE" -> "REVOKED"; case "CONFIRM" -> "DELIVERED"; default -> "NOT_A_REFERENCE"; };
+    var work=new ReferenceWork(db,card,"DISCOVER");
+    try { work.reserve(); }
+    catch(RowDelivery.Transient wait) { return questions(card,"WAITING"); }
+    catch(IllegalArgumentException paused) { return questions(card,"NEEDS_REVIEW"); }
+    try {
+      var response=questions(card,"READY");
+      var options=new ReferenceOptions(db,card,human);
+      var groups=new TreeMap<Integer,List<ObjectNode>>();
+      for(var option:discovery(card,human,work).find())
+        groups.computeIfAbsent(option.at("/ordinals/0").intValue(),k->new ArrayList<>()).add(option);
+      var header=card.model.at("/source/projection/header");
+      for(var group:groups.values()) {
+        var first=group.getFirst();
+        var rule=id(first.get("ruleId").asText());
+        var prior=head(card,rule);
+        if(prior!=null) group.sort(Comparator.comparing(o->!prior.template.equals(o.at("/offer/keyId").asText())
+            || !prior.binding.at("/spec/target/sourceId").equals(o.at("/offer/sourceId"))
+            || !prior.binding.at("/spec/definitionId").equals(o.at("/candidate/definitionId"))));
+        first=group.getFirst();
+        String state=priorState(human,card,prior,first,work);
+        var ordinals=first.path("ordinals");
+        var names=new StringJoiner(", ");
+        for(var n:ordinals) {
+          String label=header.get(n.intValue()).asText();
+          names.add(label.length()>22?"n. "+(n.intValue()+1):"«"+label+"»");
         }
-        if(db.sql("""
-            select exists(select from ouf_onboarding.csv_reference_preview where practice_id=:p and rule_id=:r
-            and card_version=:v and expires_at>clock_timestamp())
-            """).param("p",practice).param("r",p.rule()).param("v",card.version).query(Boolean.class).single()) state="PREVIEWED";
-      } catch(IllegalArgumentException invalid) { state="NEEDS_REVIEW"; }
-      catch(RowDelivery.Transient wait) {
-        waits.put(b.at("/spec/definitionHash").asText(),wait);
-        state="WAITING";
+        String question=ordinals.size()>1?"Le colonne "+names+" identificano insieme una voce di un altro elenco?":
+            "A quale elenco rimandano i valori della colonna "+names+"?";
+        var item=response.withArray("items").addObject().put("ruleId",rule.toString())
+            .put("ordinal",ordinals.get(0).intValue()).put("question",question).putNull("nextCursor");
+        item.set("ordinals",ordinals);
+        var choices=item.putArray("options");
+        var ids=new HashSet<String>();
+        for(var option:group) {
+          var choice=options.offer(option,prior);
+          String uuid=choice.path("optionId").asText();
+          if(!ids.add(uuid)) continue;
+          if(choice.path("requiresPublication").asBoolean() && "PROPOSED".equals(state)) state=preparation.status(id(uuid));
+          choices.add(choice);
+        }
+        if("PROPOSED".equals(state) && db.sql("""
+            select exists(select from ouf_onboarding.csv_reference_preview where practice_id=? and rule_id=?
+              and card_version=? and expires_at>clock_timestamp())
+            """).param(practice).param(rule).param(card.version).query(Boolean.class).single()) state="PREVIEWED";
+        item.put("state",state);
+        if("NEEDS_REVIEW".equals(state)) response.put("state",state);
       }
-      var cols=new StringJoiner(", ");
-      for(var part:b.at("/spec/components")) {
-        int n=part.get("ordinal").intValue();
-        String label=header.get(n).asText();
-        cols.add((n+1)+(label.length()<=16?" «"+label+"»":""));
-      }
-      String separator=b.at("/spec/separator").asText("");
-      var split=switch(separator) {
-        case ";" -> "dal punto e virgola";
-        case "," -> "dalla virgola";
-        default -> "da «"+separator+"»";
-      };
-      String question=p.question!=null?p.question:b.at("/spec/components").size()>1?
-          "Le colonne "+cols+" identificano insieme una voce di un altro elenco?":
-          "La colonna "+cols+" contiene "+(separator.isEmpty()?"un riferimento a una voce":"più riferimenti separati "+split)+" di un altro elenco?";
-      items.addObject().put("ruleId",p.rule().toString()).put("ordinal",b.at("/spec/components/0/ordinal").intValue())
-          .put("state",state).put("question",question);
+      human.active();
+      same(card,practices.referenceCard(human.actor(),practice,false));
+      var page=options.page(response,cursor);
+      require(size(page)<=LIMIT,BAD);
+      work.done();
+      return page;
+    } catch(RuntimeException failure) {
+      if(work.failed(failure)>0) return questions(card,"WAITING");
+      throw failure;
     }
-    if(!waits.isEmpty() && java.util.stream.StreamSupport.stream(items.spliterator(),false)
-        .allMatch(item->"WAITING".equals(item.get("state").asText())))
-      throw Collections.max(waits.values(),Comparator.comparingInt(wait->wait.retryAfter));
-    human.active();
-    return response;
   }
 
   static void allowed(Card card,Proposal proposal,ObjectNode b) {
@@ -301,52 +385,108 @@ public class ReferenceReview {
       throw new IllegalArgumentException(CONFLICT);
   }
 
-  private Proposal check(Card card,ObjectNode b) {
-    var p=proposals(card).get(id(b.get("ruleId").textValue()));
-    allowed(card,p,b);
-    return p;
+  private Head check(Card card,ObjectNode option) {
+    var prior=head(card,id(option.get("ruleId").asText()));
+    require(prior==null?option.get("head").isNull():prior.decision.toString().equals(option.get("head").textValue())
+        && prior.version==option.get("version").longValue(),CONFLICT);
+    if(prior!=null && prior.state!=null && !"DELIVERED".equals(prior.state)) throw new IllegalArgumentException(CONFLICT);
+    return prior;
   }
 
-  private record Exam(ObjectNode document,JsonNode def,String hash) {}
-
-  private Exam examine(CsvHuman.Reviewer human,Card card,ObjectNode b) {
+  public ObjectNode prepare(CsvHuman.Reviewer human,UUID practice,byte[] raw,RowCsvTermCommands.Gateway remote) {
     human.active();
-    check(card,b);
-    var def=definition(card,b);
-    validate(b,def);
-    var samples=card.read.apply(b);
-    var query=JSON.createObjectNode();
-    query.set("binding",b);
-    query.set("samples",samples);
-    var response=gateway.reference(card.tenant,card.source,RowControlGateway.PREVIEW,query,false,()->{
-      human.active();
-      var now=practices.referenceCard(human.actor(),card.id,false);
-      now.matches(b);
-      return now.version==card.version;
-    },(bytes,client)->signer.reference(human,query,bytes,client,true));
-    var doc=ReferenceBindingV1.preview(b,samples,response);
-    return new Exam(doc,def,hash(doc));
+    var selector=parse(raw);
+    var card=practices.referenceCard(human.actor(),practice,false);
+    var option=new ReferenceOptions(db,card,human).selected(selector,true);
+    var work=new ReferenceWork(db,card,"PREPARE");
+    try { work.reserve(); }
+    catch(RowDelivery.Transient wait) { return ReferencePreparation.response(selector,"PREPARING",null); }
+    try {
+      check(card,option);
+      discovery(card,human,work).recheck(option,false);
+      var result=preparation.prepare(human,card,selector,option,remote,work);
+      work.done();
+      return result;
+    } catch(RuntimeException failure) {
+      if(work.failed(failure)>0) return ReferencePreparation.response(selector,"PREPARING",null);
+      throw failure;
+    }
+  }
+
+  private record Exam(ObjectNode document,ObjectNode binding,ObjectNode def,String hash,Instant expiry) {}
+
+  private Exam examine(CsvHuman.Reviewer human,Card card,ObjectNode option,ObjectNode selector,String nonce,ReferenceWork work) {
+    human.active();
+    check(card,option);
+    var catalog=discovery(card,human,work);
+    var c=option.get("candidate");
+    ObjectNode publication=null,def;
+    Instant expiry=Collections.min(List.of(Instant.now().plusSeconds(900),card.expiry,human.expiresAt()));
+    if(c.hasNonNull("draft")) {
+      var plan=preparation.prepared(human,card,selector,option);
+      catalog.recheck(option,plan.has("intent"));
+      def=RowCsvTermCommands.referenceDefinition(plan.at("/items/0"));
+      var deadline=Instant.parse(plan.get("expiresAt").asText());
+      if(deadline.isBefore(expiry)) expiry=deadline;
+      publication=JSON.createObjectNode().put("reviewBatchId",plan.get("batch").asText()).put("reviewHash",plan.get("hash").asText())
+          .put("label",plan.at("/items/0/create/labels/it").asText())
+          .put("description","Questa relazione potrà essere usata anche per altri elenchi dello stesso tipo.");
+    } else {
+      catalog.recheck(option,false);
+      def=catalog.definition(c);
+      require(def.equals(option.get("definition")),CHANGED);
+    }
+    require(Instant.now().isBefore(expiry),"REFERENCE_PREVIEW_EXPIRED");
+    var b=ReferenceOptions.binding(card,option,selector,def);
+    card.matches(b);
+    var rows=ReferenceBindingV1.examples(b.get("spec"),card.read.apply(b),validate(b,def));
+    require(!rows.isEmpty(),COMPONENT);
+    var doc=JSON.createObjectNode().put("contract","ReferenceLocalPreviewResultV1").put("ruleId",selector.get("ruleId").asText())
+        .put("optionId",selector.get("optionId").asText()).put("expectedVersion",card.version).put("revision",card.revision);
+    doc.set("publication",publication);
+    doc.set("examples",rows);
+    var proof=JSON.createObjectNode().put("nonce",nonce);
+    proof.set("selection",selector);
+    proof.set("binding",b);
+    proof.set("examples",rows);
+    proof.set("snapshotHash",option.get("snapshotHash"));
+    proof.set("definition",def);
+    proof.set("publication",publication);
+    return new Exam(doc,b,def,hash(proof),expiry);
   }
 
   public ObjectNode preview(CsvHuman.Reviewer human,UUID practice,byte[] raw) {
-    var b=parse(raw);
-    shape(b);
+    human.active();
+    var selector=parse(raw);
     var card=practices.referenceCard(human.actor(),practice,false);
-    var exam=examine(human,card,b);
-    return tx.execute(status->{
-      var current=practices.referenceCard(human.actor(),practice,true);
-      human.active();
-      var rule=check(current,b).rule();
-      require(current.version==card.version,CHANGED);
-      var expiry=Instant.now().plusSeconds(900);
-      if(current.expiry.isBefore(expiry)) expiry=current.expiry;
-      db.sql("""
-          insert into ouf_onboarding.csv_reference_preview values(:p,:r,:v,:b,:h,:x)
-          on conflict(practice_id,rule_id) do update set card_version=:v,binding=:b,preview_hash=:h,expires_at=:x
-          """).param("p",practice).param("r",rule).param("v",current.version).param("b",canonical(b))
-          .param("h",exam.hash).param("x",java.sql.Timestamp.from(expiry)).update();
-      return exam.document.put("previewHash",exam.hash).put("expectedVersion",current.version).put("expiresAt",expiry.toString());
-    });
+    var option=new ReferenceOptions(db,card,human).selected(selector,false);
+    var nonce=UUID.randomUUID().toString();
+    var work=new ReferenceWork(db,card,"PREVIEW");
+    work.reserve();
+    try {
+      var exam=examine(human,card,option,selector,nonce,work);
+      var stored=JSON.createObjectNode().put("nonce",nonce);
+      stored.set("selection",selector);
+      var result=exam.document.put("previewHash",exam.hash).put("expiresAt",exam.expiry.toString());
+      require(size(result)<=LIMIT,BAD);
+      return tx.execute(status->{
+        var current=practices.referenceCard(human.actor(),practice,true);
+        same(card,current);
+        human.active();
+        check(current,option);
+        db.sql("""
+            insert into ouf_onboarding.csv_reference_preview values(:p,:r,:v,:b,:h,:x)
+            on conflict(practice_id,rule_id) do update set card_version=:v,binding=:b,preview_hash=:h,expires_at=:x
+            """).param("p",practice).param("r",id(selector.get("ruleId").asText())).param("v",current.version)
+            .param("b",canonical(stored)).param("h",exam.hash).param("x",java.sql.Timestamp.from(exam.expiry)).update();
+        work.done();
+        return result;
+      });
+    } catch(RuntimeException failure) {
+      long delay=work.failed(failure);
+      if(delay>0) throw new RowDelivery.Transient((int)delay,503);
+      throw failure;
+    }
   }
 
   private ObjectNode replay(PrincipalContext actor,UUID practice,ObjectNode c) {
@@ -381,6 +521,10 @@ public class ReferenceReview {
   }
 
   public ObjectNode decide(CsvHuman.Reviewer human,UUID practice,byte[] raw) {
+    return decide(human,practice,raw,null);
+  }
+
+  public ObjectNode decide(CsvHuman.Reviewer human,UUID practice,byte[] raw,RowCsvTermCommands.Gateway remote) {
     human.active();
     var c=parse(raw);
     command(c);
@@ -388,50 +532,81 @@ public class ReferenceReview {
     var previous=replay(actor,practice,c);
     if(previous!=null) return previous;
     var card=practices.referenceCard(actor,practice,false);
-    var b=saved(card,c,false);
-    var exam=examine(human,card,b);
-    require(exam.hash.equals(c.get("previewHash").asText()),CHANGED);
-    return tx.execute(status->{
-      var now=practices.referenceCard(actor,practice,true);
-      human.active();
-      var duplicate=replay(actor,practice,c);
-      if(duplicate!=null) return duplicate;
-      require(saved(now,c,true).equals(b),CHANGED);
-      // Serialize even two still open practices for the same stable list.
-      db.sql("select pg_advisory_xact_lock(hashtextextended(:r,0))")
-          .param("r",c.get("ruleId").textValue()).query((r,i)->true).single();
-      var p=check(now,b);
-      String choice=c.get("decision").textValue();
-      boolean revoke="REVOKE".equals(choice),skip="NOT_A_REFERENCE".equals(choice);
-      require(!skip || !p.live(),CONFLICT);
-      require(!revoke || p.live() && p.binding.get("spec").equals(b.get("spec")),CHANGED);
-      var ref=UUID.randomUUID();
-      long version=b.get("expectedVersion").longValue()+(skip?0:1);
-      String action=skip?choice:revoke?"REVOKE":"INSTALL";
-      var audit=evidence(b,action,exam.hash,ref);
-      db.sql("""
-          insert into ouf_onboarding.csv_reference_decision(tenant_id,source_id,rule_id,practice_id,command_key,command_hash,
-            decision_ref,choice,actor,client_id,binding,compatibility_hash,model_hash,template_hash,preview_hash,evidence_hash,version)
-          values(:t,:s,:r,:p,:k,:h,:d,:c,:a,:client,:b,:compat,:m,:template,:preview,:audit,:v)
-          """).param("t",now.tenant).param("s",now.source).param("r",p.rule()).param("p",practice)
-          .param("k",id(c.get("commandKey").textValue())).param("h",hash(c)).param("d",ref).param("c",choice)
-          .param("a",canonical(ReferenceDelivery.proof(actor))).param("client",human.client()).param("b",canonical(b))
-          .param("compat",compatibility(b,exam.def)).param("m",modelHash(now.model,b,exam.def)).param("template",p.template)
-          .param("preview",exam.hash).param("audit",audit).param("v",version).update();
-      adopt(now,p.rule(),ref);
-      if(!skip) {
-        UUID event=UUID.randomUUID();
-        var body=JSON.createObjectNode().put("eventId",event.toString()).put("action",action)
-            .put("previewHash",exam.hash).put("decisionRef",ref.toString());
-        body.set("binding",b);
-        require(size(body)<=LIMIT,BAD);
-        db.sql("insert into ouf_onboarding.csv_reference_delivery(event_id,decision_ref,body,body_hash) values(:e,:d,:b,:h)")
-            .param("e",event).param("d",ref).param("b",canonical(body)).param("h",hash(body)).update();
+    var stored=saved(card,c,false);
+    require(stored.get("selection") instanceof ObjectNode,CHANGED);
+    var selector=(ObjectNode)stored.get("selection");
+    require(selector.path("ruleId").equals(c.get("ruleId")),CHANGED);
+    var option=new ReferenceOptions(db,card,human).selected(selector,false);
+    var work=new ReferenceWork(db,card,"DECIDE");
+    boolean publish="CONFIRM".equals(c.get("decision").textValue()) && option.at("/candidate/draft").isObject();
+    try { work.reserve(); }
+    catch(RowDelivery.Transient wait) {
+      if(publish) return ReferencePreparation.response(selector,"RECONCILING",null);
+      throw wait;
+    }
+    try {
+      var exam=examine(human,card,option,selector,stored.path("nonce").asText(),work);
+      require(exam.hash.equals(c.get("previewHash").asText()),CHANGED);
+      var b=exam.binding;
+      if(publish) {
+        require(saved(card,c,false).equals(stored),CHANGED);
+        preparation.publish(human,card,selector,c,b,remote,work);
+        var catalog=discovery(card,human,work);
+        require(exam.def.equals(catalog.definition(b.get("spec"))),CHANGED);
+        catalog.recheck(option,true);
       }
-      db.sql("delete from ouf_onboarding.csv_reference_preview where practice_id=:p and rule_id=:r")
-          .param("p",practice).param("r",p.rule()).update();
-      return receipt(p.rule().toString(),version,ref.toString(),choice);
-    });
+      return tx.execute(status->{
+        var now=practices.referenceCard(actor,practice,true);
+        human.active();
+        var duplicate=replay(actor,practice,c);
+        if(duplicate!=null) { work.done(); return duplicate; }
+        require(saved(now,c,true).equals(stored),CHANGED);
+        same(card,now);
+        now.matches(b);
+        // Serialize even two still open practices for the same stable list.
+        db.sql("select pg_advisory_xact_lock(hashtextextended(:r,0))")
+            .param("r",c.get("ruleId").textValue()).query((r,i)->true).single();
+        var prior=check(now,option);
+        var p=new Proposal(b,prior,option.at("/offer/keyId").asText(),null);
+        String choice=c.get("decision").textValue();
+        boolean revoke="REVOKE".equals(choice),skip="NOT_A_REFERENCE".equals(choice);
+        require(!skip || !p.live(),CONFLICT);
+        require(!revoke || p.live() && resolve(now,p.rule(),prior.binding.get("spec"),prior.version).get("spec").equals(b.get("spec")),CHANGED);
+        var ref=UUID.randomUUID();
+        long version=b.get("expectedVersion").longValue()+(skip?0:1);
+        String action=skip?choice:revoke?"REVOKE":"INSTALL";
+        var audit=evidence(b,action,exam.hash,ref);
+        db.sql("""
+            insert into ouf_onboarding.csv_reference_decision(tenant_id,source_id,rule_id,practice_id,command_key,command_hash,
+              decision_ref,choice,actor,client_id,binding,compatibility_hash,model_hash,template_hash,preview_hash,evidence_hash,version)
+            values(:t,:s,:r,:p,:k,:h,:d,:c,:a,:client,:b,:compat,:m,:template,:preview,:audit,:v)
+            """).param("t",now.tenant).param("s",now.source).param("r",p.rule()).param("p",practice)
+            .param("k",id(c.get("commandKey").textValue())).param("h",hash(c)).param("d",ref).param("c",choice)
+            .param("a",canonical(ReferenceDelivery.proof(actor))).param("client",human.client()).param("b",canonical(b))
+            .param("compat",compatibility(b,exam.def)).param("m",skip?columnHash(now.model,b):modelHash(now.model,b,exam.def)).param("template",p.template)
+            .param("preview",exam.hash).param("audit",audit).param("v",version).update();
+        adopt(now,p.rule(),ref);
+        if(!skip) {
+          UUID event=UUID.randomUUID();
+          var body=JSON.createObjectNode().put("eventId",event.toString()).put("action",action)
+              .put("previewHash",exam.hash).put("decisionRef",ref.toString());
+          body.set("binding",b);
+          require(size(body)<=LIMIT,BAD);
+          db.sql("insert into ouf_onboarding.csv_reference_delivery(event_id,decision_ref,body,body_hash) values(:e,:d,:b,:h)")
+              .param("e",event).param("d",ref).param("b",canonical(body)).param("h",hash(body)).update();
+        }
+        db.sql("delete from ouf_onboarding.csv_reference_preview where practice_id=:p and rule_id=:r")
+            .param("p",practice).param("r",p.rule()).update();
+        if(publish) preparation.complete(selector,c);
+        work.done();
+        return receipt(p.rule().toString(),version,ref.toString(),choice);
+      });
+    } catch(RuntimeException failure) {
+      long delay=work.failed(failure);
+      if(delay>0 && publish) return ReferencePreparation.response(selector,"RECONCILING",null);
+      if(delay>0) throw new RowDelivery.Transient((int)delay,503);
+      throw failure;
+    }
   }
 
   static String evidence(JsonNode b,String action,String preview,UUID decision) {

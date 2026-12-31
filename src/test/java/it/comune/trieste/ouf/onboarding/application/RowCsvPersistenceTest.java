@@ -4354,6 +4354,36 @@ class RowCsvPersistenceTest {
     });
   }
 
+  @Test void firstListAlreadyVisibleWhenSecondListOffersItsKey() throws Exception {
+    promoted();
+    loadedRows();
+    var actor=new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        user.scopes(),new PrincipalContext.IdentityClaims(Set.of(),"acr",Set.of(),java.time.Instant.now()));
+    var person=new CsvHuman.Reviewer(actor,"ths",java.time.Instant.now().plusSeconds(120));
+    var review=new ReferenceReview(db,transactions,csv,channel,mock(CsvHumanDelegation.class),null);
+    var practice=scope.practiceRef();
+    var card=csv.referenceCard(actor,practice,false);
+    var def=ReferenceDiscoveryTest.fixture("definition");
+    def.set("domain",card.model().at("/plan/roots/record"));
+    var keys=ReferenceDiscoveryTest.fixture("ReferenceKeysPageV1");
+    var absent=keys.deepCopy();
+    absent.putArray("items");
+    when(channel.reference(eq(tenant),eq(id),eq(RowControlGateway.PREVIEW),any(),eq(false),any(),any()))
+        .thenReturn(absent,keys);
+    when(channel.reference(eq(tenant),eq(id),eq(RowControlGateway.DEFINITION),any(),eq(false),any(),any()))
+        .thenAnswer(call->{
+          ObjectNode request=call.getArgument(3);
+          if(!request.has("contract"))
+            return JSON.createObjectNode().put("definitionHash",hash(def)).set("definition",def);
+          var page=ReferenceDiscoveryTest.fixture("ReferenceCandidatesPageV1");
+          ((ObjectNode)page.at("/items/0")).put("definitionHash",hash(def)).putArray("from").add(request.at("/properties/0"));
+          return page;
+        });
+    assertThat(review.list(person,practice).path("items").size()).isZero();
+    assertThat(review.published(person).toString()).contains(practice.toString());
+    assertThat(review.list(person,practice).at("/items/0/state").asText()).isEqualTo("PROPOSED");
+  }
+
   private void phaseVisible() {
     transactions.executeWithoutResult(status->{
       db.sql("set local session_replication_role=replica").update(); // No outcome is needed here.

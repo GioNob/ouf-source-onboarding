@@ -52,6 +52,17 @@ final class CsvVersionDestinations {
         and not exists(select from ouf_onboarding.csv_visibility z where z.tenant_id=p.tenant_id
           and z.source_id=p.source_id and (z.journal->'state'->>'withdrawn')='true')
       """+VisibilityStore.ACTIVE;
+  static List<UUID> publishedReferences(JdbcClient db,PrincipalContext actor) {
+    return db.sql("select p.practice_id "+LISTED+" order by p.practice_id")
+        .param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId()).query(UUID.class).list();
+  }
+
+  static boolean publishedReference(JdbcClient db,PrincipalContext actor,UUID practice) {
+    return db.sql("select exists(select 1 "+LISTED+" and p.practice_id=:p)")
+        .param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        .param("p",practice).query(Boolean.class).single();
+  }
+
   private static final String OWNED=LISTED+" and j.practice_id is not null ";
 
   record Entry(String source,ObjectNode item) {}
@@ -132,6 +143,23 @@ final class CsvVersionDestinations {
         .query((r,i)->JSON.createObjectNode().put("mode","REPLACE").put("sourceId",source)
             .put("basePracticeRef",r.getString(1)).put("basePublicationRef",r.getString(2)))
         .optional().flatMap(destination->base(owner,destination));
+  }
+
+  /** Historical predecessor only for the already promoted replacement, never as a new destination. */
+  static Optional<CsvIdentityPlan.Base> referenceBase(JdbcClient db,CsvVersions.Owner owner,UUID current,JsonNode destination) {
+    return db.sql("select b.approved_model,j.opening,o.artifact,d.decision_id "+VisibilityStore.PUBLICATION+"""
+        join ouf_onboarding.csv_review rv on rv.practice_id=p.practice_id and rv.challenge_id=x.challenge_id
+        join ouf_onboarding.csv_comparison j on j.practice_id=p.practice_id and j.revision=rv.revision
+        join ouf_onboarding.row_lot_outcome o on o.receipt_id=x.receipt_id and o.bundle_ref=b.bundle_ref
+        join ouf_onboarding.csv_practice newer on newer.base_practice=p.practice_id and newer.source_id=p.source_id
+        join ouf_onboarding.onboarding_version head on head.onboarding_version_id=newer.practice_id
+        where newer.practice_id=:current and head.state='ACTIVE' and newer.tenant_id=p.tenant_id
+          and p.tenant_id=:t and p.issuer=:i and p.subject_id=:u and p.practice_id=:p
+          and v.state='SUPERSEDED' and not c.active and b.bundle_ref=:bundle and x.phase='VISIBLE'
+        """).param("current",current).param("t",owner.tenant()).param("i",owner.issuer()).param("u",owner.subject())
+        .param("p",CsvHuman.id(destination.required("basePracticeRef").asText())).param("bundle",destination.required("basePublicationRef").asText())
+        .query((r,i)->new CsvIdentityPlan.Base(parseFile(r.getString(1)),parseFile(r.getString(2)),
+            parseFile(r.getString(3)),null,r.getString(4))).optional();
   }
 
   /** The current version of a list of this owner, without its generation. The caller authorizes the operation. */

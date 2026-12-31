@@ -44,6 +44,8 @@ final class CsvHumanDelegation implements Configured.Owner {
   }
 
   String reference(CsvHuman.Reviewer human,ObjectNode query,byte[] bytes,String workload,boolean preview) {
+    if(preview) ReferenceBindingV1.keysRequest(query);
+    require(java.util.Arrays.equals(bytes,query.toString().getBytes(StandardCharsets.UTF_8)),ReferenceBindingV1.BAD);
     var start=query.required("binding");
     var binding=JSON.createObjectNode();
     for(String k:List.of("sourceId","practiceRef","revision","ruleId")) binding.set(k,start.required(k));

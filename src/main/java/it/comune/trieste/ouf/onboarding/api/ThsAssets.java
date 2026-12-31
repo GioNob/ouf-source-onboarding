@@ -11,7 +11,7 @@ import org.springframework.core.io.ClassPathResource;
 final class ThsAssets {
   static final Set<String> PAGE_SCRIPTS = Set.of("source-api-credential.js","workflow-review.js","r2f.js", "permissions.js",
       "managed-file-picker.js", "profile-recovery.js", "resolution.js", "ingestion-run-recovery.js", "table-review.js",
-      "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js", "recoveries.js", "reference-doubts.js");
+      "published-data.js", "codelist-doubts.js", "file-expiry.js", "certificate-settings.js", "recoveries.js", "reference-doubts.js","references-page.js");
 
   static byte[] read(String name) throws IOException {
     return read(name,false);
@@ -35,6 +35,7 @@ final class ThsAssets {
         body=new String(body,utf8).replaceAll("(?m)^    /[*] references [*]/[^\\r\\n]*\\r?\\n","").getBytes(utf8);
       }
     }
+    if ("references-page.js".equals(name)) body=join(read("references.js"),body);
     if (PAGE_SCRIPTS.contains(name)) return join(read("session.js"),body);
     if ("session.js".equals(name))
       return join(new ClassPathResource("ths/transport.js").getContentAsByteArray(),body);
