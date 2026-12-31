@@ -45,7 +45,7 @@ final class IamKeys implements JwtDecoder {
     if (issuer.contains("?")) throw new IllegalStateException("Invalid IAM issuer");
     this.audience = audience;
     this.fetch = fetch;
-    check = new StartupCheck(clock, 60, this::refresh);
+    check = new StartupCheck("IAM", clock, 60, this::refresh);
   }
 
   String function() { return function; }
@@ -147,11 +147,11 @@ final class IamKeys implements JwtDecoder {
         }
         body = response.body().byteStream().readNBytes(1048577);
       } catch (javax.net.ssl.SSLHandshakeException refused) {
-        throw new StartupCheck.Waiting();
+        throw new StartupCheck.Waiting(refused);
       } catch (javax.net.ssl.SSLException invalid) {
-        throw new StartupCheck.Invalid();
+        throw new StartupCheck.Invalid(invalid);
       } catch (IOException | NumberFormatException unavailable) {
-        throw new StartupCheck.Waiting();
+        throw new StartupCheck.Waiting(unavailable);
       }
       try {
         if (body.length <= 1048576) return json.readTree(body);

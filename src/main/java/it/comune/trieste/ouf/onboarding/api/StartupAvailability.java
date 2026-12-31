@@ -31,7 +31,7 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
       AuthorizationRuntimeSynchronizer authorization, ReleaseCapabilityRegistration capabilities,
       ObjectProvider<JwtDecoder> decoder, Clock startupClock) {
     iam = decoder.getIfAvailable() instanceof IamKeys keys ? keys : null;
-    database = new StartupCheck(startupClock, 10, () -> {
+    database = new StartupCheck("DATABASE", startupClock, 10, () -> {
       try {
         try (var connection = source.getConnection()) {
           if (connection == null || !connection.isValid(2)) throw new StartupCheck.Waiting();
@@ -43,9 +43,9 @@ class StartupAvailability implements HealthIndicator, ApplicationRunner {
           initialized = true;
         }
       } catch (SQLException | RuntimeException failure) {
-        if (failure instanceof StartupCheck.Waiting || temporary(failure)) throw new StartupCheck.Waiting();
+        if (failure instanceof StartupCheck.Waiting || temporary(failure)) throw new StartupCheck.Waiting(failure);
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-          if (cause instanceof SQLException) throw new StartupCheck.Invalid();
+          if (cause instanceof SQLException) throw new StartupCheck.Invalid(failure);
         }
         throw new IllegalStateException("Onboarding database initialization failed", failure);
       }

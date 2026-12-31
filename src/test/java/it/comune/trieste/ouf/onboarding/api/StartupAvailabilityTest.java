@@ -172,6 +172,26 @@ class StartupAvailabilityTest {
     }
   }
 
+  @Test void eachChangeNamesTheDependencyAndTheErrorTypeOnly() {
+    var log = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(StartupCheck.class);
+    var lines = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    lines.start();
+    log.addAppender(lines);
+    try {
+      var calls = new AtomicInteger();
+      var check = new StartupCheck("DATABASE", clock, 10, () -> {
+        if (calls.incrementAndGet() < 3)
+          throw new StartupCheck.Waiting(new RuntimeException(new java.sql.SQLException("role private at host.private", "53300")));
+      });
+      for (int hour = 0; hour < 3; hour++) { at(hour * 3600L); check.poll(); }
+      assertThat(check.state()).isEqualTo(StartupCheck.State.READY);
+      assertThat(lines.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).containsExactly(
+          "STARTUP_CHECK name=DATABASE state=WAITING cause=SQLException", "STARTUP_CHECK name=DATABASE state=READY");
+    } finally {
+      log.detachAppender(lines);
+    }
+  }
+
   @Test void waitingPageAutomaticallyRechecksOnlyThePage() throws Exception {
     var response = new MockHttpServletResponse();
     ThsErrors.respond(new MockHttpServletRequest("GET", "/trusted-human/onboarding/example"), response, 503);
