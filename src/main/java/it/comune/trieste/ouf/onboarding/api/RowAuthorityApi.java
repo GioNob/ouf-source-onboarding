@@ -211,6 +211,8 @@ class RowAuthorityApi {
   @ExceptionHandler(DomainFailure.class)
   ResponseEntity<Void> paused(DomainFailure failure) {
     var reply=ResponseEntity.status(failure.status()).cacheControl(CacheControl.noStore());
+    if ("ROW_REVOCATION_NOT_DUE".equals(failure.code()))
+      reply.header("X-OUF-Reason",failure.code());
     if (failure.properties().get("retryAfter") instanceof Number seconds)
       reply.header(HttpHeaders.RETRY_AFTER,Long.toString(seconds.longValue()));
     return reply.build();

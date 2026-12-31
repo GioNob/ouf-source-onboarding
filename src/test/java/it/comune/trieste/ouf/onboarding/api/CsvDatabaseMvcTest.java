@@ -208,6 +208,21 @@ class CsvDatabaseMvcTest {
     verify(decisions).csvGrant(argThat(actor->"ente-esempio".equals(actor.tenantId())),eq("prisma-csv"),eq(body));
   }
 
+  @Test void revocationClockWaitIsRetryableAndPreservesTheEvent() throws Exception {
+    var event=Map.of("tenant","ente-esempio","sourceId","fixture","principal","user","grant","read",
+        "revision",1,"effectiveAt",Instant.now().plusSeconds(10).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString(),
+        "eventId",UUID.randomUUID());
+    doThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_REVOCATION_NOT_DUE","Attesa",
+        Map.of("retryable",true,"retryAfter",5))).doNothing().when(policies).revokeMapping(any(),any(),eq(true));
+    var body=JSON.writeValueAsBytes(event);
+    mvc.perform(owner(post(AUTH+"row-revocations").contentType("application/json").content(body),"test.revoke"))
+        .andExpect(status().isServiceUnavailable()).andExpect(header().string("Retry-After","5"))
+        .andExpect(header().string("X-OUF-Reason","ROW_REVOCATION_NOT_DUE"));
+    mvc.perform(owner(post(AUTH+"row-revocations").contentType("application/json").content(body),"test.revoke"))
+        .andExpect(status().isNoContent());
+    verify(policies,times(2)).revokeMapping(any(),argThat(e->e.eventId().equals(event.get("eventId"))),eq(true));
+  }
+
   @Test void revocationAndCandidatePreserveDatabaseDiagnosis() throws Exception {
     var event=Map.of("tenant","ente-esempio","sourceId","fixture","principal","user","grant","read",
         "revision",1,"effectiveAt","2026-01-01T00:00:00Z","eventId",UUID.randomUUID());

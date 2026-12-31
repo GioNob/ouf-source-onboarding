@@ -28,6 +28,19 @@ public class AuthorizationPolicyRegistry {
   @org.springframework.beans.factory.annotation.Autowired
   private CsvRowAuthority csvOwner;
 
+  private long revocationSkewMs=AnalysisMandateSettings.DEFAULT_SKEW_MS;
+
+  // Row control also runs when the analysis mandate bean is disabled.
+  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.analysis-mandate.clock-skew-ms:"
+      +AnalysisMandateSettings.DEFAULT_SKEW_MS+"}")
+  void revocationSkew(long ms) {
+    revocationSkewMs=AnalysisMandateSettings.checkedSkew(ms);
+  }
+
+  public RowAuthority.RevocationTime revocationTime() {
+    return new RowAuthority.RevocationTime(Instant.now(),revocationSkewMs);
+  }
+
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.ingestion-client:}")
   private String ingestionClient;
   @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.udp-client:}")
@@ -736,9 +749,11 @@ public class AuthorizationPolicyRegistry {
     if (authority==null || !csv && authority instanceof CsvRowAuthority || sender.actorType()!=PrincipalContext.ActorType.SERVICE
         || !sender.tenantId().equals(e.tenant()) || e.eventId()==null || e.grant().isBlank()
         || e.sourceId().isBlank() || e.principal().isBlank() || e.revision()<1
-        || e.effectiveAt().isAfter(Instant.now())) throw new SecurityException();
+        || e.effectiveAt()==null) throw new SecurityException();
     lockReader(e.sourceId());
     if(!authority.revoked(sender,e)) throw new SecurityException();
+    // Keep the original instant for replay identity. The denial is effective immediately.
+    Instant deniedAt=revocationTime().decisionAt(e.effectiveAt());
     boolean closes=!(authority instanceof PolicyRowAuthority policyOwner) || policyOwner.closes(e);
     // The verified grant carries its role even after the slot has been reassigned.
     var role=authority instanceof PolicyRowAuthority policy
@@ -776,7 +791,7 @@ public class AuthorizationPolicyRegistry {
           select :id,:ref,bundle_id,version,:t,:p,:p,'ouf.onboarding.configuration.read','READ',false,
             'IAM_REVOKED',:auth,:at from ouf_authorization.active_policy_bundle where singleton_key
           """).param("id",id).param("ref","iam:"+e.eventId()).param("t",e.tenant()).param("p",e.principal())
-          .param("auth",sender.authenticationContextRef()).param("at",Timestamp.from(e.effectiveAt())).update();
+          .param("auth",sender.authenticationContextRef()).param("at",Timestamp.from(deniedAt)).update();
       deny(id,ref,e.principal(),e.sourceId(),role);
     }
   }

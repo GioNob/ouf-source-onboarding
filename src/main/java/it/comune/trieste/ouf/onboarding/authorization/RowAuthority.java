@@ -1,11 +1,29 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
 import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.HttpStatus;
 
 /** Local owner adapters only. Never infer a grant, its lifetime or a HUMAN decision from a bearer token. */
 public interface RowAuthority {
+  /** Only for authenticated negative decisions. Never advance the start of a grant or proof. */
+  record RevocationTime(Instant now,long skewMs) {
+    public RevocationTime {
+      AnalysisMandateSettings.checkedSkew(skewMs);
+    }
+
+    public Instant decisionAt(Instant effectiveAt) {
+      if(effectiveAt.isAfter(now.plusMillis(skewMs)))
+        throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"ROW_REVOCATION_NOT_DUE",
+            "Revoca oltre il margine fra orologi. Ripetere la richiesta.",
+            Map.of("retryable",true,"retryAfter",5));
+      return effectiveAt.isAfter(now)?now:effectiveAt;
+    }
+  }
+
   record Revocation(UUID eventId,String grant,String tenant,String sourceId,String principal,
                     long revision,Instant effectiveAt) {}
   record ReadProof(String grant,long revision,Instant expiresAt) {
