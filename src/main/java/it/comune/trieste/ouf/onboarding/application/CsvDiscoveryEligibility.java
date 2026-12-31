@@ -70,6 +70,7 @@ final class CsvDiscoveryEligibility {
     if(lexicon==null) return denied("DISCOVERY_NOT_AUTHORIZED");
     var rule=lexicon.rules().get(name);
     if(rule!=null && rule.kind()==CsvDiscoveryLexicon.Kind.RESTRICTED) return denied("COLUMN_RESTRICTED");
+    if(rule==null && lexicon.awaitingLabels()) return pending();
     var candidates=lexicon.candidates(name);
     if(confirmed!=null && (rule!=null && rule.automatic()!=null || !candidates.contains(confirmed))) throw new SecurityException();
     var selected=confirmed==null && rule!=null?rule.automatic():confirmed;

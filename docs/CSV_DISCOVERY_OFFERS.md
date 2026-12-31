@@ -39,10 +39,20 @@ per condividere l'origine del lessico con la classificazione.
   la risposta chiusa UNKNOWN della fixture. Entrambe le varianti usano
   PROPOSE con la propria impronta, senza altri discriminatori.
 * D-155 riusa `csv_discovery_wait` e `RowRetry` per la rilettura autenticata,
-  con sonda riservata e incidente condiviso per tenant e dipendenza.
+  con sonda riservata. Un'attesa HTTP per una prova riguarda soltanto la sua
+  operazione. Se manca il collegamento al gestore, la pausa è condivisa
+  per tenant. Il 409 `ASSESS_RECEIPT_EXPIRED` richiede una nuova valutazione
+  del candidato. Il 409 `DISCOVERY_RELEASE_CHANGED` rende obsoleta la prova
+  anche per una release storica non dimostrabile. MCP deve ripartire dalla
+  classificazione con la release corrente e una nuova ricerca autorizzata.
+  La scadenza FIT si confronta come istante. Le impronte conservano i testi
+  originali dei due documenti.
   Ripresa alla chiamata autorizzata successiva, senza limite di tempo o
   tentativi. I comandi Semantic usano il giornale del piano termini,
   `pending`, lettura della ricevuta e la stessa chiave. Nessun nuovo worker.
+  Per 408, 425, 429 e tutti i 5xx prevale l'attesa, anche dopo 24 ore.
+  Se l'esito è incerto si rilegge la ricevuta di adozione o la scheda
+  di pubblicazione prima di qualsiasi nuovo invio.
   A database indisponibile la persistenza dell'attesa spetta al chiamante.
 
 ## Scheda HUMAN
@@ -76,10 +86,12 @@ per condividere l'origine del lessico con la classificazione.
 * §3.10 riusa `meaningTargets`, il controllo del target e la riapertura
   preesistente dopo TARGET_STOPPED. Il ritorno passa da `RowCsvMeanings` e
   `CsvMeaningHistory`. L'alternativa resta RESTRICTED. Se la quinta opzione
-  ha soppiantato una scelta locale, la copia viene rivalidata con le altre,
+  con Discovery V2 attiva ha soppiantato una scelta locale, la copia viene rivalidata con le altre,
   si riducono le opzioni non scelte e si imposta `complete=false`.
   Una ricevuta tecnica non trasferibile o una revisione incompatibile
   producono un conflitto. La vecchia scelta resta nello storico.
+  A V2 spenta si verifica il target ordinario senza reinserire alternative
+  o confrontare le revisioni delle scelte precedenti.
 
 ## Continuità della revisione
 
@@ -89,13 +101,13 @@ La lettura parte da zero, anche alla riapertura del browser. La pagina
 controlla sessione, attore, challenge, revisione e versione prima di
 aggiornare i soli contenitori delle colonne ricevute.
 
-Le letture usano la ripresa D-155 di `ThsSession.read`. Un WAITING esplicito
-permette un nuovo invio con corpo e chiave invariati solo dopo una rilettura
-autenticata senza novità. Una risposta persa consente solo la rilettura.
-Prima della prima consegna di MCP, un 204 non permette di distinguere una
-conferma del lessico persa da una ricerca ancora in coda. La pagina non
-deduce un esito. Per distinguerle anche alla riapertura servirebbe una
-proiezione dell'avvenuta conferma da parte dell'owner.
+Le letture usano la ripresa D-155 di `ThsSession.read`. Il 204 indica soltanto
+che mancano nuove offerte. Il comando CONFIRM_MEANING ha un giornale separato.
+Dopo una risposta persa, illeggibile o temporanea la pagina attende il termine
+del backoff e di Retry-After, rilegge la scheda con la stessa identità e ripete
+lo stesso comando con chiave e corpo invariati se versione e configurazione
+sono ancora correnti. Il server restituisce la ricevuta registrata. Per le
+decisioni sulle offerte, la perdita della risposta consente solo la rilettura.
 
 Dopo REQUEST_OFFER il piano termini continua nella stessa pagina. In attesa
 della nuova challenge, la pagina conserva le modifiche nel giornale delle
@@ -108,7 +120,7 @@ legati alla pagina.
 ## Raccordi concordati il 31 dicembre da verificare in integrazione
 
 1. **Rilettura autenticata.** Il contratto
-   [CsvDiscoveryProofV1](../src/test/resources/discovery/owner-proof-proposal.json)
+   [CsvDiscoveryProofV1](../src/test/resources/discovery/owner-proof-tenant.json)
    usa POST `/api/internal/v2/semantic/csv-discovery/proof` tramite Gateway
    con mTLS e credenziale esistente di lettura
    Row Model. La richiesta contiene solo identificativi, stato e impronte.
@@ -129,6 +141,23 @@ legati alla pagina.
    integrazione anche la rilettura della ricevuta della bozza e la
    validazione della scheda del gruppo.
 
+## Permesso da predisporre prima di REQUEST_OFFER
+
+Per un candidato da pubblicare serve un grant HUMAN attivo e positivo su
+`semantic.proposalcommand`, con `resourceId` uguale all'`analysisId` verificato da
+Semantic (64 cifre esadecimali). L'UUID di pratica o di operazione non va usato.
+La risorsa ha attributo `module=SEMANTIC`. Restano efficaci tutti i DENY.
+Onboarding ripete il controllo alla ripresa del piano.
+
+Il gestore può preparare localmente gli argomenti della
+[proposta di permessi ordinaria](PERMISSION_PROPOSALS.md) con
+`node scripts/csv-discovery-adoption.mjs TENANT SUBJECT ANALYSIS_ID INIZIO_UTC FINE_UTC`.
+Usare date UTC nel formato `AAAA-MM-GGThh:mm:ssZ` e identificativi verificati
+dall'owner. Controllare l'eventuale grant precedente prima dell'UPSERT.
+Lo script emette il JSON della modifica. Invio con chiave stabile tramite
+`authorization.permissions.propose`, conferma THS da parte dell'amministratore
+e verifica di ACTIVE restano separati. La pagina CSV non si assegna permessi.
+
 ## Prove
 
 [Fixture delle offerte](../src/test/resources/discovery/offers-v2.json) e
@@ -145,10 +174,11 @@ La prova Chromium con tastiera e posizione del cursore è in
 
 Le prove PostgreSQL di `RowCsvPersistenceTest` da eseguire dopo V143 sono
 
-* `discoveryDeliveryCrashAndConcurrentDecisions` con otto scenari
+* `discoveryDeliveryCrashAndConcurrentDecisions` con dieci scenari, inclusi i due 409
 * `discoveryCancellationRollsBackAtomicallyThenStopsVerificationAcrossRestart`
 * `discoveryConfirmationFencedAcrossRestartRevocationAndReleaseChange`
-* `discoveryOutageIsSharedDurableAndNeverExhausted`
+* `discoveryOutageIsSharedDurableAndNeverExhausted` e `discoveryProofWaitIsLocalUnlessTransportIsDown`
+* `discoveryRenewalRequiresFreshEvidenceAndUnchangedConfirmation` e `discoveryWaitsUntilRegistryLabelsHaveBeenChecked`
 * `reuseEarlierPublicationAndResolveExactlyOnce` e `verifiedTargetsResumeUnderMandateAfterExpiry`
 * `meaningConcurrentWindowsFenceTheLosingDraft`
 

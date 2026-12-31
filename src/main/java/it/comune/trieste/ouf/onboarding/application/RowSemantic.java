@@ -131,12 +131,17 @@ class RowSemantic {
     try {
       return post(tenant,READ,discoveryProofUrl,question,catalogCredential,"semantic",true,CsvResponseTime::check);
     } catch(SourceApiFetchPort.Failure failure) {
-      if(failure.transientFailure()) throw failure;
-      if("SOURCE_ADMISSION_DENIED".equals(failure.code())) throw new SecurityException();
-      if("ASSESS_RECEIPT_EXPIRED".equals(failure.reason()) || "MEANING_METADATA_STALE".equals(failure.reason()))
-        throw SourceApiConversation.conflict(failure.reason());
-      throw CsvDiscoveryOffers.invalid();
+      throw proofFailure(failure);
     }
+  }
+
+  static RuntimeException proofFailure(SourceApiFetchPort.Failure failure) {
+    if(failure.transientFailure()) return failure;
+    if("SOURCE_ADMISSION_DENIED".equals(failure.code())) return new SecurityException();
+    if(failure.httpStatus()==409 && ("ASSESS_RECEIPT_EXPIRED".equals(failure.reason())
+        || "DISCOVERY_RELEASE_CHANGED".equals(failure.reason()) || "MEANING_METADATA_STALE".equals(failure.reason())))
+      return SourceApiConversation.conflict(failure.reason());
+    return CsvDiscoveryOffers.invalid();
   }
   @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
   @Value("${ouf.onboarding.row-model.catalog-token-file:}") private String catalogCredential;

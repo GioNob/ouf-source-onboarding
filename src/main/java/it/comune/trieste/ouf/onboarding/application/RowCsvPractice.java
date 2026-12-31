@@ -1066,9 +1066,9 @@ public class RowCsvPractice {
         || !"PASS".equals(h.model().at("/result/status").textValue())) throw stale();
   }
 
-  record DiscoveryCard(TermContext context,String configuration,ObjectNode pin,ObjectNode model,ObjectNode terms,long epoch) {
+  record DiscoveryCard(TermContext context,String configuration,ObjectNode pin,ObjectNode model,ObjectNode terms,long epoch,JsonNode choice) {
     CsvDiscoveryEvidence.Scope scope(int ordinal) {
-      return CsvDiscoveryEvidence.Scope.of(pin,model,terms,context.challenge(),ordinal,configuration);
+      return CsvDiscoveryEvidence.Scope.of(pin,model,terms,context.challenge(),ordinal,CsvDiscoveryEvidence.visibility(configuration,choice));
     }
   }
 
@@ -1108,14 +1108,15 @@ public class RowCsvPractice {
     if(delivery!=null && (h.version()!=delivery.version() || h.revision()!=delivery.update().get("revision").intValue()
         || !publication.toString().equals(delivery.update().get("publicationSetId").textValue())
         || !configuration.equals(delivery.update().get("configurationHash").textValue()))) throw CsvDiscoveryOffers.stale();
+    JsonNode choice=null;
     if(ordinal>=0) {
       if(!"VALUE".equals(h.meaning().offers().path("columns").path(ordinal).path("use").textValue()))
         throw CsvDiscoveryOffers.stale();
-      var choice=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
+      choice=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
       if(choice!=null && (!choice.path("open").asBoolean() || "EXCLUDE".equals(choice.path("action").asText())))
         throw new SecurityException();
     }
-    return new DiscoveryCard(termContext(h,challenge),configuration,h.pin(),h.model(),h.terms(),catalogEpoch(h.tenant(),locked));
+    return new DiscoveryCard(termContext(h,challenge),configuration,h.pin(),h.model(),h.terms(),catalogEpoch(h.tenant(),locked),choice);
   }
 
   ObjectNode current(CsvDiscoveryEvidence.Access access,CsvDiscoveryEvidence evidence) {
@@ -1141,11 +1142,12 @@ public class RowCsvPractice {
     var column=h.meaning().offers().path("columns").path(ordinal);
     if(column.path("ordinal").asInt(-1)!=ordinal) throw stale();
     long epoch=catalogEpoch(h.tenant(),false);
-    var scope=CsvDiscoveryEvidence.Scope.of(h.pin(),h.model(),h.terms(),h.challenge(),ordinal,configuration);
+    var selected=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
+    var scope=CsvDiscoveryEvidence.Scope.of(h.pin(),h.model(),h.terms(),h.challenge(),ordinal,
+        CsvDiscoveryEvidence.visibility(configuration,selected));
     var inputs=evidence.inputs(scope,h.model(),h.terms(),cmd,false);
     if(query!=null && query.evidence()!=null && inputs.lexicon()==null)
       throw new DomainFailure(org.springframework.http.HttpStatus.FORBIDDEN,"DISCOVERY_NOT_AUTHORIZED","DISCOVERY_NOT_AUTHORIZED");
-    var selected=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
     var decision=evidence.guard(h.tenant(),"SCAN:"+id+":"+ordinal,()->CsvDiscoveryEligibility.classify(
         h.model(),ordinal,column.path("use").textValue(),h.warnings(),selected,inputs.lexicon(),inputs.confirmed(),
         inputs.label(),()->storage.getObject().get(h.staging()),evidence.progress(scope,inputs.scan())));
@@ -1547,12 +1549,7 @@ public class RowCsvPractice {
       var requested=targets.get();
       if(!requested.required("requestId").equals(args.get("commandKey"))) throw stale();
       checkTargets(requested,offerPlan,h.pin().get("catalog"),h.meaning().offers().get("rowClassRef").asText());
-      var choicesBefore=snapshot(h).choices();
-      if(!choicesBefore.isEmpty()) {
-        var protectedOffers=CsvDiscoveryTargetBridge.reserve(h.meaning().offers(),offerPlan.offers(),choicesBefore,requested);
-        if(!protectedOffers.equals(offerPlan.offers())) offerPlan=offers(h,proposed,protectedOffers);
-        CsvDiscoveryTargetBridge.revisions(h.meaning(),offerPlan,choicesBefore);
-      }
+      offerPlan=targetPlan(h.meaning(),offerPlan,requested,()->snapshot(h).choices(),o->offers(h,proposed,o));
     }
     final var checkedOffers=offerPlan;
     RowCsvReaderBinding.restore(proposed,h.source(),h.proofs());
@@ -4246,12 +4243,15 @@ public class RowCsvPractice {
         hash(h.meaning().basis()).substring(7),hash(binding),h.meaning().offers().get("columns"),editable);
   }
 
+  boolean adoptionPermission(PrincipalContext actor,String analysis) {
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null
+        || !actor.scopes().contains("ouf.semantic.discovery") || analysis==null || !analysis.matches("[a-f0-9]{64}"))
+      return false;
+    var resource=new ResourceContext("semantic.proposalcommand",analysis,actor.tenantId(),null,Map.of("module","SEMANTIC"));
+    return grants.authorizeActive(actor,resource,"ouf.semantic.discovery.adopt","COMMAND",Instant.now()).allowed();
+  }
+
   boolean termPermission(PrincipalContext actor,String capability,String operation) {
-    if("discovery.adopt".equals(capability)) {
-      var resource=new ResourceContext("capability",null,actor.tenantId(),null,Map.of());
-      return actor.scopes().contains("ouf.semantic.discovery")
-          && grants.authorizeActive(actor,resource,"ouf.semantic.discovery.adopt","COMMAND",Instant.now()).allowed();
-    }
     try { authorize(actor,"ouf.semantic."+capability,null,operation); return true; }
     catch(SecurityException denied) { return false; }
   }
@@ -4411,6 +4411,17 @@ public class RowCsvPractice {
         where practice_id=:p and challenge_id=:c and state='REFRESHING' and jsonb_exists(document,'meaningTargets')
         """)
         .param("p",h.id()).param("c",h.challenge()).query(String.class).optional().map(RowCsvPractice::document);
+  }
+
+  CsvMeaningHistory.Plan targetPlan(CsvMeaningHistory.Plan previous,CsvMeaningHistory.Plan proposed,JsonNode requested,
+      Supplier<JsonNode> snapshot,java.util.function.Function<ObjectNode,CsvMeaningHistory.Plan> validate) {
+    if(!discoveryOffersEnabled) return proposed;
+    var choices=snapshot.get();
+    if(choices.isEmpty()) return proposed;
+    var protectedOffers=CsvDiscoveryTargetBridge.reserve(previous.offers(),proposed.offers(),choices,requested);
+    if(!protectedOffers.equals(proposed.offers())) proposed=validate.apply(protectedOffers);
+    CsvDiscoveryTargetBridge.revisions(previous,proposed,choices);
+    return proposed;
   }
 
   static void checkTargets(JsonNode targets,CsvMeaningHistory.Plan proposed,JsonNode catalog,String domain) {

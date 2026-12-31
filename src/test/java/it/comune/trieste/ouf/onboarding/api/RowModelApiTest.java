@@ -8,6 +8,60 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void currentChecksSignedServiceReceiptAndTransport(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var key="cd".repeat(32);
+    var verifier=new PermissionDelegationVerifier(json,java.nio.file.Files.writeString(dir.resolve("key"),key).toString(),
+        "issuer","audience","mcp");
+    var api=spy(new RowModelApi(verifier,mock(RowModelService.class)));
+    var metadata=mock(it.comune.trieste.ouf.onboarding.application.MeaningMetadata.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"metadata",metadata);
+    when(metadata.discoveryEnabled()).thenReturn(true);
+    var args=((com.fasterxml.jackson.databind.node.ObjectNode)json.readTree(getClass().getResourceAsStream(
+        "/discovery/external-v2.json")).get("verify")).retain("operationId","classificationGeneration","evidenceHash")
+        .put("tenantId","t1").put("contract","MeaningAuthorityV1");
+    var raw=json.writeValueAsBytes(args);
+    var path=RowModelApi.PATH+"/meaning-metadata/current";
+    var req=new MockHttpServletRequest("POST",path);
+    var now=java.time.Instant.now().getEpochSecond();
+    var proof=json.createObjectNode().put("v",1).put("purpose","source-api-owner").put("method","POST")
+        .put("path",path).put("capability","ouf.onboarding.meaning-metadata.current").put("iat",now).put("exp",now+30)
+        .put("issuer","issuer").put("audience","audience").put("workload","semantic").put("tenant","t1")
+        .put("subject","service").put("roles","").put("scope","ouf.onboarding.row-model.evidence.read")
+        .put("idempotencyKey",args.get("operationId").asText())
+        .put("bodyHash",java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(raw)));
+    var service=mock(it.comune.trieste.ouf.authorization.PrincipalContext.class);
+    when(service.tenantId()).thenReturn("t1");
+    when(metadata.current(service,args)).thenReturn(args.deepCopy().put("state","CURRENT").without("tenantId"));
+    req.setContent(raw);
+    req.addHeader(SourceApiMcpApi.HEADER,sign(json,proof,key));
+    assertThat(api.currentMeaning(req).getStatusCode().value()).isEqualTo(403);
+    doReturn(service).when(api).csvActor(req,"ouf.onboarding.meaning-metadata.verify");
+    org.springframework.test.util.ReflectionTestUtils.setField(verifier,"semantic","semantic");
+    req.setContent(raw);
+    assertThat(api.currentMeaning(req).getStatusCode().value()).isEqualTo(200);
+    req.addHeader("X-OUF-Other","x");
+    assertThat(api.currentMeaning(req).getStatusCode().value()).isEqualTo(400);
+    req.removeHeader("X-OUF-Other");
+    req.addHeader(SourceApiMcpApi.HEADER,"duplicate");
+    assertThat(api.currentMeaning(req).getStatusCode().value()).isEqualTo(400);
+    for(String field:java.util.List.of("tenant","workload","roles","scope","idempotencyKey","capability","path","bodyHash","acr","signature","missing")) {
+      req.removeHeader(SourceApiMcpApi.HEADER);
+      if(!"missing".equals(field)) req.addHeader(SourceApiMcpApi.HEADER,"signature".equals(field)?"invalid":sign(json,proof.deepCopy().put(field,"other"),key));
+      req.setContent(raw);
+      assertThat(api.currentMeaning(req).getStatusCode().value()).as(field).isEqualTo(403);
+    }
+    verify(metadata).current(service,args);
+  }
+
+  static String sign(com.fasterxml.jackson.databind.ObjectMapper json,com.fasterxml.jackson.databind.JsonNode proof,String key) throws Exception {
+    var encoder=java.util.Base64.getUrlEncoder().withoutPadding();
+    var part=encoder.encodeToString(json.writeValueAsBytes(proof));
+    var mac=javax.crypto.Mac.getInstance("HmacSHA256");
+    mac.init(new javax.crypto.spec.SecretKeySpec(key.getBytes(java.nio.charset.StandardCharsets.US_ASCII),"HmacSHA256"));
+    return part+"."+encoder.encodeToString(mac.doFinal(("ouf-source-api-owner-v1."+part).getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+  }
+
   @Test void discoveryDeliveryHasItsOwnDelegatedRouteAndNeverSavesABasis() throws Exception {
     var receipts=mock(PermissionDelegationVerifier.class);
     var csv=mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class);
@@ -40,7 +94,7 @@ class RowModelApiTest {
   }
 
   @Test void supplementaryFailuresAreClosedAndNeverEchoOwnerText() throws Exception {
-    for(String code:java.util.List.of("DISCOVERY_OFFER_INVALID","ASSESS_RECEIPT_EXPIRED","DISCOVERY_SELECTION_CONFLICT")) {
+    for(String code:java.util.List.of("DISCOVERY_RELEASE_CHANGED","DISCOVERY_OFFER_INVALID","ASSESS_RECEIPT_EXPIRED","DISCOVERY_SELECTION_CONFLICT")) {
       var error=RowModelApi.discoveryError(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
           org.springframework.http.HttpStatus.CONFLICT,code,"private"),null,true);
       assertThat(error.getStatusCode().value()).isEqualTo(code.endsWith("INVALID")?422:409);

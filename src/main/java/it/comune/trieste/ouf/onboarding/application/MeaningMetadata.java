@@ -160,7 +160,7 @@ public final class MeaningMetadata {
       for(var leaf:model.at("/plan/leaves")) if(RowV2.openable(leaf) && "PROPERTY".equals(leaf.at("/target/role").textValue()))
         add(labels,card.path("verifiedTerms"),leaf.at("/target/propertyIri").asText(),"PROPERTY");
     }
-    if(labels.isEmpty() && published.isEmpty()) return;
+    if(labels.isEmpty() && published.isEmpty() && !(discoveryEnabled && card.has("meaningReview"))) return;
     db.sql("""
         insert into ouf_onboarding.csv_meaning_metadata(challenge_id,profile_hash,labels,discovery_labels)
         select w.challenge_id,:profile,cast(:labels as jsonb),cast(:published as jsonb)
@@ -186,11 +186,25 @@ public final class MeaningMetadata {
       var model=card.path("rowModel");
       var root=card.path("verifiedTerms").path(model.at("/plan/roots/record").asText());
       if(!"CLASS".equals(root.path("artifactType").textValue())) return;
-      var lexicon=new CsvDiscoveryEvidence(db).lexicon(actor.tenantId(),VisibilityWire.uuid(model.at("/catalog/publicationSetId")),
+      var evidence=new CsvDiscoveryEvidence(db);
+      var lexicon=evidence.lexicon(actor.tenantId(),VisibilityWire.uuid(model.at("/catalog/publicationSetId")),
           VisibilityWire.uuid(root.path("revisionId")),challenge,model.path("catalog"),false);
       if(lexicon==null) return;
       var local=JSON.createObjectNode();
       var choices=lexicon.choices(card.at("/meaningReview/columns"),card.path("personalWarnings"),local);
+      // Do not invite another confirmation during the gap before MCP posts its first update.
+      if(!choices.path("columns").isEmpty() && card.hasNonNull("onboarding_version_id")) {
+        var practice=VisibilityWire.uuid(card.get("onboarding_version_id"));
+        var profile=hash(model.required("source"));
+        var confirmed=new HashSet<Integer>();
+        for(var c:evidence.confirmations(practice,model.required("revision").asInt(),challenge,-1,lexicon.version())) {
+          var column=card.at("/meaningReview/columns").path(c.ordinal());
+          var configuration=CsvDiscoveryEvidence.visibility(card.required("configuration_hash").textValue(),column.get("choice"));
+          if(c.matches(profile,configuration,lexicon)) confirmed.add(c.ordinal());
+        }
+        var rows=choices.withArray("columns");
+        for(int i=rows.size()-1;i>=0;i--) if(confirmed.contains(rows.get(i).get("ordinal").asInt())) rows.remove(i);
+      }
       if(!local.isEmpty()) card.set("discoveryLocalReasons",local);
       if(!choices.path("columns").isEmpty()) card.set("discoveryLexicon",choices);
     } catch(IllegalArgumentException | org.springframework.dao.DataAccessException | DomainFailure unavailable) {

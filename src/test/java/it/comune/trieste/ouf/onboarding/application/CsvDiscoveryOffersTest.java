@@ -30,7 +30,7 @@ class CsvDiscoveryOffersTest {
   }
 
   @Test void ownerDocumentsAndCanonicalDigests() throws Exception {
-    var peer=parse(getClass().getResourceAsStream("/discovery/owner-proof-proposal.json").readAllBytes());
+    var peer=parse(getClass().getResourceAsStream("/discovery/owner-proof-tenant.json").readAllBytes());
     var missing=body.deepCopy();
     missing.set("discoveryUpdate",f.get("noMatch"));
     var none=CsvDiscoveryDelivery.parse(missing);
@@ -59,6 +59,35 @@ class CsvDiscoveryOffersTest {
     var choice=CsvDiscoveryDecision.parse(u.challenge(),JSON.writeValueAsBytes(f.get("decision")));
     assertThat(choice.receipt(CsvDiscoveryOffers.State.TERM_REVIEW_REQUIRED,
         UUID.fromString(f.at("/requested/requestId").asText()))).isEqualTo(f.get("requested"));
+  }
+
+  @Test void sameFitInstantPreservesBothWireDigests() throws Exception {
+    var reply=parse(getClass().getResourceAsStream("/discovery/owner-proof-tenant.json").readAllBytes()).withObject("/verified");
+    var offer=body.withObject("/discoveryUpdate/offer");
+    offer.put("expiresAt","2026-12-30T10:20:00.12345Z");
+    var u=CsvDiscoveryDelivery.parse(body);
+    var query=u.query("t1");
+    var assessment=reply.withObject("/assessment").put("expiresAt","2026-12-30T10:20:00.123450Z");
+    var before=hash(body);
+    var proof=hash(reply);
+    assertThat(u.verify(query,reply,now).path("proofHash").asText()).isEqualTo(proof);
+    assertThat(hash(reply)).isEqualTo(proof);
+    assertThat(hash(body)).isEqualTo(before);
+    assessment.put("expiresAt","2026-12-30T10:20:00.123451Z");
+    assertThatThrownBy(()->u.verify(query,reply,now)).hasMessage("DISCOVERY_OFFER_INVALID");
+  }
+
+  @Test void onlyTransportOutagesAreSharedAndProofConflictsRemainDistinct() {
+    assertThat(CsvDiscoveryEvidence.offline(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",null))).isTrue();
+    for(int status:List.of(408,425,429,500,501,503,505,599)) {
+      var pending=RowSemantic.serviceFailure(status,List.of("108000"));
+      assertThat(CsvDiscoveryEvidence.offline(pending)).isFalse();
+      assertThat(RowCsvPractice.retryDelay(pending)).isEqualTo(Duration.ofHours(30));
+    }
+    for(var reason:List.of("ASSESS_RECEIPT_EXPIRED","DISCOVERY_RELEASE_CHANGED")) {
+      var failure=new SourceApiFetchPort.Failure("SOURCE_REQUEST_REJECTED",null,reason,null,null,409);
+      assertThat(RowSemantic.proofFailure(failure)).hasMessage(reason);
+    }
   }
 
   @Test void closedCommandsAndCompletionProof() {
@@ -168,7 +197,22 @@ class CsvDiscoveryOffersTest {
     assertThatThrownBy(()->CsvDiscoveryTargetBridge.protect(old,next,chosen)).hasMessage("DISCOVERY_SELECTION_CONFLICT");
     var targets=f.withObject("/targets");
     targets.withObject("/columns/0").put("semanticId","urn:test:0");
+    // Before Discovery V2 ordinary targets checked the requested property and
+    // left the alternatives unchanged (1b185846, RowCsvPractice.propose).
+    var csv=mock(RowCsvPractice.class,CALLS_REAL_METHODS);
+    var refs=JSON.createObjectNode().put("urn:test:0","PROPERTY:"+targets.at("/columns/0/revisionId").asText());
+    var beforeRefs=JSON.createObjectNode();
+    for(var iri:CsvMeaningCatalog.references(old.at("/columns/1/options/0"))) beforeRefs.put(iri,"PROPERTY:previous");
+    var earlier=new CsvMeaningHistory.Plan(old,null,1,beforeRefs);
+    var ordinary=new CsvMeaningHistory.Plan(next,null,1,refs);
+    RowCsvPractice.checkTargets(targets,ordinary,targets,next.get("rowClassRef").asText());
+    assertThat(csv.targetPlan(earlier,ordinary,targets,()->fail("no snapshot"),o->fail("no rewrite"))).isSameAs(ordinary);
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"discoveryOffersEnabled",true);
     var fixed=CsvDiscoveryTargetBridge.reserve(old,next,chosen,targets);
+    assertThatThrownBy(()->csv.targetPlan(earlier,ordinary,targets,()->chosen,o->{
+      assertThat(o).isEqualTo(fixed);
+      return new CsvMeaningHistory.Plan(o,null,1,refs);
+    })).hasMessage("DISCOVERY_SELECTION_CONFLICT");
     CsvDiscoveryTargetBridge.protect(old,fixed,chosen);
     assertThat(RowCsvMeanings.carry(fixed,chosen,old)).isEqualTo(chosen);
     assertThat(fixed.at("/columns/1/options").size()).isEqualTo(5);
@@ -206,7 +250,7 @@ class CsvDiscoveryOffersTest {
     receipt.set("result",draft);
     when(g.command(eq("read"),anyString(),any())).thenReturn(receipt);
     var restarted=parseFile(canonical(saved.get()));
-    RowCsvTermCommands.step(restarted,g,ignored->fail(),Clock.fixed(now.plusSeconds(7200),ZoneOffset.UTC));
+    RowCsvTermCommands.step(restarted,g,ignored->fail(),Clock.fixed(now.plusSeconds(108000),ZoneOffset.UTC));
     verify(g,times(1)).command(eq("adopt"),anyString(),any());
     assertThat(restarted.at("/items/0/revisionId").textValue()).isEqualTo(revision);
     assertThat(restarted.has("pending")).isFalse();

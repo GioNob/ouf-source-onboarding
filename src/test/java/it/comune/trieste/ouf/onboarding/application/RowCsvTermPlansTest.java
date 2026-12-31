@@ -64,17 +64,24 @@ class RowCsvTermPlansTest {
     var u=CsvDiscoveryDelivery.parse(f.withObject("/delivery"));
     var query=u.query("t1");
     var verified=u.verify(query,CsvDiscoveryOffersTest.proof(f,query),Instant.parse("2026-12-30T10:00:00Z"));
-    when(csv.termPermission(actor,"discovery.adopt","COMMAND")).thenReturn(false);
+    // A generic permission is insufficient, including when a different analysis is allowed.
+    var analysis=verified.required("analysisId").asText();
+    when(csv.adoptionPermission(actor,analysis)).thenReturn(false);
     assertThrows(SecurityException.class,()->service().discovery(actor,context,1,verified));
-    when(csv.termPermission(actor,"discovery.adopt","COMMAND")).thenReturn(true);
+    when(csv.adoptionPermission(actor,analysis)).thenReturn(true);
     var request=service().discovery(actor,context,1,verified);
     assertEquals(request.toString(),journal.path("targetRequestId").textValue());
     var card=service().handle(actor,challenge,"get",null,null);
+    verify(csv,times(3)).adoptionPermission(actor,analysis);
     assertEquals("PREPARING",card.path("state").textValue());
     assertEquals(verified.get("label"),card.at("/columns/0/label"));
     assertEquals(verified.get("definition"),card.at("/columns/0/description"));
     assertFalse(card.path("canDecide").asBoolean());
     assertFalse(card.toString().contains("assessRef"));
+    when(csv.adoptionPermission(actor,analysis)).thenReturn(false);
+    var remote=mock(RowCsvTermCommands.Gateway.class);
+    assertEquals("REVOKED",advance(remote).get("reason").asText());
+    verifyNoInteractions(remote);
     assertThrows(RuntimeException.class,()->service().discovery(actor,context,1,verified));
   }
 

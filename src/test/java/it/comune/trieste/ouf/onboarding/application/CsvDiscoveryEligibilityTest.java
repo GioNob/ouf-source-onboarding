@@ -286,11 +286,31 @@ class CsvDiscoveryEligibilityTest {
     assertFalse(local.toString().contains(leaf.get("field").asText()));
   }
 
+  @Test void sharedRowCatalogNeedsTheVerifiedRegistryLabels() throws Exception {
+    var catalog=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/ouf.row-model.v2/catalogo.json")));
+    var graph=catalog.required("turtle").asText();
+    assertTrue(CsvPublishedLabels.read(graph).isEmpty());
+    var lex=CsvDiscoveryLexicon.published("2026-12-01",hash(catalog),graph,null);
+    var bytes=file("x,42\n",1);
+    assertEquals("WAIT_CLASSIFICATION",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,
+        null,null,()->bytes).response().path("state").asText());
+  }
+
   @Test void registryFallbackAndSpoofedPredicates() {
     var word=generated();
     var graph=turtle(word).replace("http://www.w3.org/2000/01/rdf-schema#","urn:"+UUID.randomUUID()+":");
     assertTrue(CsvPublishedLabels.read(graph).isEmpty());
+    heading(word);
+    var bytes=file("x,42\n",1);
+    var before=CsvDiscoveryLexicon.published("2026-12-01",hash(model),graph,null);
+    assertEquals("WAIT_CLASSIFICATION",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,before,
+        null,null,()->bytes).response().path("state").asText());
     var lex=CsvDiscoveryLexicon.published("2026-12-01",hash(model),graph,null,Set.of(word));
+    assertEquals("WAIT_HUMAN",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,
+        null,null,()->bytes).response().path("state").asText());
+    var empty=CsvDiscoveryLexicon.published("2026-12-01",hash(model),graph,null,Set.of());
+    assertEquals("LOCAL_ONLY",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,empty,
+        null,null,()->bytes).response().path("state").asText());
     assertEquals(List.of(word),lex.entries().get(lex.candidates(word).getFirst()).meaning());
     assertTrue(CsvPublishedLabels.read("# "+word+"\n").isEmpty());
   }

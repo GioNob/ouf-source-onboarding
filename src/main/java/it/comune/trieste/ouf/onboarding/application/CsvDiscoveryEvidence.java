@@ -26,31 +26,67 @@ record CsvDiscoveryEvidence(JdbcClient db) {
   /** D-155. MCP owns polling. After a temporary failure only one authorized read may probe
    * the same dependency. No transaction or delegation survives the wait. */
   <T> T guard(String tenant,String dependency,Supplier<T> read) {
+    return guard(tenant,dependency,null,read);
+  }
+
+  <T> T proof(String tenant,UUID operation,Supplier<T> read) {
+    return guard(tenant,"DISCOVERY_PROOF:"+operation,"DISCOVERY_PROOF",read);
+  }
+
+  // An HTTP wait can mean that just this proof is incomplete. Share the
+  // circuit only for a transport failure without an owner response.
+  static boolean offline(RuntimeException failure) {
+    return failure instanceof SourceApiFetchPort.Failure f && f.transientFailure() && f.httpStatus()==0
+        || failure instanceof RowDelivery.Transient t && t.status==0
+        || RowRetry.interruptedTransport(failure);
+  }
+
+  private Wait due(String tenant,String dependency) {
     var wait=db.sql("""
         select incident_id,failures,ceil(extract(epoch from retry_at-clock_timestamp()))::bigint
         from ouf_onboarding.csv_discovery_wait where tenant_id=:t and dependency=:d and resolved_at is null
         """).param("t",tenant).param("d",dependency)
         .query((r,i)->new Wait(r.getObject(1,UUID.class),r.getLong(2),r.getLong(3))).optional().orElse(null);
-    UUID fence=UUID.randomUUID();
+    if(wait!=null && wait.seconds()>0) throw waiting(wait.seconds());
+    return wait;
+  }
+
+  private void reserve(Wait wait,UUID fence) {
     if(wait!=null) {
-      if(wait.seconds()>0) throw waiting(wait.seconds());
       if(db.sql("""
           update ouf_onboarding.csv_discovery_wait set fence=:f,retry_at=clock_timestamp()+interval '35 seconds'
           where incident_id=:id and resolved_at is null and retry_at<=clock_timestamp()
           """).param("f",fence).param("id",wait.id()).update()!=1) throw waiting(5);
     }
+  }
+
+  private <T> T guard(String tenant,String dependency,String transport,Supplier<T> read) {
+    var wait=due(tenant,dependency);
+    var shared=transport==null?null:due(tenant,transport);
+    UUID fence=UUID.randomUUID();
+    reserve(wait,fence);
+    reserve(shared,fence);
     T value;
     try {
       value=read.get();
       CsvResponseTime.check();
     } catch(RuntimeException failure) {
       var delay=RowCsvPractice.retryDelay(failure);
-      if(delay==null && failure instanceof DomainFailure f && RowRetry.temporary(f.status().value())
-          && !Boolean.FALSE.equals(f.properties().get("retryable"))) {
+      if(delay==null && failure instanceof DomainFailure f && RowRetry.temporary(f.status().value())) {
         var hint=f.properties().getOrDefault("retryAfter",f.properties().get("retryAfterSeconds"));
         delay=java.time.Duration.ofSeconds(hint instanceof Number n?Math.max(0,n.longValue()):0);
       }
-      if(delay==null && !RowRetry.interruptedTransport(failure)) throw failure;
+      if(delay==null && !RowRetry.interruptedTransport(failure)) {
+        if(transport!=null && failure instanceof DomainFailure f && f.status()==HttpStatus.CONFLICT) {
+          resolved(wait,fence);
+          resolved(shared,fence);
+        }
+        throw failure;
+      }
+      if(transport!=null && offline(failure)) {
+        dependency=transport;
+        wait=shared;
+      } else resolved(shared,fence);
       long seconds=Math.max(RowRetry.seconds(wait==null?0:(int)Math.min(wait.failures(),127)),
           delay==null?0:delay.toSeconds()+(delay.getNano()>0?1:0));
       if(wait==null) db.sql("""
@@ -66,11 +102,16 @@ record CsvDiscoveryEvidence(JdbcClient db) {
           """).param("s",seconds).param("id",wait.id()).param("f",fence).update();
       throw waiting(seconds);
     }
+    resolved(wait,fence);
+    resolved(shared,fence);
+    return value;
+  }
+
+  private void resolved(Wait wait,UUID fence) {
     if(wait!=null && db.sql("""
         update ouf_onboarding.csv_discovery_wait set resolved_at=clock_timestamp(),fence=null
         where incident_id=:id and fence=:f and resolved_at is null and retry_at>clock_timestamp()
         """).param("id",wait.id()).param("f",fence).update()!=1) throw stale();
-    return value;
   }
 
   record Scope(UUID practice,UUID challenge,int revision,int ordinal,String configuration,String profile,
@@ -141,20 +182,62 @@ record CsvDiscoveryEvidence(JdbcClient db) {
     if(rules!=null && !rules.active()) return null;
     var overlay=rules==null?null:CsvDiscoveryLexicon.parse(rules.version(),parseFile(rules.manifest()));
     var labels=db.sql("""
-        select jsonb_array_elements_text(discovery_labels) from ouf_onboarding.csv_meaning_metadata
-        where challenge_id=:c
-        """).param("c",challenge).query(String.class).list();
+        select array(select jsonb_array_elements_text(discovery_labels))
+        from ouf_onboarding.csv_meaning_metadata where challenge_id=:c
+        """).param("c",challenge).query((r,i)->Arrays.asList((String[])r.getArray(1).getArray())).optional().orElse(null);
     return CsvDiscoveryLexicon.published(overlay==null?date.get():overlay.version(),digest,
         manifest.path("turtle").asText(),overlay,labels);
   }
 
+  // A renewed card may reuse a choice, never the old authority. Only the continuous
+  // expiry chain qualifies. A later cancellation or revocation also covers renewals.
+  record Confirmation(int ordinal,UUID entry,String scan) {
+    boolean matches(String profile,String configuration,CsvDiscoveryLexicon lexicon) {
+      return scan.equals(scanHash(profile,configuration,ordinal,lexicon,entry,null));
+    }
+  }
+
+  List<Confirmation> confirmations(UUID practice,int revision,UUID challenge,int ordinal,String version) {
+    return db.sql(CsvReviewRenewal.CHAIN+"""
+        select m.ordinal,m.entry_id,e.scan_hash
+        from chain h join ouf_onboarding.csv_discovery_meaning_command m on m.challenge_id=h.challenge_id
+        join ouf_onboarding.csv_discovery_eligibility e on e.practice_id=m.practice_id
+          and e.ordinal=m.ordinal and e.generation=m.generation
+        where m.practice_id=:p and (:o<0 or m.ordinal=:o) and m.lexicon_version=:lex
+          and not exists (select 1 from ouf_onboarding.csv_discovery_meaning_command later
+            where later.practice_id=m.practice_id and later.ordinal=m.ordinal and later.generation>m.generation)
+          and (m.challenge_id=:c or not exists (
+            select 1 from ouf_onboarding.csv_discovery_eligibility n
+            where n.practice_id=m.practice_id and n.ordinal=m.ordinal and n.generation>=m.generation
+              and (n.state in ('DENIED_PERSONAL','DENIED_RESTRICTED')
+                or exists (select 1 from ouf_onboarding.csv_discovery_offer o
+                  where o.operation_id=n.operation_id and o.state in ('CANCELLED','DISMISSED','BLOCKED'))
+                or exists (select 1 from ouf_onboarding.csv_discovery_end x
+                  where x.operation_id=n.operation_id and x.state='REVOKED'))))
+        """).param("p",practice).param("r",revision).param("c",challenge).param("v",null,java.sql.Types.INTEGER)
+        .param("o",ordinal).param("lex",version)
+        .query((r,i)->new Confirmation(r.getInt(1),UUID.fromString(r.getString(2)),r.getString(3))).list();
+  }
+
   private UUID confirmed(Scope scope,CsvDiscoveryLexicon lexicon) {
     if(lexicon==null) return null;
-    return db.sql("""
-        select entry_id from ouf_onboarding.csv_discovery_meaning_command
-        where challenge_id=:c and ordinal=:o and lexicon_version=:v
-        """).param("c",scope.challenge()).param("o",scope.ordinal()).param("v",lexicon.version())
-        .query(UUID.class).optional().orElse(null);
+    return confirmations(scope.practice(),scope.revision(),scope.challenge(),scope.ordinal(),lexicon.version())
+        .stream().filter(c->c.matches(scope.profile(),scope.configuration(),lexicon))
+        .map(Confirmation::entry).findFirst().orElse(null);
+  }
+
+  static String visibility(String configuration,JsonNode choice) {
+    if(choice==null || choice.isNull()) return configuration;
+    ObjectNode selection=choice.deepCopy();
+    selection.remove("ordinal");
+    return hash(JSON.createArrayNode().add(configuration).add(selection));
+  }
+
+  private static String scanHash(String profile,String configuration,int ordinal,CsvDiscoveryLexicon lexicon,
+                                 UUID selected,String label) {
+    return hash(JSON.createArrayNode().add(POLICY).add(profile).add(configuration)
+        .add(ordinal).add(lexicon==null?null:lexicon.version()).add(lexicon==null?null:lexicon.digest())
+        .add(Objects.toString(selected,"")).add(label));
   }
 
   ObjectNode replay(PrincipalContext actor,CsvDiscoveryEligibility.Command cmd) {
@@ -196,10 +279,8 @@ record CsvDiscoveryEvidence(JdbcClient db) {
           label=labels.path(iri).path("term").textValue();
       }
     }
-    var key=JSON.createArrayNode().add(POLICY).add(scope.profile()).add(scope.configuration())
-        .add(scope.ordinal()).add(lexicon==null?null:lexicon.version()).add(lexicon==null?null:lexicon.digest())
-        .add(Objects.toString(selected,"")).add(label);
-    return new Inputs(lexicon,selected,label,hash(key));
+    return new Inputs(lexicon,selected,label,scanHash(scope.profile(),scope.configuration(),scope.ordinal(),
+        lexicon,selected,label));
   }
 
   CsvDiscoveryEligibility.Progress progress(Scope scope,String scan) {

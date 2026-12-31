@@ -413,6 +413,17 @@ public class AuthorizationPolicyRegistry {
     }
   }
 
+  // Match Semantic's adoption receipt read. Generic positive grants cannot
+  // authorize this analysis. All DENYs still go through the ordinary evaluator.
+  static PolicyBundle adoptionPolicy(PolicyBundle bundle,String analysis) {
+    var grants=bundle.grants().stream().filter(g->{
+      var c=g.constraints();
+      return "ouf.semantic.discovery.adopt".equals(g.capabilityId()) && c!=null
+          && ("DENY".equals(c.effect()) || analysis.equals(c.resourceId()));
+    }).toList();
+    return new PolicyBundle(bundle.bundleId(),bundle.version(),bundle.publishedAt(),bundle.capabilities(),grants);
+  }
+
   @Transactional
   public AuthorizationDecision authorizeActive(
       PrincipalContext principal,
@@ -824,6 +835,10 @@ public class AuthorizationPolicyRegistry {
                         Instant now,String ref,boolean csv,boolean execution) {
     ActiveBundle pointer = active().orElseThrow(() -> new IllegalStateException("no active policy bundle"));
     PolicyBundle bundle = execution || ref!=null?executionPolicy(pointer):load(pointer.bundleId(), pointer.version());
+    if("ouf.semantic.discovery.adopt".equals(capabilityId) && "semantic.proposalcommand".equals(resource.resourceType())) {
+      if(resource.resourceId()==null) throw new SecurityException();
+      bundle=adoptionPolicy(bundle,resource.resourceId());
+    }
     if(execution) bundle=executionRule.scoped(bundle,principal.tenantId());
     if (csv) bundle=csvRule.scoped(bundle,principal.tenantId());
     var result=AuthorizationPolicy.evaluateWithGrants(bundle,principal,resource,capabilityId,operation,now);
