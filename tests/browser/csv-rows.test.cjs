@@ -117,7 +117,10 @@ test('Discovery preserves the typing position and allows a keyboard-only dismiss
     const before=await position();
     deliver([200,{...view,columns:[{...view.columns[0],label}]}]);
     await page.getByRole('status').filter({hasText:'Nuova proposta per la colonna 2'}).waitFor();
-    assert.deepEqual(await position(),before);
+    const after=await position();
+    // The browser rounds the restored scroll offset: less than one pixel is not a jump.
+    assert.ok(Math.abs(after[1]-before[1])<1,`moved from ${before[1]} to ${after[1]}`);
+    assert.deepEqual(after.toSpliced(1,1),before.toSpliced(1,1));
     assert.equal(posts.length,0);
     await page.getByText(label,{exact:true}).waitFor();
     assert.equal(await page.locator('.discovery-offer img, .discovery-offer a').count(),0);
