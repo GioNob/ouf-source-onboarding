@@ -29,6 +29,28 @@ class CsvDiscoveryOffersTest {
     return reply;
   }
 
+  @Test void externalIriUsesUtf8Bytes() {
+    var iri="urn:"+"é".repeat(1022);
+    var candidate=body.withObject("/discoveryUpdate/offer").put("semanticId",iri);
+    f.withObject("/assessmentResponse/terms/1").put("semanticId",iri);
+    var delivery=CsvDiscoveryDelivery.parse(body);
+    var query=delivery.query("t1");
+    assertThat(delivery.verify(query,proof(f,query),now).path("semanticId").asText()).isEqualTo(iri);
+    candidate.put("semanticId",iri+"x");
+    assertThatThrownBy(()->CsvDiscoveryDelivery.parse(body)).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test void verifiedLabelKeepsNinetyUnicodeCharacters() {
+    var delivery=CsvDiscoveryDelivery.parse(body);
+    var query=delivery.query("t1");
+    var label="𐐀".repeat(90);
+    var reply=proof(f,query).put("label",label);
+    var verified=delivery.verify(query,reply,now);
+    assertThat(delivery.state().column(1,offer,verified,now).path("label").asText()).isEqualTo(label);
+    reply.put("label",label+"x");
+    assertThatThrownBy(()->delivery.verify(query,reply,now)).hasMessage("DISCOVERY_OFFER_INVALID");
+  }
+
   @Test void ownerDocumentsAndCanonicalDigests() throws Exception {
     var peer=parse(getClass().getResourceAsStream("/discovery/owner-proof-tenant.json").readAllBytes());
     var missing=body.deepCopy();

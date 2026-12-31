@@ -61,6 +61,10 @@ class RowCsvTermPlansTest {
 
   @Test void adoptedDraftUsesTheSameReviewWithoutExposingThePrivateJournal() {
     var f=CsvDiscoveryOffersTest.fixture();
+    var iri="urn:"+"é".repeat(1022);
+    f.withObject("/delivery/discoveryUpdate/offer").put("semanticId",iri);
+    f.withObject("/assessmentResponse/terms/1").put("semanticId",iri);
+    f.withObject("/view/columns/0").put("label","𐐀".repeat(90));
     var u=CsvDiscoveryDelivery.parse(f.withObject("/delivery"));
     var query=u.query("t1");
     var verified=u.verify(query,CsvDiscoveryOffersTest.proof(f,query),Instant.parse("2026-12-30T10:00:00Z"));
@@ -70,6 +74,7 @@ class RowCsvTermPlansTest {
     assertThrows(SecurityException.class,()->service().discovery(actor,context,1,verified));
     when(csv.adoptionPermission(actor,analysis)).thenReturn(true);
     var request=service().discovery(actor,context,1,verified);
+    assertEquals(iri,journal.at("/items/0/create/semanticId").asText());
     assertEquals(request.toString(),journal.path("targetRequestId").textValue());
     var card=service().handle(actor,challenge,"get",null,null);
     verify(csv,times(3)).adoptionPermission(actor,analysis);

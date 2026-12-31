@@ -3388,7 +3388,7 @@ class RowCsvPersistenceTest {
   }
 
   @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(strings={"reject","confirm","renew","revoke","selection","request","dismiss","stop","release","expired"})
+  @org.junit.jupiter.params.provider.ValueSource(strings={"reject","confirm","renew","revoke","selection","request","dismiss","stop","release","expired","late","race"})
   void discoveryDeliveryCrashAndConcurrentDecisions(String scenario) throws Exception {
     exerciseDiscoveryDelivery(discoveryCard(false),CsvDiscoveryOffersTest.fixture(),scenario);
   }
@@ -3451,7 +3451,7 @@ class RowCsvPersistenceTest {
       assertThat(count("csv_discovery_offer")).isZero();
       return;
     }
-    if(!Set.of("request","dismiss","stop").contains(scenario)) {
+    if(!Set.of("request","dismiss","stop","late","race").contains(scenario)) {
       assertThatThrownBy(()->offersService().deliver(()->user,body)).isInstanceOf(RuntimeException.class);
       assertThat(count("csv_discovery_offer")).isZero();
       return;
@@ -3459,6 +3459,37 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"discoveryOffersEnabled",true);
     var lookup=body.deepCopy().retain("analysisId","practiceRef","batchId","commandKey").put("operation","PROPOSE")
         .put("requestHash",RowIntent.original("PROPOSE",body).digest());
+    if(Set.of("late","race").contains(scenario)) {
+      db.sql("update ouf_onboarding.approval_challenge set expires_at=now() where challenge_id=:c").param("c",challenge).update();
+      csv.read(user,id,scope.practiceRef());
+      var current=db.sql("select challenge_id from ouf_onboarding.csv_review where practice_id=:p order by review_version desc limit 1")
+          .param("p",scope.practiceRef()).query(UUID.class).single();
+      assertThat(current).isNotEqualTo(challenge);
+      Runnable reconcile=()->{
+        var reply=csv.reconcile(user,lookup);
+        assertThat(reply.has("contract")).isFalse();
+        assertThat(reply.path("status").asText()).isEqualTo("UNKNOWN");
+        assertThat(reply.get("requestHash")).isEqualTo(lookup.get("requestHash"));
+      };
+      Runnable late=()->assertThatThrownBy(()->offersService().deliver(()->user,body))
+          .isInstanceOfSatisfying(DomainFailure.class,e->assertThat(e.code()).isEqualTo("DISCOVERY_CARD_STALE"));
+      if("late".equals(scenario)) {
+        reconcile.run();
+        late.run();
+      } else try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+        var start=new CyclicBarrier(2);
+        var futures=pool.invokeAll(List.<Callable<Void>>of(
+            ()->{start.await(10,TimeUnit.SECONDS); reconcile.run(); return null;},
+            ()->{start.await(10,TimeUnit.SECONDS); late.run(); return null;}));
+        for(var future:futures) future.get();
+      }
+      reconcile.run();
+      verify(semantic,never()).discoveryProof(anyString(),any());
+      for(var table:List.of("csv_revision","csv_discovery_offer"))
+        assertThat(db.sql("select count(*) from ouf_onboarding."+table+" where practice_id=:p and command_key=:k")
+            .param("p",scope.practiceRef()).param("k",RowIntent.query(lookup).command()).query(Integer.class).single()).isZero();
+      return;
+    }
     assertThat(csv.reconcile(user,lookup)).isEqualTo(CsvDiscoveryOffers.unknown(RowIntent.query(lookup)));
     var receipt=offersService().deliver(()->user,body);
     assertThat(canonical(csv.reconcile(user,lookup))).isEqualTo(canonical(receipt));

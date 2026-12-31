@@ -72,7 +72,8 @@ record CsvDiscoveryDelivery(ObjectNode body, UUID practice, UUID challenge, UUID
     exact(offer,"requestId","candidateId","providerId","semanticId","assessRef","bindingHash","expiresAt","published");
     for(String k:List.of("requestId","candidateId","assessRef")) id(offer.get(k));
     require(offer.get("providerId").asText("").matches("[a-z][a-z0-9-]{0,31}"),BAD);
-    require(java.net.URI.create(text(offer.get("semanticId"),2048)).isAbsolute()
+    var iri=text(offer.get("semanticId"),2048);
+    require(iri.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<=2048 && java.net.URI.create(iri).isAbsolute()
         && offer.get("bindingHash").asText("").matches("[0-9a-f]{64}"),BAD);
     expiry(offer.get("expiresAt"));
     var pub=offer.get("published");
