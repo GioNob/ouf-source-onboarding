@@ -39,7 +39,7 @@ final class CsvVersionDestinations {
         && grants.authorizeActive(actor,resource,RowModelService.REVIEW,"COMMAND",Instant.now()).allowed();
   }
 
-  private static final String LISTED=VisibilityStore.PUBLICATION+"""
+  static final String LISTED=VisibilityStore.PUBLICATION+"""
       join ouf_onboarding.csv_review rv on rv.practice_id=p.practice_id and rv.challenge_id=x.challenge_id
       left join ouf_onboarding.csv_comparison j on j.practice_id=p.practice_id and j.revision=rv.revision
         and j.tenant_id=p.tenant_id and j.source_id=p.source_id

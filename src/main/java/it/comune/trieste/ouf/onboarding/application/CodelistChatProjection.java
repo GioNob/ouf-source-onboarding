@@ -171,6 +171,7 @@ public final class CodelistChatProjection {
         "executionProposalRequired","changesRequested","termVerificationPending","termVerificationWaiting",
         "ingestionCompatibilityObserved","provenancePublicationBlocked","parentVersionId","parentConfigurationHash",
         "publicationRef","canonicalType","outcomeReceiptRef","publishedDataUrl","visibilityUrl","closedByOther","publicColumns");
+    if(body.get("referenceReviewPending") instanceof Boolean pending) out.put("referenceReviewPending",pending);
     // CSV's executable configuration contains the private pin. Only THS uses it.
     if (input.has("profileHash") && input.has("revision")) out.remove("configurationHash");
     if (body.get("rowOutcome") instanceof RowCsvRowOutcome.Decision decision) {

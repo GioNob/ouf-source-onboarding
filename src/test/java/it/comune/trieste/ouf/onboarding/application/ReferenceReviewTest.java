@@ -10,6 +10,34 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 class ReferenceReviewTest {
+  @Test void chatExposesOnlyTheBoolean() {
+    var body=new LinkedHashMap<String,Object>();
+    body.put("version",7);
+    body.put("questions",List.of("private"));
+    var key="referenceReviewPending";
+    for(Object invalid:List.of("true",1,Map.of("ruleId","private"))) {
+      body.put(key,invalid);
+      assertEquals("{\"version\":7}",CodelistChatProjection.workflow(body).toString());
+    }
+    for(boolean value:List.of(false,true)) {
+      body.put(key,value);
+      assertEquals(JSON.createObjectNode().put("version",7).put(key,value),CodelistChatProjection.workflow(body));
+    }
+  }
+
+  @Test void onlyAutomaticUndecidedQuestions() {
+    var option=JSON.createObjectNode();
+    option.putObject("candidate").put("evidence","HUMAN_MAPPING");
+    assertFalse(ReferenceReview.pending("PROPOSED",List.of(option)));
+    var automatic=option.deepCopy();
+    automatic.withObject("/candidate").put("evidence","QUALIFIED_LABEL");
+    assertTrue(ReferenceReview.pending("PROPOSED",List.of(option,automatic)));
+    assertTrue(ReferenceReview.pending("PREVIEWED",List.of(automatic)));
+    for(String state:List.of("DELIVERED","REVOKED","NOT_A_REFERENCE","WAITING","PREPARING_DEFINITION"))
+      assertFalse(ReferenceReview.pending(state,List.of(automatic)));
+    assertFalse(ReferenceReview.pending("NEEDS_REVIEW",List.of(automatic.put("withdrawal",true))));
+  }
+
   private static ObjectNode binding() { return (ObjectNode)read(EVENT).get("binding"); }
   private static ReferenceReview.Card card(ObjectNode b) {
     return new ReferenceReview.Card(UUID.fromString(b.get("practiceRef").asText()),"t1",b.get("sourceId").asText(),

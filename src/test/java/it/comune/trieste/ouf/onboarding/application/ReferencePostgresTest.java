@@ -18,6 +18,18 @@ import org.springframework.test.util.ReflectionTestUtils;
 class ReferencePostgresTest extends RowCsvPracticeFixture {
   @org.junit.jupiter.api.AfterEach void resetExecution() {
     ReflectionTestUtils.setField(csv,"execution",configured);
+    ReflectionTestUtils.setField(csv,"referencesEnabled",false);
+  }
+
+  private ObjectNode[] reads(Practice p) {
+    var args=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("view","ROW_MODEL").put("batchId",p.batch());
+    args.set("unitProfileRef",p.open.get("unitProfileRef"));
+    return new ObjectNode[]{CodelistChatProjection.workflow(csv.read(p.user,p.id,p.scope.practiceRef())),
+        csv.row(p.user,p.scope,args)};
+  }
+
+  private void pending(Practice p,boolean expected) {
+    for(var read:reads(p)) assertEquals(JSON.getNodeFactory().booleanNode(expected),read.get("referenceReviewPending"));
   }
 
   @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
@@ -146,6 +158,9 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     assertTrue(review.list(reader,practice).path("items").isEmpty());
     assertThrows(SecurityException.class,()->review.decide(reader,practice,raw(fixture("decision"))));
     assertTrue(review.list(human,practice).path("items").isEmpty());
+    var original=reads(p);
+    ReflectionTestUtils.setField(csv,"referencesEnabled",true);
+    pending(p,false);
     available.set(true);
     if(!publish) {
       assertEquals("WAITING",review.list(human,practice).path("state").asText());
@@ -155,6 +170,30 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     if(!publish) assertEquals(130,scanned.get());
     assertTrue(semantic.drafts.isEmpty());
     assertEquals("PROPOSED",questions.at("/items/0/state").asText());
+    pending(p,true);
+    ReflectionTestUtils.setField(csv,"referencesEnabled",false);
+    var disabled=reads(p);
+    for(int i=0;i<original.length;i++) {
+      assertFalse(original[i].has("referenceReviewPending"));
+      assertArrayEquals(RowModelService.csvBytes(original[i]),RowModelService.csvBytes(disabled[i]));
+    }
+    ReflectionTestUtils.setField(csv,"referencesEnabled",true);
+    for(String change:List.of("tenant_id='other'","review_version=review_version-1","review_revision=review_revision+1",
+        "review_until=clock_timestamp()")) {
+      tx.executeWithoutResult(status->{
+        db.sql("update ouf_onboarding.csv_reference_work set "+change+" where practice_id=? and operation='DISCOVER'")
+            .param(practice).update();
+        pending(p,false);
+        status.setRollbackOnly();
+      });
+    }
+    pending(p,true);
+    available.set(false);
+    assertTrue(review.list(human,practice).path("items").isEmpty());
+    pending(p,false);
+    available.set(true);
+    questions=review.list(human,practice);
+    pending(p,true);
     var b=fixture("ReferenceLocalPreviewV1").put("expectedVersion",questions.path("expectedVersion").intValue())
         .put("revision",questions.path("revision").intValue()).put("ruleId",questions.at("/items/0/ruleId").asText())
         .put("optionId",questions.at("/items/0/options/0/optionId").asText());
@@ -229,6 +268,7 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     assertThrows(IllegalArgumentException.class,()->review.decide(human,practice,raw(second)));
     assertEquals("APPROVED",approved.get("state").asText());
     assertEquals(approved,review.decide(human,practice,raw(c)));
+    pending(p,false);
     assertThrows(IllegalArgumentException.class,()->review.decide(human,practice,raw(c.put("decision","REVOKE"))));
     new ReferenceDelivery(db,channel,signer,csv).drain();
     if(refused.get()) {
@@ -262,6 +302,7 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     assertEquals("DELIVERED",review.list(human,practice).at("/items/0/state").asText());
     available.set(false);
     var withdrawal=review.list(human,practice).at("/items/0/options/0");
+    pending(p,false);
     assertEquals("Revoca la regola",withdrawal.path("label").asText());
     var revoke=b.deepCopy().put("optionId",withdrawal.get("optionId").asText()).putNull("separator");
     revoke.putArray("placeholders");
@@ -270,6 +311,7 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     var withdrawalCommand=c.deepCopy().put("decision","REVOKE").put("commandKey",UUID.randomUUID().toString());
     withdrawalCommand.set("previewHash",checked.required("previewHash"));
     assertEquals("REVOKED",review.decide(human,practice,raw(withdrawalCommand),semantic).path("state").asText());
+    pending(p,false);
     // Deliver it here. The queue is shared, and the next case would otherwise send this event first.
     event.set(null);
     new ReferenceDelivery(db,channel,signer,csv).drain();

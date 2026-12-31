@@ -1096,6 +1096,7 @@ public class RowCsvPractice {
       if (current.phase()==Phase.STALE || current.phase()==Phase.REJECTED) throw stale();
       var csv=continuation(current);
       var out=rowStatus(current.batch(),csv);
+      if(referencesEnabled) out.put("referenceReviewPending",!withdrawn && referencePending(current));
       if (current.phase()==Phase.VERIFYING) return out;
       if (current.receipt()==null || !current.pin().get("catalog").equals(current.model().get("catalog"))
           || !current.source().equals(current.model().get("source")) || !RowDraft.basis(current.model()).equals(current.basis()))
@@ -2650,6 +2651,26 @@ public class RowCsvPractice {
 
   @Value("${ouf.onboarding.row-model.references-enabled:false}") private boolean referencesEnabled;
 
+  private boolean referencePending(Head h) {
+    if(h.withdrawn() || h.challenge()==null || h.model()==null) return false;
+    boolean published=h.phase()==Phase.APPROVED && "CONFIRMED".equals(h.challengeStatus());
+    if(!published && (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus()))) return false;
+    String active=published?"select 1 "+CsvVersionDestinations.LISTED+" and p.practice_id=:p":"""
+        select 1 where not exists(select from ouf_authorization.row_iam_revocation
+          where tenant_id=:t and source_id=:s and closes)
+        """;
+    var query=db.sql("""
+        select exists(select from ouf_onboarding.csv_reference_work
+          where practice_id=:p and operation='DISCOVER' and tenant_id=:t and source_id=:s
+            and state='DONE' and review_version=:v and review_revision=:r
+            and review_until>clock_timestamp() and cardinality(pending_rules)>0
+            and exists(
+        """+active+"))").param("p",h.id()).param("t",h.tenant()).param("s",h.sourceId())
+        .param("v",h.version()).param("r",h.revision());
+    if(published) query.param("i",h.issuer()).param("u",h.subject());
+    return query.query(Boolean.class).single();
+  }
+
   private long advanceCatalog(String tenant) {
     if(referencesEnabled) db.sql("insert into ouf_onboarding.csv_reference_wake(tenant_id) values(?)").param(tenant).update();
     return db.sql("""
@@ -2797,12 +2818,17 @@ public class RowCsvPractice {
 
   Map<String,Object> read(PrincipalContext actor,String source,UUID id) {
     var h=readable(actor,source,id);
-    if (h.withdrawn() || h.phase()==Phase.CURRENT) return progress(h);
+    if (h.withdrawn() || h.phase()==Phase.CURRENT) {
+      var result=progress(h);
+      if(referencesEnabled) result.put("referenceReviewPending",false);
+      return result;
+    }
     if (h.meaning()!=null) {
       mandate(h,h.batch());
       h=replaceExpired(h);
     }
     var out=new LinkedHashMap<>(progress(h));
+    if(referencesEnabled) out.put("referenceReviewPending",referencePending(h));
     var current=h;
     rowTotals(h).ifPresent(t->out.put(RowCsvRowOutcome.FIELD,t.decision(current)));
     refusedRows(h).ifPresent(r->{

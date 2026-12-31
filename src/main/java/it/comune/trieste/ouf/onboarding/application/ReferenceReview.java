@@ -356,6 +356,11 @@ public class ReferenceReview {
 
   public ObjectNode list(CsvHuman.Reviewer human,UUID practice) { return list(human,practice,null); }
 
+  static boolean pending(String state,List<ObjectNode> group) {
+    return Set.of("PROPOSED","PREVIEWED","WAITING_APPROVAL","NEEDS_REVIEW").contains(state)
+        && group.stream().anyMatch(o->!o.has("withdrawal") && !"HUMAN_MAPPING".equals(o.at("/candidate/evidence").asText()));
+  }
+
   public ObjectNode list(CsvHuman.Reviewer human,UUID practice,String cursor) {
     human.active();
     var card=practices.referenceCard(human.actor(),practice,false);
@@ -365,6 +370,7 @@ public class ReferenceReview {
     catch(IllegalArgumentException paused) { return questions(card,"NEEDS_REVIEW"); }
     try {
       var response=questions(card,"READY");
+      var pending=new HashSet<UUID>();
       var options=new ReferenceOptions(db,card,human);
       var groups=new LinkedHashMap<UUID,List<ObjectNode>>();
       for(var option:discovery(card,human,work).find())
@@ -409,13 +415,14 @@ public class ReferenceReview {
               and card_version=? and expires_at>clock_timestamp())
             """).param(practice).param(rule).param(card.version).query(Boolean.class).single()) state="PREVIEWED";
         item.put("state",state);
+        if(pending(state,group)) pending.add(rule);
         if("NEEDS_REVIEW".equals(state)) response.put("state",state);
       }
       human.active();
       same(card,practices.referenceCard(human.actor(),practice,false));
       var page=options.page(response,cursor);
       require(size(page)<=LIMIT,BAD);
-      work.done();
+      work.discovered(pending,options.firstExpiry());
       return page;
     } catch(RuntimeException failure) {
       if(work.failed(failure)>0) return questions(card,"WAITING");
@@ -667,6 +674,10 @@ public class ReferenceReview {
             .param("compat",revoke?prior.compatibility:compatibility(b,exam.def)).param("m",revoke?prior.model:skip?columnHash(now.model,b):modelHash(now.model,b,exam.def)).param("template",p.template)
             .param("preview",exam.hash).param("audit",audit).param("v",version).update();
         adopt(now,p.rule(),ref);
+        db.sql("""
+            update ouf_onboarding.csv_reference_work set pending_rules=array_remove(pending_rules,?)
+            where practice_id=? and operation='DISCOVER' and tenant_id=?
+            """).param(p.rule()).param(practice).param(now.tenant).update();
         if(!skip) {
           UUID event=UUID.randomUUID();
           var body=JSON.createObjectNode().put("eventId",event.toString()).put("action",action)

@@ -54,7 +54,7 @@ final class ReferenceWork {
         on conflict(practice_id,operation) do update set state='RUNNING',version=w.version+1,
           began=case when w.state='DONE' then excluded.began else w.began end,
           attempts=case when w.state='DONE' then 1 else least(w.attempts::bigint+1,2147483647) end,
-          due=excluded.due,fence=excluded.fence
+          due=excluded.due,fence=excluded.fence,pending_rules='{}',review_until=null
         where w.state='DONE' or w.state in ('WAITING','RUNNING') and w.due<=clock_timestamp()
         returning attempts
         """).param("t",card.tenant()).param("s",card.source()).query(Integer.class).optional().orElse(0);
@@ -75,6 +75,19 @@ final class ReferenceWork {
   void done() {
     require(sql("update ouf_onboarding.csv_reference_work set state='DONE',dependency=null,due=null,fence=null where "+VALID)
         .update()==1,CONFLICT);
+  }
+
+  // The snapshot cannot outlive the options issued during this discovery.
+  void discovered(Set<UUID> rules,java.time.OffsetDateTime until) {
+    require("DISCOVER".equals(operation),CONFLICT);
+    require(sql("""
+        update ouf_onboarding.csv_reference_work set state='DONE',dependency=null,due=null,fence=null,
+          review_version=:v,review_revision=:revision,review_until=:until,
+          pending_rules=cast(string_to_array(:rules,',') as uuid[])
+        where
+        """+VALID).param("v",card.version()).param("revision",card.revision())
+        .param("until",until,java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
+        .param("rules",String.join(",",rules.stream().map(UUID::toString).toList())).update()==1,CONFLICT);
   }
 
   static long backoff(int attempts) {

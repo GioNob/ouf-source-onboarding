@@ -16,6 +16,9 @@ final class ReferenceOptions {
   private final JdbcClient db;
   private final Card card;
   final String owner;
+  private OffsetDateTime firstExpiry;
+
+  OffsetDateTime firstExpiry() { return firstExpiry; }
   static final String INVALID="REFERENCE_CHOICE_INVALID", STALE="REFERENCE_CURSOR_STALE";
 
   ReferenceOptions(JdbcClient db,Card card,CsvHuman.Reviewer human) {
@@ -56,9 +59,13 @@ final class ReferenceOptions {
           (option_id,practice_id,rule_id,owner_hash,card_version,revision,configuration_hash,fingerprint,choice,expires_at)
         values(?,?,?,?,?,?,?,?,?,clock_timestamp()+interval '15 minutes')
         on conflict(practice_id,rule_id,owner_hash,fingerprint) do update set expires_at=excluded.expires_at
-        returning option_id
+        returning option_id,expires_at
         """).param(UUID.randomUUID()).param(card.id()).param(rule).param(owner).param(card.version()).param(card.revision())
-        .param(card.config()).param(fingerprint(option)).param(canonical(option)).query(UUID.class).single();
+        .param(card.config()).param(fingerprint(option)).param(canonical(option)).query((r,i)->{
+          var expiry=r.getObject(2,OffsetDateTime.class);
+          if(firstExpiry==null || expiry.isBefore(firstExpiry)) firstExpiry=expiry;
+          return r.getObject(1,UUID.class);
+        }).single();
     var c=option.get("candidate");
     String prefix="HUMAN_MAPPING".equals(c.path("evidence").asText())?"Questa colonna rimanda a un altro elenco · ":"";
     int half=(157-prefix.length())/2;
