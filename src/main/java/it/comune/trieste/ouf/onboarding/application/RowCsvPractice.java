@@ -1065,6 +1065,11 @@ public class RowCsvPractice {
         || !"PASS".equals(h.model().at("/result/status").textValue())) throw stale();
   }
 
+  ObjectNode current(CsvDiscoveryEvidence.Access access,CsvDiscoveryEvidence evidence) {
+    if(grants.active().isEmpty()) throw CsvDiscoveryEvidence.waiting(5);
+    return discovery(access.owner(),access.query(),null,evidence);
+  }
+
   /** One column of the current review. No mutation of the review, selection, version or model. */
   ObjectNode discovery(PrincipalContext actor,MeaningMetadata.Query query,CsvDiscoveryEligibility.Command cmd,
                        CsvDiscoveryEvidence evidence) {
@@ -1085,6 +1090,8 @@ public class RowCsvPractice {
     long epoch=catalogEpoch(h.tenant(),false);
     var scope=CsvDiscoveryEvidence.Scope.of(h.pin(),h.model(),h.terms(),h.challenge(),ordinal,configuration);
     var inputs=evidence.inputs(scope,h.model(),h.terms(),cmd,false);
+    if(query!=null && query.evidence()!=null && inputs.lexicon()==null)
+      throw new DomainFailure(org.springframework.http.HttpStatus.FORBIDDEN,"DISCOVERY_NOT_AUTHORIZED","DISCOVERY_NOT_AUTHORIZED");
     var selected=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
     var decision=evidence.guard(h.tenant(),"SCAN:"+id+":"+ordinal,()->CsvDiscoveryEligibility.classify(
         h.model(),ordinal,column.path("use").textValue(),h.warnings(),selected,inputs.lexicon(),inputs.confirmed(),

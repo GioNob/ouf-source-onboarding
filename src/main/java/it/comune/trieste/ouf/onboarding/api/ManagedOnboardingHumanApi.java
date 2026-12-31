@@ -168,7 +168,10 @@ public class ManagedOnboardingHumanApi {
 
   private ObjectNode review(ObjectNode card,PrincipalContext person,UUID id,HttpServletRequest request,ThsRetryAfter wait) {
     if (!card.path("configuration").isObject()) return card;
-    boolean complete=terms.verify(card,request.getHeader("Authorization"),wait);
+    boolean discovery=metadata!=null && metadata.discoveryEnabled() && card.has("meaningReview");
+    var labels=new TreeSet<String>();
+    boolean complete=discovery?terms.verify(card,request.getHeader("Authorization"),wait,labels)
+        :terms.verify(card,request.getHeader("Authorization"),wait);
     String status=card.path("status").asText();
     if (!id.toString().equals(card.path("challenge_id").asText())) return card;
     if (card.path("csvPractice").asBoolean() && Set.of("CREATED","EXPIRED").contains(status)) {
@@ -195,7 +198,8 @@ public class ManagedOnboardingHumanApi {
     }
     if (complete && "CREATED".equals(status)) {
       if(metadata!=null && card.path("csvPractice").asBoolean()) {
-        metadata.remember(person,id,card);
+        if(discovery) metadata.remember(person,id,card,labels);
+        else metadata.remember(person,id,card);
         metadata.discoveryChoices(person,id,card);
       }
       var contents=json.createObjectNode().put("tenant",person.tenantId()).put("issuer",person.issuer())

@@ -36,7 +36,11 @@ final class ReviewTermsReader {
   }
 
   boolean verify(ObjectNode card,String authorization,ThsRetryAfter wait) {
-    var terms=new PublishedReviewTerms(card);
+    return verify(card,authorization,wait,null);
+  }
+
+  boolean verify(ObjectNode card,String authorization,ThsRetryAfter wait,java.util.Set<String> discovery) {
+    var terms=new PublishedReviewTerms(card,discovery);
     read(terms.batches(),authorization,System.nanoTime()+OwnerWindow.nested(TIMEOUT,25).toNanos(),terms::read,wait);
     return terms.attachTo(card);
   }

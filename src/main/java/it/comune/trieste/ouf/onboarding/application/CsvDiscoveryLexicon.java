@@ -5,9 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.*;
 
-/** Owner-approved subset of one verified class revision. A rule is an exact local lookup,
- * never a tokenizer for headings. Only entries can supply outbound strings. */
-record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,Map<String,Rule> rules) {
+/** Only entries can supply outbound strings. An exact owner rule takes precedence over similarity. */
+record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,Map<String,Rule> rules,
+                           Map<UUID,String> published) {
   static final String INVALID="DISCOVERY_LEXICON_INVALID";
   record Entry(UUID id,List<String> meaning,List<String> classes,Set<String> comparisons) {}
   enum Kind { DECIMAL, CLOSED, RESTRICTED }
@@ -21,18 +21,79 @@ record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,
     }
   }
 
+  static CsvDiscoveryLexicon published(String version,String catalogHash,String turtle,CsvDiscoveryLexicon overlay) {
+    return published(version,catalogHash,turtle,overlay,List.of());
+  }
+
+  static CsvDiscoveryLexicon published(String version,String catalogHash,String turtle,CsvDiscoveryLexicon overlay,
+                                       Collection<String> verified) {
+    var labels=new TreeSet<>(CsvPublishedLabels.read(turtle));
+    if(labels.isEmpty()) labels.addAll(verified);
+    var entries=new HashMap<UUID,Entry>();
+    var keys=new HashMap<UUID,String>();
+    if(overlay!=null) entries.putAll(overlay.entries());
+    var digest=hash(JSON.createArrayNode().add(catalogHash).add(overlay==null?null:overlay.digest())
+        .add(JSON.<JsonNode>valueToTree(labels)));
+    for(String label:labels) {
+      String term=MeaningMetadata.normalize(label.strip().replaceAll(" +","_"));
+      if(term==null || RowCsvAccess.warning(term,Collections.emptyIterator())!=null
+          || RowCsvAccess.NAME.matcher(term.replace('_',' ')).matches()) continue;
+      String key=MeaningMetadata.fold(term);
+      if(!key.matches("[a-z]{2,32}(?:_[a-z]{2,32}){0,2}")) continue;
+      UUID id=UUID.nameUUIDFromBytes((digest+":"+term).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      var words=new HashSet<String>();
+      words.add(key);
+      words.add(key.replace("_",""));
+      for(String part:key.split("_")) compare(words,part);
+      require(entries.put(id,new Entry(id,List.of(term),List.of(),Set.copyOf(words)))==null,INVALID);
+      keys.put(id,key);
+    }
+    return new CsvDiscoveryLexicon(version,digest,Map.copyOf(entries),overlay==null?Map.of():overlay.rules(),Map.copyOf(keys));
+  }
+
+  List<UUID> candidates(String heading) {
+    var rule=rules.get(heading);
+    if(rule!=null) return rule.entries();
+    if(heading.length()>128) return List.of();
+    String key=MeaningMetadata.fold(heading.replaceAll("(\\p{Ll})(\\p{Lu})","$1 $2")).replaceAll("[^a-z]+","_");
+    record Match(UUID id,int score) {}
+    return published.entrySet().stream().map(e->new Match(e.getKey(),score(key,e.getValue())))
+        .filter(m->m.score()>0).sorted(Comparator.comparingInt(Match::score).reversed().thenComparing(Match::id))
+        .limit(3).map(Match::id).toList();
+  }
+
+  private static int score(String heading,String label) {
+    if(heading.equals(label)) return 101;
+    if(label.length()>=4 && ("_"+heading+"_").contains("_"+label+"_")) return 90;
+    int common=0;
+    while(common<Math.min(heading.length(),label.length()) && heading.charAt(common)==label.charAt(common)) common++;
+    int similarity=100*common/Math.max(heading.length(),label.length());
+    if(common<4 || similarity<75) return 0;
+    return common==Math.min(heading.length(),label.length())?similarity:similarity-10;
+  }
+
   ObjectNode choices(JsonNode columns,JsonNode warnings) {
+    return choices(columns,warnings,JSON.createObjectNode());
+  }
+
+  ObjectNode choices(JsonNode columns,JsonNode warnings,ObjectNode local) {
     var out=JSON.createObjectNode().put("lexiconVersion",version);
     var list=out.putArray("columns");
     var options=out.putObject("entries");
     for(var col:columns) {
       String name=col.path("title").asText();
       var rule=rules.get(name);
-      if(rule==null || rule.kind()==Kind.RESTRICTED || rule.automatic()!=null || warnings.has(name)
+      if(rule!=null && (rule.kind()==Kind.RESTRICTED || rule.automatic()!=null) || warnings.has(name)
+          || RowCsvAccess.warning(RowCsvSignals.plain(name),Collections.emptyIterator())!=null
           || !"VALUE".equals(col.path("use").asText()) || col.hasNonNull("choice") && !col.at("/choice/open").asBoolean())
         continue;
+      var candidates=candidates(name);
+      if(candidates.isEmpty()) {
+        local.put(col.required("ordinal").asText(),"Nessuna etichetta simile nel catalogo pubblicato. Ricerca solo locale.");
+        continue;
+      }
       var ids=list.addObject().put("ordinal",col.required("ordinal").intValue()).putArray("lexiconEntryIds");
-      for(var id:rule.entries()) {
+      for(var id:candidates) {
         ids.add(id.toString());
         options.set(id.toString(),JSON.valueToTree(entries.get(id).meaning()));
       }
@@ -82,7 +143,12 @@ record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,
           && ids.isEmpty()==(kind==Kind.RESTRICTED),INVALID);
       require(rules.put(heading,new Rule(kind,Set.copyOf(values),List.copyOf(ids),auto))==null,INVALID);
     }
-    return new CsvDiscoveryLexicon(version,hash(doc),Map.copyOf(entries),Map.copyOf(rules));
+    return new CsvDiscoveryLexicon(version,hash(doc),Map.copyOf(entries),Map.copyOf(rules),Map.of());
+  }
+
+  private static void compare(Set<String> words,String part) {
+    words.add(part);
+    for(int n=4;n<part.length();n++) words.add(part.substring(0,n));
   }
 
   // The installation supplies the complete search alternatives for each component
@@ -103,10 +169,7 @@ record CsvDiscoveryLexicon(String version,String digest,Map<UUID,Entry> entries,
         var variants=forms.path(part);
         require(++count<=3 && part.matches("[a-z]{2,32}") && variants.isArray()
             && !variants.isEmpty() && variants.size()<=64,INVALID);
-        words.add(part);
-        // Every prefix actually used by the Italian query stemmer retains at least four letters.
-        // Compare the conservative superset, including on installations with a shorter synonym table.
-        for(int n=4;n<part.length();n++) words.add(part.substring(0,n));
+        compare(words,part);
         for(var variant:variants) {
           require(variant.isTextual() && variant.asText().matches("[a-z]{2,32}"),INVALID);
           words.add(variant.asText());

@@ -237,6 +237,37 @@ public class RowModelApi {
     return meaning(request,read(request,65536),true);
   }
 
+  @RestController
+  @ConditionalOnProperty(name={"ouf.onboarding.row-model.enabled","ouf.onboarding.row-model.v2-enabled",
+      "ouf.onboarding.row-model.meaning-metadata-enabled","ouf.onboarding.row-model.discovery-v2-enabled"},havingValue="true")
+  static class AuthorityChannel {
+    private final RowModelApi api;
+
+    AuthorityChannel(RowModelApi api) { this.api=api; }
+
+    @PostMapping(value=PATH+"/meaning-metadata/current",consumes=MediaType.APPLICATION_JSON_VALUE,
+        produces=MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> current(HttpServletRequest request) throws IOException {
+      return api.currentMeaning(request);
+    }
+  }
+
+  ResponseEntity<?> currentMeaning(HttpServletRequest request) throws IOException {
+    if(metadata==null || !metadata.discoveryEnabled()) return ResponseEntity.notFound().build();
+    try {
+      if(request.getQueryString()!=null || !(PATH+"/meaning-metadata/current").equals(request.getRequestURI()))
+        throw new SecurityException();
+      privateHeaders(request);
+      var service=csvActor(request,MeaningMetadata.VERIFY);
+      var args=RowModelService.request(read(request,4096));
+      var response=OwnerWindow.csv(request).call(()->csvResponse(metadata.current(service,args)));
+      if(!service.equals(csvActor(request,MeaningMetadata.VERIFY))) throw new SecurityException();
+      return response;
+    } catch(RuntimeException failure) {
+      return discoveryError(failure,null,false);
+    }
+  }
+
   private ResponseEntity<?> meaning(HttpServletRequest request,byte[] raw,boolean verification) {
     boolean discovery=false;
     String operation=null;
@@ -272,7 +303,9 @@ public class RowModelApi {
         && (f.status()==HttpStatus.FORBIDDEN || f.status()==HttpStatus.UNAUTHORIZED);
     boolean conflict=failure instanceof DomainFailure f && "IDEMPOTENCY_KEY_REUSE".equals(f.code());
     boolean malformed=failure instanceof IllegalArgumentException;
-    if(!denied && !malformed && !conflict && (delay!=null || RowRetry.interruptedTransport(failure))) {
+    boolean temporary=failure instanceof DomainFailure f && RowRetry.temporary(f.status().value())
+        && !Boolean.FALSE.equals(f.properties().get("retryable"));
+    if(!denied && !malformed && !conflict && (delay!=null || temporary || RowRetry.interruptedTransport(failure))) {
       long seconds=Math.max(5,ThsRetryAfter.seconds(delay));
       out.put("status","WAITING").put("code","MEANING_VERIFICATION_UNAVAILABLE")
           .put("retryable",true).put("retryAfterSeconds",seconds);

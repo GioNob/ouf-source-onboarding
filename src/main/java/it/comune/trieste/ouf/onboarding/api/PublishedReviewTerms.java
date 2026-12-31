@@ -29,7 +29,12 @@ final class PublishedReviewTerms {
     };
   }
 
-  PublishedReviewTerms(ObjectNode card){
+  private final Set<String> discovery;
+
+  PublishedReviewTerms(ObjectNode card) { this(card,null); }
+
+  PublishedReviewTerms(ObjectNode card,Set<String> discovery) {
+    this.discovery=discovery;
     verified=card.objectNode();
     var config=card.path("configuration");
     var mapping=config.path("semanticMapping");
@@ -116,6 +121,12 @@ final class PublishedReviewTerms {
         verified.remove(iri);
         issues.put(iri,Issue.TYPE_MISMATCH);
         continue;
+      }
+      if(discovery!=null && Set.of("CLASS","PROPERTY").contains(text(term,"artifactType"))) {
+        for(String language:List.of("it","en")) {
+          var label=text(term.path("label"),language);
+          if(!label.isEmpty() && label.length()<=64) discovery.add(label);
+        }
       }
       var publisher=text(term,"publisher");
       entry.put("publisher",publisher.isBlank()?text(term,"authority_ref"):publisher);

@@ -10,6 +10,33 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 
 class RowCsvTermsTest {
+  @Test void discoveryReadsOnlyVerifiedBilingualLabelsWithoutChangingTheReview() throws Exception {
+    var model=vector.at("/rounds/0/callback/model");
+    var selection=new RowCsvTerms(model,vector.get("pin"));
+    var card=json.createObjectNode().put("csvPractice",true);
+    card.set("configuration",selection.configuration(vector.withObject("/terms")));
+    var registry=json.createObjectNode();
+    registry.putArray("missing");
+    var terms=registry.putArray("terms");
+    var word=UUID.randomUUID().toString().substring(0,8).replaceAll("[0-9]","z");
+    for(var binding:card.at("/configuration/semanticReferenceBindings")) {
+      var term=binding.<ObjectNode>deepCopy().put("status","ACTIVE");
+      term.putObject("label").put("it",word).put("en",word+"x").put("fr",word+"y");
+      term.putObject("description").put("it",word+"z");
+      terms.add(term);
+    }
+    var original=new PublishedReviewTerms(card);
+    original.read(registry,original.batches().getFirst());
+    assertThat(original.attachTo(card)).isTrue();
+    var bytes=json.writeValueAsBytes(card);
+    var labels=new TreeSet<String>();
+    var enabled=new PublishedReviewTerms(card,labels);
+    enabled.read(registry,enabled.batches().getFirst());
+    assertThat(enabled.attachTo(card)).isTrue();
+    assertThat(json.writeValueAsBytes(card)).isEqualTo(bytes);
+    assertThat(labels).containsExactly(word,word+"x");
+  }
+
   @Test void verifiedVocabularyDoesNotBlockTheThsCard() throws Exception {
     var fixture=new RowCsvSemanticFixture();
     var messages=fixture.messages(true,true);
