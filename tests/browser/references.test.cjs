@@ -39,6 +39,65 @@ class Element {
 const document={createElement:tag=>new Element(tag)};
 const response=data=>({ok:true,status:200,headers:{get:()=>null},json:async()=>data});
 
+test('D8 la scheda riaperta offre solo la ripresa decisa dal server',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main'),sent=[];
+  const item=data.items[0];
+  item.state='WAITING_APPROVAL';
+  item.options[0].label='Riprendi la decisione';
+  item.options[0].requiresPublication=true;
+  let reloads=0;
+  const context={document,crypto:{randomUUID:()=>command.commandKey},location:{reload(){reloads++;}},
+    ThsSession:{read:async()=>response(data),temporary:()=>false,fetch:async(url,request)=>{
+      sent.push([url,JSON.parse(request.body)]);
+      return {status:202};
+    }}};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  assert.equal(root.find('Prepara la relazione'),undefined);
+  assert.equal(root.find('Mostra gli esempi'),undefined);
+  await root.find('Riprendi la decisione').onclick();
+  assert.equal(reloads,1);
+  assert.ok(sent[0][0].endsWith('/prepare'));
+  assert.equal(sent[0][1].contract,'ReferencePrepareV1');
+  assert.equal(sent[0][1].optionId,item.options[0].optionId);
+  assert.equal(sent[0][1].decision,undefined);
+});
+
+test('D15 recupera la ricevuta dopo la scadenza senza rileggere il gruppo',async()=>{
+  const nodes=Object.fromEntries(['items','actions','status','title'].map(id=>[id,new Element('div')]));
+  nodes.items.querySelector=tag=>nodes.items.all().find(n=>n.tag===tag);
+  let reads=0, expire, fenced=false;
+  const sent=[];
+  const context={document:{...document,getElementById:id=>nodes[id]},history:{replaceState(){}},location:{search:''},
+    URLSearchParams,crypto:{randomUUID:()=>command.commandKey},setTimeout(fn){expire=fn;},
+    ThsSession:{monitor(){},turn(){},temporary:()=>false,read:async(url,settings)=>{
+      if(++reads>1) {
+        if(url!=='api/page' || !settings.afterWrite) return {ok:false,status:409};
+        fenced=false;
+        return response({...page,listId:'fresh',items:[]});
+      }
+      return response({...page,expiresAt:'2099-12-30T09:00:00Z'});
+    },fetch:async(url,request)=>{
+      sent.push(JSON.parse(request.body));
+      if(fenced) throw new Error('THS richiede una lettura autenticata');
+      if(sent.length===1) { fenced=true; throw new TypeError(); }
+      return response({commandKey:command.commandKey,groupId:command.groupId,version:2,state:'DECIDED',affected:3});
+    }}};
+  vm.runInNewContext(code('reference-doubts'),context);
+  await new Promise(resolve=>setImmediate(resolve));
+  const [select,reason]=nodes.items.all().filter(n=>n.tag==='select');
+  select.value=command.optionId;
+  select.onchange();
+  reason.value=command.reason;
+  await nodes.items.find('Conferma per il gruppo').onclick();
+  expire();
+  assert.equal(reads,1);
+  await nodes.actions.find('Recupera la ricevuta').onclick();
+  assert.deepEqual(sent,[command,command]);
+  assert.equal(reads,2);
+  assert.match(nodes.status.textContent,/3 righe/);
+});
+
 test('Anteprima privata, correzione, nuova impronta e conferma della sola regola',async()=>{
   const root=new Element('article'), sent=[];
   const data=fixture('ReferenceQuestionsV1');

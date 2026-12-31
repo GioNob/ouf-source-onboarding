@@ -71,6 +71,89 @@ final class ReferencePreparation {
     }
   }
 
+  // Semantic returns rejected relationships to DRAFT. Revalidate the very
+  // same revision under a new command series and batch. The stable context
+  // lets Semantic attach its supersedes evidence for CHANGES_REQUESTED.
+  static void successor(ObjectNode initial,ObjectNode previous,RowCsvTermCommands.Gateway remote) {
+    var outcome=previous.path("outcome");
+    require(Set.of("REJECTED","CHANGES_REQUESTED").contains(outcome.path("decision").asText())
+        && previous.at("/items/0/create").equals(initial.at("/items/0/create")),CHANGED);
+    var item=initial.withObject("/items/0");
+    for(String field:List.of("revisionId","artifactId","created"))
+      item.set(field,previous.required("items").get(0).required(field));
+    initial.set("reviewContextRef",previous.required("reviewContextRef"));
+    initial.set("maxItems",previous.required("maxItems"));
+    // The CREATE observation can still be REJECTED. The decided batch
+    // provides the exact post-decision row version, scoped to this proposer.
+    var page=RowCsvTermCommands.readPages(remote,initial.required("reviewContextRef").asText(),
+        outcome.required("reviewBatchId").asText(),"DECIDED","csv1:"+initial.get("planId").asText()+":previous:",
+        null,part->require(part.path("itemCount").asInt()==1 && part.path("items").size()==1
+            && !part.hasNonNull("nextItemsOffset"),CHANGED));
+    var row=page.requiredAt("/items/0");
+    require(item.get("revisionId").equals(row.path("revisionId"))
+        && outcome.get("decision").equals(row.path("itemState"))
+        && outcome.get("decision").equals(row.at("/reviewFeedback/decision"))
+        && Objects.equals(outcome.path("comment").textValue(),row.at("/reviewFeedback/comment").textValue())
+        && row.path("rowVersion").isIntegralNumber() && row.path("rowVersion").canConvertToLong()
+        && row.path("rowVersion").longValue()>previous.at("/items/0/rowVersion").longValue(),CHANGED);
+    item.set("initialVersion",row.get("rowVersion"));
+    initial.set("previousReview",outcome);
+  }
+
+  private void close(Plan p,JsonNode observed,ReferenceWork work) {
+    var doc=p.doc;
+    require(doc.required("hash").equals(observed.path("target_content_hash")),CHANGED);
+    var check=doc.deepCopy();
+    if(RowCsvTermPlan.state(check)==READY)
+      RowCsvTermCommands.decide(check,JSON.createObjectNode().put("decision","APPROVED").put("refresh",true)
+          .put("expectedContentHash",check.required("hash").asText()));
+    // Validate the entire submitted manifest, including revision and position.
+    // The boolean only denotes a match with *our* submitted approval.
+    RowCsvTermCommands.card(check,observed,true,Instant.now());
+    var item=observed.requiredAt("/items/0");
+    var outcome=doc.putObject("outcome").put("cardDigest",hash(observed));
+    outcome.set("reviewBatchId",doc.required("batch"));
+    outcome.set("decision",item.required("decision"));
+    if(item.hasNonNull("comment")) outcome.set("comment",item.get("comment"));
+    if(RowCsvTermPlan.state(doc)!=CANCELLED) RowCsvTermPlan.move(doc,CANCELLED);
+    work.check();
+    require(db.sql("""
+        update ouf_onboarding.csv_reference_preparation set completed=true,version=version+1,document=?
+        where option_id=? and version=? and not completed
+          and exists(select from ouf_onboarding.csv_reference_work where fence=? and due>clock_timestamp() for update)
+        """).param(canonical(doc)).param(p.option).param(p.version).param(work.fence()).update()==1,CONFLICT);
+    throw new IllegalArgumentException(CHANGED);
+  }
+
+  private void refresh(Plan p,RowCsvTermCommands.Gateway remote,ReferenceWork work) {
+    if(RowCsvTermPlan.state(p.doc)!=READY && RowCsvTermPlan.state(p.doc)!=CANCELLED) return;
+    work.dependency="SEMANTIC";
+    work.check();
+    var observed=remote.card(p.doc.required("batch").asText());
+    require(p.doc.get("batch").equals(observed.path("challenge_id"))
+        && "REVIEW_BATCH".equals(observed.path("kind").asText()),CHANGED);
+    switch(observed.path("status").asText()) {
+      case "DECIDED" -> close(p,observed,work);
+      case "EXPIRED" -> RowCsvTermCommands.renew(p.doc);
+      case "OPEN" -> {
+        if(!Instant.now().isBefore(Instant.parse(observed.required("expires_at").asText())))
+          RowCsvTermCommands.renew(p.doc);
+        else RowCsvTermCommands.card(p.doc,observed,false,Instant.now());
+      }
+      default -> throw new IllegalArgumentException(CHANGED);
+    }
+  }
+
+  static String description(JsonNode plan) {
+    var review=plan.path("previousReview");
+    if(review.isMissingNode()) return "Questa relazione potrà essere usata anche per altri elenchi dello stesso tipo.";
+    String prefix="REJECTED".equals(review.path("decision").asText())?"Rifiuto. ":"Modifiche. ";
+    var comment=java.text.Normalizer.normalize(review.path("comment").asText(""),java.text.Normalizer.Form.NFC)
+        .replaceAll("[\\p{Cc}\\p{Cf}]"," ").strip();
+    String text=(prefix+comment).strip();
+    return text.codePointCount(0,text.length())<=512?text:text.substring(0,text.offsetByCodePoints(0,511))+"…";
+  }
+
   private Plan load(UUID option) {
     return db.sql("select document,version from ouf_onboarding.csv_reference_preparation where option_id=? and not completed")
         .param(option).query((r,i)->new Plan(option,parseFile(r.getString(1)),r.getLong(2))).optional().orElse(null);
@@ -112,12 +195,21 @@ final class ReferencePreparation {
     var uuid=id(selector.get("optionId").asText());
     require(!db.sql("""
         select exists(select from ouf_onboarding.csv_reference_preparation
-          where tenant_id=? and command_key=? and command_hash<>?)
+          where tenant_id=? and command_key=? and (command_hash<>? or completed))
         """).param(card.tenant()).param(id(selector.get("commandKey").asText())).param(hash(selector))
         .query(Boolean.class).single(),"IDEMPOTENCY_CONFLICT");
     var p=load(uuid);
     var initial=RowCsvTermPlan.reference(option.get("candidate"),namespace,owner,authority);
+    work.dependency="SEMANTIC";
     if(p==null) {
+      var last=db.sql("""
+          select document from ouf_onboarding.csv_reference_preparation
+          where tenant_id=? and semantic_id=? and completed order by preparation_no desc limit 1
+          """).param(card.tenant()).param(initial.at("/items/0/create/semanticId").asText())
+          .query(String.class).optional().map(RowJson::parseFile);
+      last.filter(doc->Set.of("CHANGES_REQUESTED","REJECTED").contains(doc.at("/outcome/decision").asText()))
+          .ifPresent(doc->successor(initial,doc,remote));
+      work.check();
       db.sql("""
           insert into ouf_onboarding.csv_reference_preparation(option_id,tenant_id,semantic_id,command_key,command_hash,document)
           values(?,?,?,?,?,?) on conflict do nothing
@@ -133,8 +225,7 @@ final class ReferencePreparation {
               ()->new IllegalArgumentException(CONFLICT));
       if(!uuid.equals(existing.option)) {
         require(!existing.doc.has("intent") && initial.at("/items/0/create").equals(existing.doc.at("/items/0/create")),CONFLICT);
-        if(RowCsvTermPlan.state(existing.doc)==READY && Instant.now().isBefore(Instant.parse(existing.doc.path("expiresAt").asText())))
-          RowCsvTermCommands.card(existing.doc,remote.card(existing.doc.required("batch").asText()),false,Instant.now());
+        refresh(existing,remote,work);
         work.check();
         require(db.sql("""
             update ouf_onboarding.csv_reference_preparation p set option_id=:newId,version=version+1
@@ -149,9 +240,7 @@ final class ReferencePreparation {
     }
     require(p!=null && initial.at("/items/0/create").equals(p.doc.at("/items/0/create")),CONFLICT);
     var plan=p;
-    work.dependency="SEMANTIC";
-    if(RowCsvTermPlan.state(plan.doc)==READY && !Instant.now().isBefore(Instant.parse(plan.doc.path("expiresAt").asText())))
-      RowCsvTermCommands.renew(plan.doc);
+    refresh(plan,remote,work);
     for(int n=0;n<6 && RowCsvTermPlan.state(plan.doc)==PREPARING;n++) {
       require(!plan.doc.path("pendingDuplicate").asBoolean() && !plan.doc.has("publishedDuplicates"),CONFLICT);
       authorize(human,card,false);
@@ -175,7 +264,8 @@ final class ReferencePreparation {
       plan.save(work);
       require(!plan.doc.path("pendingDuplicate").asBoolean() && !plan.doc.has("publishedDuplicates"),CONFLICT);
     }
-    require(RowCsvTermPlan.state(plan.doc)==READY && !plan.doc.has("intent"),CONFLICT);
+    require(RowCsvTermPlan.state(plan.doc)==READY && !plan.doc.has("intent")
+        && !plan.doc.required("batch").equals(plan.doc.at("/previousReview/reviewBatchId")),CONFLICT);
     return response(selector,"READY",plan.doc);
   }
 
@@ -188,18 +278,58 @@ final class ReferencePreparation {
     return p.doc;
   }
 
-  // A submitted decision has its own lifecycle, independent of preview TTL.
-  // Never send a new decision from this path.
-  ObjectNode submitted(Card card,ObjectNode command,String owner) {
+  // Only authenticated owners may see an opaque continuation. Even another
+  // session with a different grant snapshot must not overwrite this preview.
+  static Map<UUID,ObjectNode> interrupted(JdbcClient db,Card card,String owner) {
+    var plans=new LinkedHashMap<UUID,ObjectNode>();
+    db.sql("""
+        select o.rule_id,p.document,o.choice,p.intent_hash from ouf_onboarding.csv_reference_preparation p
+          join ouf_onboarding.csv_reference_option o using(option_id)
+        where p.tenant_id=? and o.practice_id=? and o.owner_hash=? and p.intent_key is not null and not p.completed
+        order by p.preparation_no
+        """).param(card.tenant()).param(card.id()).param(owner).query((r,i)->{
+          var plan=parseFile(r.getString(2));
+          require(hash(plan.required("intent")).equals(r.getString(4)),CONFLICT);
+          var option=parseFile(r.getString(3));
+          option.set("recovery",plan.required("intent").required("commandKey"));
+          plans.put(r.getObject(1,UUID.class),option);
+          return true;
+        }).list();
+    return plans;
+  }
+
+  void available(Card card,UUID rule) {
+    require(!db.sql("""
+        select exists(select from ouf_onboarding.csv_reference_preparation p
+          join ouf_onboarding.csv_reference_option o using(option_id)
+          join ouf_onboarding.csv_practice c using(practice_id)
+          where p.tenant_id=? and c.source_id=? and o.rule_id=? and p.intent_key is not null and not p.completed)
+        """).param(card.tenant()).param(card.source()).param(rule).query(Boolean.class).single(),CONFLICT);
+  }
+
+  private ObjectNode frozen(Card card,UUID key,String owner) {
     return db.sql("""
         select p.document,p.intent_hash from ouf_onboarding.csv_reference_preparation p
         join ouf_onboarding.csv_reference_option o using(option_id)
         where p.tenant_id=? and p.intent_key=? and o.practice_id=? and o.owner_hash=? and not p.completed
-        """).param(card.tenant()).param(id(command.get("commandKey").asText())).param(card.id()).param(owner)
-        .query((r,i)->{
-          require(hash(command).equals(r.getString(2)),"IDEMPOTENCY_CONFLICT");
-          return parseFile(r.getString(1));
-        }).optional().filter(doc->doc.has("sent")).orElse(null);
+        """).param(card.tenant()).param(key).param(card.id()).param(owner).query((r,i)->{
+          var plan=parseFile(r.getString(1));
+          require(hash(plan.required("intent")).equals(r.getString(2))
+              && key.toString().equals(plan.at("/intent/commandKey").asText()),CONFLICT);
+          return plan;
+        }).optional().orElse(null);
+  }
+
+  ObjectNode recover(Card card,UUID key,String owner) {
+    var plan=frozen(card,key,owner);
+    require(plan!=null,CHANGED);
+    return plan.required("intent").deepCopy();
+  }
+
+  ObjectNode submitted(Card card,ObjectNode command,String owner) {
+    var plan=frozen(card,id(command.get("commandKey").asText()),owner);
+    require(plan==null || command.equals(plan.get("intent")),"IDEMPOTENCY_CONFLICT");
+    return plan;
   }
 
   /** Freeze command and examined binding before the first HUMAN mutation. A restart reads the batch first. */
@@ -214,7 +344,10 @@ final class ReferencePreparation {
           where tenant_id=? and intent_key=? and intent_hash<>?)
         """).param(card.tenant()).param(id(command.get("commandKey").asText())).param(hash(command))
         .query(Boolean.class).single(),"IDEMPOTENCY_CONFLICT");
+    if(RowCsvTermPlan.state(p.doc)==CANCELLED) refresh(p,remote,work);
     if(RowCsvTermPlan.state(p.doc)==READY) {
+      refresh(p,remote,work);
+      require(RowCsvTermPlan.state(p.doc)==READY,CHANGED);
       RowCsvTermCommands.decide(p.doc,JSON.createObjectNode().put("decision","APPROVED").put("refresh",true)
           .put("expectedContentHash",p.doc.required("hash").asText()));
       p.doc.set("intent",command);
@@ -224,7 +357,11 @@ final class ReferencePreparation {
     }
     require(command.equals(p.doc.get("intent")) && canonical(binding).equals(canonical(p.doc.required("examined"))),CONFLICT);
     if(RowCsvTermPlan.state(p.doc)==PUBLISHING) {
+      // Reconcile an old card, but never send its choice on a different revision.
+      if(command.required("expectedVersion").longValue()!=card.version() || command.required("revision").intValue()!=card.revision())
+        p.doc.put("stale",true);
       RowCsvTermCommands.step(p.doc,remote,doc->{authorize(human,card,true); p.save(work);});
+      if(RowCsvTermPlan.state(p.doc)==CANCELLED) close(p,remote.card(p.doc.required("batch").asText()),work);
       if(RowCsvTermPlan.state(p.doc)==READY || RowCsvTermPlan.state(p.doc)==PREPARING)
         p.doc.remove(List.of("intent","examined","preview"));
       p.save(work);

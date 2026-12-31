@@ -63,12 +63,96 @@ final class ReferenceDelivery {
               where x.tenant_id=d.tenant_id and f.fence is not null and f.due>clock_timestamp())
           order by q.due,q.event_id limit 1 for update of q skip locked
         )
-        update ouf_onboarding.csv_reference_delivery q set fence=:f,attempts=least(q.attempts::bigint+1,2147483647),state='WAITING',
-          lookup_required=true,due=clock_timestamp()+interval '90 seconds'
+        update ouf_onboarding.csv_reference_delivery q set fence=:f,state='WAITING',
+          due=clock_timestamp()+interval '90 seconds'
         from next where next.event_id=q.event_id
         returning q.event_id,q.fence,q.body,q.body_hash,q.attempts,next.lookup_required
         """).param("f",UUID.randomUUID()).query((r,i)->new Claim(r.getObject(1,UUID.class),r.getObject(2,UUID.class),
-            r.getString(3),r.getString(4),r.getInt(5),r.getBoolean(6))).optional();
+            r.getString(3),r.getString(4),r.getInt(5)+1,r.getBoolean(6))).optional();
+  }
+
+  enum Publication {
+    IN_REVIEW, PROMOTING, VISIBLE, REJECTED, WITHDRAWN, REPLACED, CHANGED, EXHAUSTED
+  }
+
+  private Publication publication(Claim claim,ObjectNode event) {
+    var b=event.required("binding");
+    return db.sql("""
+        select case
+          when t.phase='REJECTED' then 'REJECTED'
+          when v.state='REVOKED' or s.status='DISABLED' or ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)<>0
+            or exists(select from ouf_onboarding.csv_visibility z where z.tenant_id=p.tenant_id
+              and z.source_id=p.source_id and z.journal->'state'->>'withdrawn'='true')
+            or exists(select from ouf_authorization.row_iam_revocation r
+              where r.tenant_id=p.tenant_id and r.source_id=p.source_id and r.closes) then 'WITHDRAWN'
+          when v.state='SUPERSEDED' or x.incident in ('SUPERSEDED','BASE_CHANGED') then 'REPLACED'
+          when t.revision<>:revision or t.phase not in ('APPROVED','IN_REVIEW') or d.needs_review
+            or s.owner_ref<>p.subject_id or not exists(
+              select from ouf_onboarding.csv_review rv join ouf_onboarding.approval_challenge a using(challenge_id)
+              where rv.practice_id=p.practice_id and rv.revision=t.revision and a.configuration_hash=:config
+                and (t.phase='IN_REVIEW' and a.status in ('CREATED','EXPIRED')
+                  or t.phase='APPROVED' and a.status='CONFIRMED' and (x.practice_id is null or rv.challenge_id=x.challenge_id)))
+            then 'CHANGED'
+          when q.attempts>=128 or q.started_at<=clock_timestamp()-interval '24 hours' then 'EXHAUSTED'
+          when t.phase='IN_REVIEW' then 'IN_REVIEW'
+          when exists(select 1
+        """+VisibilityStore.PUBLICATION+" where p.practice_id=:practice "+VisibilityStore.ACTIVE+"""
+          ) then 'VISIBLE'
+          else 'PROMOTING' end
+        from ouf_onboarding.csv_reference_delivery q join ouf_onboarding.csv_reference_decision d using(decision_ref)
+        join ouf_onboarding.csv_practice p using(practice_id,tenant_id,source_id)
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id
+        join ouf_onboarding.source s on s.source_id=p.source_id
+        join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
+        left join ouf_onboarding.csv_execution x on x.practice_id=p.practice_id
+        where q.event_id=:e and q.fence=:f and q.due>clock_timestamp() and p.practice_id=:practice
+          and p.tenant_id=:tenant and p.source_id=:source and not d.refused
+        """).param("e",claim.event).param("f",claim.fence).param("practice",id(b.required("practiceRef").asText()))
+        .param("tenant",b.required("tenant").asText()).param("source",b.required("sourceId").asText())
+        .param("revision",b.required("revision").intValue()).param("config",b.required("configurationHash").asText())
+        .query((r,i)->Publication.valueOf(r.getString(1))).optional().orElseThrow(SecurityException::new);
+  }
+
+  private boolean ready(Claim claim,Publication publication) {
+    switch(publication) {
+      case VISIBLE -> {
+        return db.sql("""
+            update ouf_onboarding.csv_reference_delivery set started_at=coalesce(started_at,clock_timestamp()),
+              attempts=attempts+1,lookup_required=true
+            where event_id=? and fence=? and due>clock_timestamp() and attempts<128
+              and (started_at is null or started_at>clock_timestamp()-interval '24 hours')
+            """).param(claim.event).param(claim.fence).update()==1;
+      }
+      case IN_REVIEW, PROMOTING -> db.sql("""
+          update ouf_onboarding.csv_reference_delivery set state='WAITING',reason='In attesa della pubblicazione della pratica',
+            due=clock_timestamp()+interval '15 seconds',fence=null
+          where event_id=? and fence=? and due>clock_timestamp()
+          """).param(claim.event).param(claim.fence).update();
+      case EXHAUSTED -> db.sql("""
+          update ouf_onboarding.csv_reference_delivery set state='WAITING',incident_open=true,due=null,fence=null
+          where event_id=? and fence=? and due>clock_timestamp()
+          """).param(claim.event).param(claim.fence).update();
+      case REJECTED, WITHDRAWN, REPLACED, CHANGED -> {
+        String reason=switch(publication) {
+          case REJECTED -> "Pratica rifiutata";
+          case WITHDRAWN -> "Pratica ritirata o autorizzazione revocata";
+          case REPLACED -> "Pratica sostituita";
+          default -> "Revisione della pratica cambiata";
+        };
+        // A never-sent decision consumes no version. An ambiguous send
+        // remains fenced until its owner receipt can be checked.
+        db.sql("""
+            with closed as (
+              update ouf_onboarding.csv_reference_delivery set state='NEEDS_REVIEW',reason=?,due=null,
+                incident_open=lookup_required,fence=null where event_id=? and fence=? and due>clock_timestamp()
+              returning decision_ref,lookup_required
+            )
+            update ouf_onboarding.csv_reference_decision d set refused=true
+              from closed where d.decision_ref=closed.decision_ref and not closed.lookup_required
+            """).param(reason).param(claim.event).param(claim.fence).update();
+      }
+    }
+    return false;
   }
 
   private record Authority(CsvHuman.Reviewer human,String keyId) {}
@@ -80,14 +164,16 @@ final class ReferenceDelivery {
         from ouf_onboarding.csv_reference_delivery q join ouf_onboarding.csv_reference_decision d using(decision_ref)
         join ouf_onboarding.csv_practice p using(practice_id,tenant_id,source_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED' and s.owner_ref=p.subject_id
-        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state in ('DRAFT','ACTIVE')
+        join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state='ACTIVE'
         join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
         where q.event_id=:e and q.fence=:f and q.due>clock_timestamp()
-          and t.revision=:v and t.phase in ('IN_REVIEW','APPROVED') and not d.needs_review
+          and t.revision=:v and t.phase='APPROVED' and not d.needs_review
           and exists(select from ouf_onboarding.csv_review review
             join ouf_onboarding.approval_challenge challenge using(challenge_id)
             where review.practice_id=p.practice_id and review.revision=t.revision
-              and challenge.configuration_hash=:config and challenge.status in ('CREATED','CONFIRMED','EXPIRED'))
+              and challenge.configuration_hash=:config and challenge.status='CONFIRMED'
+              and exists(select from ouf_onboarding.csv_execution x where x.practice_id=p.practice_id
+                and x.challenge_id=challenge.challenge_id and x.phase='VISIBLE' and x.incident is null))
           and ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)=0
           and not exists(select from ouf_authorization.row_iam_revocation r
             where r.tenant_id=p.tenant_id and r.source_id=p.source_id and r.closes)
@@ -107,6 +193,8 @@ final class ReferenceDelivery {
           "INSTALL".equals(action)?r.getString(9):null);
     }).optional().orElseThrow(SecurityException::new);
     practices.referenceAuthority(approved.human().actor(),b.get("sourceId").asText());
+    if(!CsvVersionDestinations.publishedReference(db,approved.human.actor(),id(b.required("practiceRef").asText())))
+      throw new SecurityException();
     return approved;
   }
 
@@ -136,19 +224,21 @@ final class ReferenceDelivery {
     String status=state.get("status").asText("");
     require(Set.of("WAITING_TARGET","PREPARING","ACTIVE","WAITING","NEEDS_REVIEW","REVOKED","SUPERSEDED").contains(status),code);
     var active=state.get("activeVersion");
-    if(!active.isNull()) number(active,1,version);
+    if(!active.isNull()) number(active,1,"SUPERSEDED".equals(status) && lookup?MAX:version);
     require(!"ACTIVE".equals(status) || active.longValue()==version,code);
-    require(!"REVOKE".equals(event.get("action").asText()) || active.isNull() && "REVOKED".equals(status),code);
+    require(!"REVOKE".equals(event.get("action").asText()) || lookup && "SUPERSEDED".equals(status) || active.isNull() && "REVOKED".equals(status),code);
     return true;
   }
 
   private void deliver(Claim claim) {
     String state="WAITING",reason=null,receipt=null;
-    boolean lookup=true;
+    boolean lookup=claim.lookup;
     Long delay=0L;
     try {
       var event=parseFile(claim.body);
       require(claim.hash.equals(hash(event)) && claim.event.toString().equals(event.get("eventId").textValue()),"REFERENCE_EVENT_CONFLICT");
+      if(!ready(claim,publication(claim,event))) return;
+      lookup=true;
       var body=claim.lookup?lookup(event):event;
       var response=gateway.reference(event.at("/binding/tenant").asText(),event.at("/binding/sourceId").asText(),
           RowControlGateway.REFERENCES,body,claim.lookup,()->{
@@ -183,7 +273,9 @@ final class ReferenceDelivery {
     db.sql("""
         update ouf_onboarding.csv_reference_delivery set state=:s,reason=:r,receipt=:receipt,lookup_required=:lookup,
           fence=null,incident_open=(:s<>'DELIVERED' and (incident_open or :s='NEEDS_REVIEW' or attempts>=128
-            or created_at<=clock_timestamp()-interval '24 hours')),due=clock_timestamp()+cast(:delay as bigint)*interval '1 second'
+            or started_at is not null and started_at<=clock_timestamp()-interval '24 hours')),
+          due=case when attempts<128 and (started_at is null or started_at>clock_timestamp()-interval '24 hours')
+            then clock_timestamp()+cast(:delay as bigint)*interval '1 second' end
         where event_id=:e and fence=:f and due>clock_timestamp()
         """).param("s",state).param("r",reason).param("receipt",receipt).param("lookup",lookup).param("delay",delay)
         .param("e",claim.event).param("f",claim.fence).update();

@@ -488,6 +488,38 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     }
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void referenceWaitsForPromotionAndCrossesUnopenedVersions(boolean publish,
+      @Autowired org.springframework.beans.factory.ObjectProvider<CsvVersionAuthority> authority) throws Exception {
+    var first=published("M1;Uno","M2;Due");
+    update(first.id);
+    var second=file("M1;Ombra 0","M2;Ombra 1");
+    assertThat(compared(second)).containsEntry("state","IN_REVIEW");
+    try {
+      ReferencePostgresTest.exercise(this,second,publish,new ReferencePostgresTest.Promotion() {
+        Load previous=loads.get(first);
+        private void promoteVersion(Practice p,int number) {
+          approve(p,null);
+          p.publish();
+          previous=new Load(p,number,previous);
+          previous.run();
+        }
+        public void publish() { promoteVersion(second,2); }
+        public UUID replaceTwice() throws Exception {
+          Practice latest=second;
+          for(int n=3;n<=4;n++) {
+            update(first.id);
+            latest=file("M1;Versione "+n,"M2;Due");
+            assertThat(compared(latest)).containsEntry("state","IN_REVIEW");
+            promoteVersion(latest,n);
+          }
+          return latest.scope.practiceRef();
+        }
+      },authority);
+    } finally { ReflectionTestUtils.setField(csv,"referencesEnabled",false); }
+  }
+
   @Test void aFileReplacesThePublishedListOnlyWhenItsOwnRowsAreVisible() throws Exception {
     var first=file("M1;Uno","M2;Due","M3;Tre");
     assertThat(compared(first)).containsEntry("state","IN_REVIEW");

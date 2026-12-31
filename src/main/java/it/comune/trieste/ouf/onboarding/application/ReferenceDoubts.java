@@ -107,11 +107,15 @@ public final class ReferenceDoubts {
 
   public void remember(PrincipalContext actor,JsonNode query,JsonNode response) {
     Instant expiry=page(query,response,Instant.now());
-    db.sql("delete from ouf_onboarding.csv_reference_seen where expires_at<=clock_timestamp()").update();
+    db.sql("""
+        delete from ouf_onboarding.csv_reference_seen where expires_at<=clock_timestamp()
+          and (command_key is null or expires_at<=clock_timestamp()-interval '24 hours')
+        """).update();
     for(var group:response.get("items")) {
       var seen=canonical(selector(group));
       require(db.sql("""
-          insert into ouf_onboarding.csv_reference_seen as old values(:u,:l,:p,:g,:seen,:x)
+          insert into ouf_onboarding.csv_reference_seen as old (owner_hash,list_id,page,group_id,selector,expires_at)
+          values(:u,:l,:p,:g,:seen,:x)
           on conflict (owner_hash,list_id,page,group_id) do update set expires_at=least(old.expires_at,excluded.expires_at)
             where old.selector=excluded.selector
           """).param("u",owner(actor)).param("l",id(response.get("listId").textValue())).param("p",response.get("page").intValue())
@@ -122,14 +126,31 @@ public final class ReferenceDoubts {
 
   public ObjectNode shown(PrincipalContext actor,JsonNode command) {
     command(command);
-    var seen=db.sql("""
-        select selector from ouf_onboarding.csv_reference_seen where owner_hash=:u and list_id=:l and page=:p
-        and group_id=:g and expires_at>clock_timestamp()
+    var key=id(command.get("commandKey").textValue());
+    var digest=hash(command);
+    var query=db.sql("""
+        select selector,command_key,command_hash,expires_at>clock_timestamp()
+        from ouf_onboarding.csv_reference_seen where owner_hash=:u and list_id=:l and page=:p and group_id=:g
+          and expires_at>clock_timestamp()-interval '24 hours'
         """).param("u",owner(actor)).param("l",id(command.get("listId").textValue())).param("p",command.get("page").intValue())
-        .param("g",id(command.get("groupId").textValue())).query(String.class).optional()
-        .orElseThrow(()->new IllegalArgumentException("REFERENCE_LIST_EXPIRED"));
-    var item=parseFile(seen);
+        .param("g",id(command.get("groupId").textValue()));
+    record Seen(String selector,UUID key,String digest,boolean fresh) {}
+    var seen=query.query((r,i)->new Seen(r.getString(1),r.getObject(2,UUID.class),r.getString(3),r.getBoolean(4)))
+        .optional().orElseThrow(()->new IllegalArgumentException("REFERENCE_LIST_EXPIRED"));
+    var item=parseFile(seen.selector);
     matches(item,command);
+    if(seen.key!=null) {
+      require(seen.key.equals(key) && digest.equals(seen.digest),"REFERENCE_GROUP_CHANGED");
+    } else {
+      require(seen.fresh,"REFERENCE_LIST_EXPIRED");
+      require(db.sql("""
+          update ouf_onboarding.csv_reference_seen set command_key=:key,command_hash=:digest
+          where owner_hash=:u and list_id=:l and page=:p and group_id=:g and selector=:selector
+            and expires_at>clock_timestamp() and (command_key is null or command_key=:key and command_hash=:digest)
+          """).param("u",owner(actor)).param("l",id(command.get("listId").textValue())).param("p",command.get("page").intValue())
+          .param("g",id(command.get("groupId").textValue())).param("selector",seen.selector)
+          .param("key",key).param("digest",digest).update()==1,"REFERENCE_GROUP_CHANGED");
+    }
     return item;
   }
 

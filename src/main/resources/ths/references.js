@@ -91,6 +91,27 @@ globalThis.ReferenceReview=(()=>{
     const base=option=>({expectedVersion:data.expectedVersion,revision:data.revision,ruleId:item.ruleId,optionId:option.optionId});
     const post=body=>({cache:'no-store',redirect:'error',method:'POST',
       headers:{'Content-Type':'application/json',[auth.csrfHeader]:auth.csrfToken},body:JSON.stringify(body)});
+    if(item.state==='WAITING_APPROVAL' && item.options.length===1 && item.options[0].label==='Riprendi la decisione') {
+      const option=item.options[0];
+      const note=add(box,'p','La conferma è rimasta in sospeso. Verifica la stessa decisione prima di scegliere di nuovo.');
+      const command={contract:'ReferencePrepareV1',commandKey:crypto.randomUUID(),...base(option)};
+      let uncertain=false;
+      button(box,'Riprendi la decisione',async()=>{
+        try {
+          if(uncertain && !await reconcile()) return;
+          uncertain=true;
+          const reply=await ThsSession.fetch(url+'/prepare',post(command));
+          if(ThsSession.denied) return;
+          if(ThsSession.temporary(reply.status)) {
+            note.textContent='Verifica in attesa. Riprendi la stessa decisione più tardi.';
+            return;
+          }
+          if(reply.status===202 || reply.status===412) location.reload();
+          else note.textContent='Verifica non disponibile. Riapri la scheda.';
+        } catch { note.textContent='Risposta interrotta. Puoi riprendere la stessa decisione.'; }
+      });
+      return;
+    }
     function choose(option) {
       if(pending) return;
       selected=option;
@@ -134,6 +155,10 @@ globalThis.ReferenceReview=(()=>{
             }
             const reply=await response.json();
             if(!state.valid(serial) || ThsSession.denied) return;
+            if(response.status===412) {
+              note.textContent='La scheda è cambiata. Riaprila per esaminare la nuova proposta.';
+              return;
+            }
             if(response.status===422 && reply.code==='REFERENCE_CHOICE_INVALID') {
               note.textContent='Manca la ricevuta della preparazione. Conferma se vuoi ripetere lo stesso invio.';
               prepare.textContent='Conferma il nuovo invio';
@@ -197,7 +222,7 @@ globalThis.ReferenceReview=(()=>{
             link.target='_blank';
             link.rel='noopener';
           }
-          note.textContent='Se confermi, la regola si applicherà a tutta la colonna e alle versioni compatibili. Il file originale resta invariato.';
+          note.textContent=(result.publication?'L’approvazione nella scheda della relazione non conferma la regola. ':'')+'Se confermi, la regola si applicherà a tutta la colonna e alle versioni compatibili. Il file originale resta invariato.';
           button(output,result.publication?'Pubblica la relazione e conferma la regola':'Conferma la regola',()=>decide(result,'CONFIRM'));
           if(item.state!=='DELIVERED' && !item.options.some(o=>o.label==='Revoca la regola')) button(output,'Non è un collegamento',()=>decide(result,'NOT_A_REFERENCE'));
         } catch { if(state.valid(serial)) note.textContent='Anteprima sospesa. Riprova dalla stessa scheda.'; }
