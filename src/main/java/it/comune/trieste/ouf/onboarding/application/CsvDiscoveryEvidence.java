@@ -207,6 +207,14 @@ record CsvDiscoveryEvidence(JdbcClient db) {
     var out=document(scope.projection(),scope.revision(),scope.ordinal(),operation,generation,decision);
     if(same) {
       if(!Objects.equals(previous.evidence(),out.path("evidenceHash").textValue())) throw stale();
+      if(allowed && db.sql("""
+          select exists(select from ouf_onboarding.csv_discovery_offer
+            where operation_id=:op and state='CANCELLED')
+          """).param("op",operation).query(Boolean.class).single()) {
+        if(verification) throw stale();
+        return JSON.createObjectNode().put("contract",CONTRACT).put("state","LOCAL_ONLY")
+            .put("reasonCode","DISCOVERY_NOT_AUTHORIZED");
+      }
       return out;
     }
     var lexicon=inputs.lexicon();

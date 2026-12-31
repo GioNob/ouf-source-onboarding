@@ -59,6 +59,25 @@ class RowCsvTermPlansTest {
     return new RowCsvTermPlans(csv,db,tx,"https://example.org/ouf/","owner-ente","authority-ente");
   }
 
+  @Test void adoptedDraftUsesTheSameReviewWithoutExposingThePrivateJournal() {
+    var f=CsvDiscoveryOffersTest.fixture();
+    var u=CsvDiscoveryDelivery.parse(f.withObject("/delivery"));
+    var query=u.query("t1");
+    var verified=u.verify(query,CsvDiscoveryOffersTest.proof(f,query),Instant.parse("2026-12-30T10:00:00Z"));
+    when(csv.termPermission(actor,"discovery.adopt","COMMAND")).thenReturn(false);
+    assertThrows(SecurityException.class,()->service().discovery(actor,context,1,verified));
+    when(csv.termPermission(actor,"discovery.adopt","COMMAND")).thenReturn(true);
+    var request=service().discovery(actor,context,1,verified);
+    assertEquals(request.toString(),journal.path("targetRequestId").textValue());
+    var card=service().handle(actor,challenge,"get",null,null);
+    assertEquals("PREPARING",card.path("state").textValue());
+    assertEquals(verified.get("label"),card.at("/columns/0/label"));
+    assertEquals(verified.get("definition"),card.at("/columns/0/description"));
+    assertFalse(card.path("canDecide").asBoolean());
+    assertFalse(card.toString().contains("assessRef"));
+    assertThrows(RuntimeException.class,()->service().discovery(actor,context,1,verified));
+  }
+
   void seed(ObjectNode plan) {
     journal=plan.deepCopy().put("challenge",challenge.toString()).put("binding","binding")
         .put("practiceVersion",1).put("version",1);

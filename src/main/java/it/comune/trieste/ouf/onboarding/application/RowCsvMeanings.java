@@ -216,7 +216,7 @@ public final class RowCsvMeanings {
     return part;
   }
 
-  private static JsonNode selected(JsonNode col,JsonNode choice) {
+  static JsonNode selected(JsonNode col,JsonNode choice) {
     boolean key="KEY".equals(col.path("use").textValue());
     return switch (choice.path("action").asText()) {
       case "KEEP" -> { require(key && col.path("options").size()==1,SELECTION); yield col.at("/options/0"); }

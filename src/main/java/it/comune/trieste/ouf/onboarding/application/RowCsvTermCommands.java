@@ -119,6 +119,27 @@ public final class RowCsvTermCommands {
     return version(observation.path("rowVersion"));
   }
 
+  private static void adopt(ObjectNode p,ObjectNode item,Gateway g,Consumer<ObjectNode> save,Clock clock) {
+    var proof=item.required("discovery");
+    var key=uuid(item.at("/adopt/Arguments/commandKey"));
+    if(!p.has("pending") || p.has("confirmedRetry"))
+      require(clock.instant().isBefore(Instant.parse(proof.get("expiresAt").asText())),INVALID);
+    var response=send(p,g,save,"adopt",key,(ObjectNode)item.get("adopt"));
+    var reply=response.result();
+    var observed=response.observed();
+    var revision=uuid(reply.path("revisionId"));
+    for(var name:List.of("requestId","candidateId","semanticId","assessRef","bindingHash"))
+      require(proof.required(name).equals(reply.get(name)),INTEGRITY);
+    require(reply.equals(observed.get("result")) && "DRAFT".equals(reply.path("status").textValue())
+        && "DISCOVERY".equals(reply.path("origin").textValue())
+        && item.get("ordinal").equals(reply.get("targetOrdinal")),INTEGRITY);
+    long initial=current(observed,revision,"DRAFT");
+    require(initial==version(reply.path("expectedRowVersion")),INTEGRITY);
+    item.put("revisionId",revision).put("artifactId",uuid(reply.path("artifactId")))
+        .put("initialVersion",initial).put("created",key);
+    item.withObject("/create").put("semanticVersion",text(reply.path("semanticVersion"),128));
+  }
+
   private static void create(ObjectNode p,ObjectNode item,Gateway g,Consumer<ObjectNode> save) {
     var k=key(p,item,"C");
     var response=send(p,g,save,"create",k,(ObjectNode)item.get("create"));
@@ -323,6 +344,15 @@ public final class RowCsvTermCommands {
       require(wanted!=null && row.path("position").isInt() && pos>=1 && pos<=count && positions.add(pos)
           && (!wanted.has("position") || wanted.get("position").asInt()==pos),INTEGRITY);
       var create=wanted.path("create");
+      // The adopted draft belongs to Semantic. Pin its authenticated card before HUMAN
+      // review, then compare the same definition again before accepting a decision.
+      if(wanted.has("adopt") && !create.has("definition")) {
+        require(!decided && row.path("definition_json").isObject() && row.path("label_json").isObject()
+            && wanted.required("artifactId").equals(row.path("artifact_id"))
+            && create.required("semanticVersion").equals(row.path("semantic_version")),INTEGRITY);
+        ((ObjectNode)create).set("definition",row.get("definition_json"));
+        ((ObjectNode)create).set("labels",row.get("label_json"));
+      }
       require(create.path("semanticId").equals(row.path("semantic_id")) && create.path("labels").equals(row.path("label_json"))
           && create.path("artifactType").equals(row.path("artifact_type"))
           && sameCardDefinition(wanted,row.path("definition_json")) && !row.hasNonNull("replacesActiveRevision"),INTEGRITY);
@@ -390,7 +420,7 @@ public final class RowCsvTermCommands {
   private static void revalidate(ObjectNode p,Gateway remote) {
     for(var node:p.get("items")) if(p.get("revalidate").equals(node.get("revisionId"))) {
       var item=(ObjectNode)node;
-      var observation=read(remote,item.required("created").asText(),"create");
+      var observation=read(remote,item.required("created").asText(),item.has("adopt")?"adopt":"create");
       String state=observation.path("state").asText();
       require(Set.of("DRAFT","VALIDATED").contains(state),INTEGRITY);
       item.put("initialVersion",current(observation,uuid(item.get("revisionId")),state));
@@ -427,7 +457,11 @@ public final class RowCsvTermCommands {
     if(p.has("renew")) { submit(p,remote,save); return; }
     if(!p.has("submitted")) {
       if(p.has("revalidate")) { revalidate(p,remote); return; }
-      for(var item:p.get("items")) if(!item.has("created")) { create(p,(ObjectNode)item,remote,save); return; }
+      for(var item:p.get("items")) if(!item.has("created")) {
+        if(item.has("adopt")) adopt(p,(ObjectNode)item,remote,save,clock);
+        else create(p,(ObjectNode)item,remote,save);
+        return;
+      }
       for(var item:p.get("items")) if(!item.has("validated")) { validate(p,(ObjectNode)item,remote,save); return; }
       for(var item:p.get("items")) if(!item.has("added")) { add(p,(ObjectNode)item,remote,save); return; }
       submit(p,remote,save);
@@ -579,6 +613,8 @@ public final class RowCsvTermCommands {
           // Reuse is pinned to the revision selected by the person, never a search ranking.
           require(ids.size()==1 && ids.getFirst().equals(page.at("/terms/0/revisionId").textValue()),INVALID);
           var term=page.at("/terms/0");
+          if(p.has("discoveryPublication")) for(var key:List.of("semanticId","semanticVersion","revisionId"))
+            require(p.get("discoveryPublication").required(key).equals(term.get(key)),INVALID);
           p.withObject("/items/0/create").put("semanticId",text(term.path("semanticId"),2048))
               .put("semanticVersion",text(term.path("semanticVersion"),128));
         }

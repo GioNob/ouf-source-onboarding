@@ -217,6 +217,7 @@ public class RowCsvPractice {
   }
   @Value("${ouf.onboarding.row-model.csv-column-access-v1:false}") private boolean columnAccess;
   @Value("${ouf.onboarding.csv-meaning-review-enabled:false}") private boolean meaningEnabled;
+  @Value("${ouf.onboarding.row-model.discovery-v2-enabled:false}") private boolean discoveryOffersEnabled;
   private final CsvMeaningHistory meanings;
   @Value("${ouf.onboarding.row-model.csv-schema-version:}") private String schema;
   @Value("${ouf.onboarding.row-model.csv-policy-version:}") private String policy;
@@ -1065,6 +1066,58 @@ public class RowCsvPractice {
         || !"PASS".equals(h.model().at("/result/status").textValue())) throw stale();
   }
 
+  record DiscoveryCard(TermContext context,String configuration,ObjectNode pin,ObjectNode model,ObjectNode terms,long epoch) {
+    CsvDiscoveryEvidence.Scope scope(int ordinal) {
+      return CsvDiscoveryEvidence.Scope.of(pin,model,terms,context.challenge(),ordinal,configuration);
+    }
+  }
+
+  // The separate lock statement ensures that a waiter observes the winner's committed transition.
+  DiscoveryCard discoveryCard(PrincipalContext actor,UUID challenge,CsvDiscoveryDelivery delivery,
+                              int ordinal,boolean locked) {
+    var id=delivery==null?challenge(actor.tenantId(),challenge).orElseThrow(SecurityException::new):delivery.practice();
+    if(locked) db.sql("select lock_version from ouf_onboarding.onboarding_version where onboarding_version_id=:p for update")
+        .param("p",id).query(Integer.class).single();
+    Head h;
+    if(delivery!=null) {
+      h=head(actor.tenantId(),id,false);
+      var batch=delivery.body().get("batchId").textValue();
+      proposalAuthority(actor,h,batch);
+      if(!batch.equals(h.batch()) || !h.analysis().toString().equals(delivery.body().get("analysisId").textValue()))
+        throw CsvDiscoveryOffers.stale();
+    } else {
+      if(actor.servicePrincipalId()!=null) throw new SecurityException();
+      h=reviewer(actor,id);
+      mandate(h,h.batch(),false);
+    }
+    if(!columnAccess || !h.eligible() || !h.meaningEnabled() || h.withdrawn()) throw new SecurityException();
+    if(h.phase()!=Phase.IN_REVIEW || !challenge.equals(h.challenge()) || h.expired()
+        || !"CREATED".equals(h.challengeStatus()) || h.termWait()!=null || h.meaning()==null
+        || h.receipt()==null || h.terms()==null || h.model()==null || h.warnings()==null
+        || !"PASS".equals(h.model().at("/result/status").textValue())
+        || !h.pin().get("catalog").equals(h.model().get("catalog"))
+        || !files.confirmed(h.asset(),h.source().at("/projection/header"))) throw CsvDiscoveryOffers.stale();
+    var configuration=configuration(h);
+    if(locked && !db.sql("""
+        select exists(select from ouf_onboarding.approval_challenge where challenge_id=:c
+          and onboarding_version_id=:p and config_revision=:v and configuration_hash=:h
+          and status='CREATED' and expires_at>clock_timestamp() for update)
+        """).param("c",challenge).param("p",id).param("v",h.version()).param("h",configuration)
+        .query(Boolean.class).single()) throw CsvDiscoveryOffers.stale();
+    var publication=VisibilityWire.uuid(h.pin().at("/catalog/publicationSetId"));
+    if(delivery!=null && (h.version()!=delivery.version() || h.revision()!=delivery.update().get("revision").intValue()
+        || !publication.toString().equals(delivery.update().get("publicationSetId").textValue())
+        || !configuration.equals(delivery.update().get("configurationHash").textValue()))) throw CsvDiscoveryOffers.stale();
+    if(ordinal>=0) {
+      if(!"VALUE".equals(h.meaning().offers().path("columns").path(ordinal).path("use").textValue()))
+        throw CsvDiscoveryOffers.stale();
+      var choice=meanings.discoveryChoice(id,h.version(),ordinal,snapshot(h));
+      if(choice!=null && (!choice.path("open").asBoolean() || "EXCLUDE".equals(choice.path("action").asText())))
+        throw new SecurityException();
+    }
+    return new DiscoveryCard(termContext(h,challenge),configuration,h.pin(),h.model(),h.terms(),catalogEpoch(h.tenant(),locked));
+  }
+
   /** One column of the current review. No mutation of the review, selection, version or model. */
   ObjectNode discovery(PrincipalContext actor,MeaningMetadata.Query query,CsvDiscoveryEligibility.Command cmd,
                        CsvDiscoveryEvidence evidence) {
@@ -1375,6 +1428,10 @@ public class RowCsvPractice {
     return tx.execute(status->{
       var current=lock(h);
       readAuthority(actor,current);
+      if(discoveryOffersEnabled && requested!=null) {
+        var receipt=CsvDiscoveryOffers.lookup(db,actor,id,intent);
+        if(receipt!=null) return receipt;
+      }
       var csv=continuation(current);
       record Revision(UUID practice,int number,int pin,int version,String hash) {}
       var revision=db.sql("""
@@ -1383,7 +1440,16 @@ public class RowCsvPractice {
           """).param("t",h.tenant()).param("i",h.issuer()).param("s",h.subject()).param("key",intent.command())
           .query((r,i)->new Revision(r.getObject(1,UUID.class),r.getInt(2),r.getInt(3),r.getInt(4),r.getString(5)))
           .optional().orElse(null);
-      if (revision==null) return reconciliation(intent.digest(),csv);
+      if(revision==null) {
+        // A normal basis cannot be proposed during review. A scoped V2 caller
+        // needs explicit absence in both journals before resending an uncertain POST.
+        if(discoveryOffersEnabled && requested!=null && current.phase()==Phase.IN_REVIEW && !current.withdrawn()
+            && !current.expired() && "CREATED".equals(current.challengeStatus()) && db.sql("""
+                select exists(select from ouf_onboarding.csv_discovery_eligibility
+                  where challenge_id=:c and state='ALLOWED')
+                """).param("c",current.challenge()).query(Boolean.class).single()) return CsvDiscoveryOffers.unknown(intent);
+        return reconciliation(intent.digest(),csv);
+      }
       if (!id.equals(revision.practice()) || !intent.digest().equals(revision.hash()))
         throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
       // An automatic check of the same proposal opens a later revision with the same origin. The command stays the caller's.
@@ -1434,6 +1500,8 @@ public class RowCsvPractice {
     require(batch!=null && batch.matches("[a-f0-9]{64}") && expected>0,"ROW_ARGUMENTS");
     var h=head(p.tenantId(),scope.practiceRef(),false);
     proposalAuthority(p,h,batch);
+    if(discoveryOffersEnabled && CsvDiscoveryOffers.lookup(db,p,h.id(),RowIntent.original("PROPOSE",args))!=null)
+      throw SourceApiConversation.conflict("IDEMPOTENCY_KEY_REUSE");
     if (args.has("meaningOffers") && (!h.meaningEnabled() || !h.eligible())) throw invalidOffers();
     if (h.proofs()!=null)
       RowCsvReaderBinding.check(args,h.id(),h.batch(),h.analysis(),h.readerRevision());
@@ -1466,12 +1534,20 @@ public class RowCsvPractice {
     ObjectNode proposed=args.required("basis").deepCopy();
     if (h.meaning()!=null && !args.has("meaningOffers")) throw invalidOffers();
     if (!files.confirmed(h.asset(),h.source().at("/projection/header"))) throw new SecurityException();
-    var offerPlan=offers(h,proposed,args.get("meaningOffers"));
     var targets=requestedTargets(h);
-    targets.ifPresent(t->{
-      if(!t.required("requestId").equals(args.get("commandKey"))) throw stale();
-      checkTargets(t,offerPlan,h.pin().get("catalog"),h.meaning().offers().get("rowClassRef").asText());
-    });
+    var offerPlan=offers(h,proposed,args.get("meaningOffers"));
+    if(targets.isPresent()) {
+      var requested=targets.get();
+      if(!requested.required("requestId").equals(args.get("commandKey"))) throw stale();
+      checkTargets(requested,offerPlan,h.pin().get("catalog"),h.meaning().offers().get("rowClassRef").asText());
+      var choicesBefore=snapshot(h).choices();
+      if(!choicesBefore.isEmpty()) {
+        var protectedOffers=CsvDiscoveryTargetBridge.reserve(h.meaning().offers(),offerPlan.offers(),choicesBefore,requested);
+        if(!protectedOffers.equals(offerPlan.offers())) offerPlan=offers(h,proposed,protectedOffers);
+        CsvDiscoveryTargetBridge.revisions(h.meaning(),offerPlan,choicesBefore);
+      }
+    }
+    final var checkedOffers=offerPlan;
     RowCsvReaderBinding.restore(proposed,h.source(),h.proofs());
     if (h.selection()==null) require(!CodelistPractice.present(proposed),"CODELIST_PIN");
     if (h.meaning()!=null) CodelistPractice.previousHash(proposed,prior,hash(h.meaning().basis()));
@@ -1612,7 +1688,7 @@ public class RowCsvPractice {
             .param("p",h.id()).param("v",version).update();
       }
       saveRevision(h,key,digest,basis,evidence,warnings,version,h.readerRevision(),
-          hash(args.required("basis")),withdraw?null:saved,offerPlan);
+          hash(args.required("basis")),withdraw?null:saved,checkedOffers);
       if (!choices.equals(h.choices())) saveChoices(h,null,key,digest,choices);
       if (!receipts.isEmpty()) CodelistReview.saveCsv(db,basis,receipts,h.version()+1,h.pin());
       advance(current.id(),current,Phase.VERIFYING,null,withdraw);
@@ -4164,6 +4240,11 @@ public class RowCsvPractice {
   }
 
   boolean termPermission(PrincipalContext actor,String capability,String operation) {
+    if("discovery.adopt".equals(capability)) {
+      var resource=new ResourceContext("capability",null,actor.tenantId(),null,Map.of());
+      return actor.scopes().contains("ouf.semantic.discovery")
+          && grants.authorizeActive(actor,resource,"ouf.semantic.discovery.adopt","COMMAND",Instant.now()).allowed();
+    }
     try { authorize(actor,"ouf.semantic."+capability,null,operation); return true; }
     catch(SecurityException denied) { return false; }
   }

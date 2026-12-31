@@ -118,6 +118,7 @@ class RowCsvPersistenceTest {
   }
 
   @BeforeEach void profileAndOpen(TestInfo info) throws Exception {
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"discoveryOffersEnabled",false);
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",info.getTags().contains("meanings"));
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
@@ -864,7 +865,7 @@ class RowCsvPersistenceTest {
 
   private PrincipalContext termActor() {
     var scopes=new HashSet<>(human.scopes());
-    for(String name:List.of("search","propose","review.prepare","proposal.read","approval.request","review","approve","publish"))
+    for(String name:List.of("search","propose","discovery","review.prepare","proposal.read","approval.request","review","approve","publish"))
       scopes.add("ouf.semantic."+name);
     return new PrincipalContext("author",tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",scopes);
   }
@@ -3175,9 +3176,9 @@ class RowCsvPersistenceTest {
     assertThat(executionDocument("candidate")).isEqualTo(candidate);
   }
 
-  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess") @Tag("meanings")
-  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
-  void discoveryConfirmationFencedAcrossRestartRevocationAndReleaseChange(boolean empty) throws Exception {
+  private record DiscoveryCard(Map<String,Object> review,ObjectNode allowed,ObjectNode read,String root,MeaningMetadata metadata) {}
+
+  private DiscoveryCard discoveryCard(boolean empty) throws Exception {
     meaningOffers();
     if(empty) {
       offerSet.withObject("/columns/1").put("state","EMPTY").putArray("options");
@@ -3229,6 +3230,20 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(restarted,"discoveryEnabled",true);
     assertThat(restarted.read(user,proof,true)).isEqualTo(allowed);
     assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("version",review.get("version"));
+    return new DiscoveryCard(review,allowed,read,root,metadata);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess") @Tag("meanings")
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void discoveryConfirmationFencedAcrossRestartRevocationAndReleaseChange(boolean empty) throws Exception {
+    var data=discoveryCard(empty);
+    var review=data.review();
+    var challenge=(UUID)review.get("challengeId");
+    var metadata=data.metadata();
+    var read=data.read();
+    var root=data.root();
+    var proof=data.allowed().deepCopy().retain("practiceRef","ordinal","revision","operationId","classificationGeneration","evidenceHash")
+        .put("contract","MeaningEvidenceV2");
     if(empty) {
       var exclude=choice(review,false).put("complete",false);
       exclude.withObject("/columns/1").put("action","EXCLUDE").remove("optionId");
@@ -3256,6 +3271,157 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(DomainFailure.class);
     doThrow(new SecurityException()).when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),eq(false));
     assertThatThrownBy(()->metadata.read(user,proof,true)).isInstanceOf(SecurityException.class);
+  }
+
+  private CsvDiscoveryOffers offersService() {
+    return new CsvDiscoveryOffers(csv,db,transactions,semantic,termPlans());
+  }
+
+  @Tag("columnAccess") @Tag("meanings") @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings={"reject","confirm","renew","revoke","selection","request","dismiss","stop"})
+  void discoveryDeliveryCrashAndConcurrentDecisions(String scenario) throws Exception {
+    var data=discoveryCard(false);
+    var review=data.review();
+    var challenge=(UUID)review.get("challengeId");
+    var fixture=CsvDiscoveryOffersTest.fixture();
+    var body=fixture.withObject("/delivery");
+    for(var key:List.of("analysisId","batchId","practiceRef")) body.set(key,data.read().get(key));
+    var update=body.withObject("/discoveryUpdate");
+    for(var key:List.of("revision","operationId","classificationGeneration","evidenceHash")) update.set(key,data.allowed().get(key));
+    update.set("publicationSetId",release.catalog().get("publicationSetId"));
+    var decision=fixture.withObject("/decision").put("expectedDiscoveryVersion",1);
+    for(var node:List.of(update,decision)) node.put("challengeId",challenge.toString())
+        .put("configurationHash",(String)review.get("configurationHash"));
+    for(var node:List.of(body,decision)) node.put("expectedVersion",(int)review.get("version"));
+    ObjectNode term=termIndex.get("urn:fixture:prisma:titolo").deepCopy();
+    var result=fixture.withObject("/assessmentResponse");
+    update.withObject("/offer").put("expiresAt",java.time.Instant.now().plusSeconds(600).toString());
+    result.set("expiresAt",update.at("/offer/expiresAt"));
+    fixture.withObject("/adoptionContext").put("rowClassRef",data.root());
+    result.withObject("/terms/0").put("semanticId",data.root());
+    result.withObject("/terms/0/published").put("semanticId",data.root())
+        .set("publicationSetId",update.get("publicationSetId"));
+    if("stop".equals(scenario)) {
+      var published=term.deepCopy().retain("semanticId","revisionId","semanticVersion");
+      published.set("publicationSetId",update.get("publicationSetId"));
+      for(var node:List.of(update.withObject("/offer"),result.withObject("/terms/1"))) {
+        node.set("semanticId",term.get("semanticId"));
+        node.set("published",published);
+      }
+      result.set("published",published);
+    }
+    when(semantic.discoveryProof(eq(tenant),any())).thenAnswer(call->{
+      assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+      switch(scenario) {
+        case "revoke" -> db.sql("update ouf_onboarding.csv_discovery_lexicon set revoked=true where tenant_id=:t").param("t",tenant).update();
+        case "renew" -> {
+          db.sql("update ouf_onboarding.approval_challenge set expires_at=now() where challenge_id=:c").param("c",challenge).update();
+          csv.read(user,id,scope.practiceRef());
+        }
+        case "reject" -> csv.decide(human,challenge,scope.practiceRef(),"reject",approval(review),"test");
+        case "confirm" -> {
+          var saved=submit(challenge,choice(review,false));
+          csv.decide(human,challenge,scope.practiceRef(),"confirm",approval(saved),"test");
+        }
+        case "selection" -> submit(challenge,choice(review,false).put("complete",false));
+      }
+      return CsvDiscoveryOffersTest.proof(fixture,call.getArgument(1));
+    });
+    if(!Set.of("request","dismiss","stop").contains(scenario)) {
+      assertThatThrownBy(()->offersService().deliver(()->user,body)).isInstanceOf(RuntimeException.class);
+      assertThat(count("csv_discovery_offer")).isZero();
+      return;
+    }
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"discoveryOffersEnabled",true);
+    var lookup=body.deepCopy().retain("analysisId","practiceRef","batchId","commandKey").put("operation","PROPOSE")
+        .put("requestHash",RowIntent.original("PROPOSE",body).digest());
+    assertThat(csv.reconcile(user,lookup)).isEqualTo(CsvDiscoveryOffers.unknown(RowIntent.query(lookup)));
+    var receipt=offersService().deliver(()->user,body);
+    assertThat(canonical(csv.reconcile(user,lookup))).isEqualTo(canonical(receipt));
+    assertThat(receipt.path("practiceVersion").asInt()).isEqualTo(review.get("version"));
+    assertThat(canonical(offersService().deliver(()->user,body))).isEqualTo(canonical(receipt));
+    verify(semantic,times(1)).discoveryProof(anyString(),any());
+    assertThat(count("csv_meaning_command")).isZero();
+    assertThat(csv.read(user,id,scope.practiceRef())).containsEntry("state","IN_REVIEW").containsEntry("version",review.get("version"));
+    var changed=body.deepCopy();
+    changed.withObject("/discoveryUpdate").put("sequence",6);
+    assertThatThrownBy(()->offersService().deliver(()->user,changed)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.code()).isEqualTo("IDEMPOTENCY_KEY_REUSE"));
+    assertThat(offersService().read(human,challenge,0).at("/columns/0/offerId")).isEqualTo(receipt.get("offerId"));
+    assertThat(offersService().read(human,challenge,1)).isNull();
+    decision.set("offerId",receipt.get("offerId"));
+    if("dismiss".equals(scenario)) decision.put("action","DISMISS");
+    var raw=JSON.writeValueAsBytes(decision);
+    var actor=termActor();
+    try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+      Callable<ObjectNode> request=()->offersService().decide(actor,challenge,raw);
+      var replies=pool.invokeAll(List.of(request,request));
+      var received=replies.getFirst().get();
+      assertThat(replies.getLast().get()).isEqualTo(received);
+      assertThat(request.call()).isEqualTo(received);
+      assertThat(received.path("selectionChanged").asBoolean(true)).isFalse();
+    }
+    decision.put("commandKey",UUID.randomUUID().toString());
+    assertThatThrownBy(()->offersService().decide(actor,challenge,JSON.writeValueAsBytes(decision))).isInstanceOf(RuntimeException.class);
+    assertThat(count("csv_term_plan")).isEqualTo("dismiss".equals(scenario)?0:1);
+    if("stop".equals(scenario)) {
+      var page=JSON.createObjectNode();
+      page.putArray("missing");
+      page.putArray("terms").add(term.put("status","ACTIVE"));
+      var remote=mock(RowCsvTermCommands.Gateway.class);
+      when(remote.published(anyList())).thenReturn(page);
+      var next=JSON.createObjectNode().put("contract",RowCsvTermPlan.CONTRACT).put("requestId",UUID.randomUUID().toString()).put("expectedVersion",1);
+      termPlans().handle(actor,challenge,"advance",JSON.writeValueAsBytes(next),remote);
+      var work=csv.read(user,id,scope.practiceRef());
+      var targets=(JsonNode)work.get("meaningTargets");
+      ObjectNode stop=body.deepCopy().without("discoveryUpdate");
+      stop.put("expectedVersion",(int)work.get("lockVersion")).put("targetStop","INCOMPATIBLE");
+      stop.set("commandKey",targets.get("requestId"));
+      for(var key:List.of("originRevision","originBasisHash")) stop.set(key,targets.get(key));
+      var stopped=csv.propose(()->user,scope,stop.get("expectedVersion").intValue(),stop);
+      var replacement=UUID.fromString((String)stopped.get("replacementChallengeId"));
+      assertThat(csv.card(human,replacement,scope.practiceRef())).containsKey("meaningReview");
+      assertThat(offersService().read(human,replacement,0)).isNull();
+    }
+  }
+
+  @Test @Tag("columnAccess") @Tag("meanings")
+  void discoveryCancellationRollsBackAtomicallyThenStopsVerificationAcrossRestart() throws Exception {
+    var data=discoveryCard(false);
+    var review=data.review();
+    var challenge=(UUID)review.get("challengeId");
+    var fixture=CsvDiscoveryOffersTest.fixture();
+    var body=fixture.withObject("/delivery");
+    for(var key:List.of("analysisId","batchId","practiceRef")) body.set(key,data.read().get(key));
+    var u=body.withObject("/discoveryUpdate");
+    for(var key:List.of("revision","operationId","classificationGeneration","evidenceHash")) u.set(key,data.allowed().get(key));
+    u.set("publicationSetId",release.catalog().get("publicationSetId"));
+    u.put("state","RETRY_WAIT").put("reasonCode","RETRY_WAIT").remove("offer");
+    var decision=fixture.withObject("/decision").put("action","CANCEL_SEARCH").put("expectedDiscoveryVersion",1);
+    decision.remove("offerId");
+    for(var node:List.of(u,decision)) node.put("challengeId",challenge.toString())
+        .put("configurationHash",(String)review.get("configurationHash"));
+    for(var node:List.of(body,decision)) node.put("expectedVersion",(int)review.get("version"));
+    var sent=offersService().deliver(()->user,body);
+    assertThat(sent.has("offerId")).isFalse();
+    var cancel=JSON.writeValueAsBytes(decision);
+    transactions.executeWithoutResult(status->{
+      offersService().decide(human,challenge,cancel);
+      status.setRollbackOnly();
+    });
+    assertThat(offersService().read(human,challenge,0).at("/columns/0/state").textValue()).isEqualTo("RETRY_WAIT");
+    var recorded=offersService().decide(human,challenge,cancel);
+    assertThat(recorded.get("state").textValue()).isEqualTo("CANCELLED");
+    assertThat(offersService().decide(human,challenge,cancel)).isEqualTo(recorded);
+    assertThat(data.metadata().read(user,data.read(),false).path("state").asText()).isEqualTo("LOCAL_ONLY");
+    var proof=data.allowed().deepCopy().retain("practiceRef","ordinal","revision","operationId","classificationGeneration","evidenceHash")
+        .put("contract","MeaningEvidenceV2");
+    assertThatThrownBy(()->data.metadata().read(user,proof,true)).isInstanceOf(DomainFailure.class);
+    u.put("sequence",5).put("state","SEARCHING").put("reasonCode","SEARCHING");
+    body.put("commandKey",UUID.randomUUID().toString());
+    assertThatThrownBy(()->offersService().deliver(()->user,body)).hasMessage("DISCOVERY_CARD_STALE");
+    assertThat(count("csv_discovery_offer")).isEqualTo(2);
+    assertThat(count("csv_meaning_command")).isZero();
   }
 
   @Test void discoveryOutageIsSharedDurableAndNeverExhausted() {

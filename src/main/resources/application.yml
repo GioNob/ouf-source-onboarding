@@ -51,6 +51,7 @@ ouf:
     row-model:
       meaning-metadata-enabled: ${OUF_ONB_ROW_MODEL_MEANING_METADATA_ENABLED:false}
       discovery-v2-enabled: ${OUF_ONB_ROW_MODEL_DISCOVERY_V2_ENABLED:false}
+      discovery-proof-url: ${OUF_ONB_ROW_MODEL_DISCOVERY_PROOF_URL:}
       codelist-v1-enabled: ${OUF_ONB_ROW_CODELIST_V1_ENABLED:false}
       codelist-v3-enabled: ${OUF_ONB_ROW_CODELIST_V3_ENABLED:false}
       codelist-v2-enabled: ${OUF_ONB_ROW_CODELIST_V2_ENABLED:false}

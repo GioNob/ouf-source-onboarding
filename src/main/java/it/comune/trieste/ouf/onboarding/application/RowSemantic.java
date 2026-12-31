@@ -123,6 +123,21 @@ class RowSemantic {
     return post(tenant,"ouf.ingestion.codelist.first-lot",firstLotUrl,request,firstLotToken,"ingestion",true);
   }
   @Value("${ouf.onboarding.row-model.terms-url:}") private String termsUrl;
+  @Value("${ouf.onboarding.row-model.discovery-proof-url:}") private String discoveryProofUrl;
+
+  ObjectNode discoveryProof(String tenant,ObjectNode question) {
+    if(!v2 || discoveryProofUrl.isBlank() || discoveryProofUrl.equals(termsUrl)
+        || discoveryProofUrl.equals(catalogUrl) || discoveryProofUrl.equals(assessUrl)) throw new SecurityException();
+    try {
+      return post(tenant,READ,discoveryProofUrl,question,catalogCredential,"semantic",true,CsvResponseTime::check);
+    } catch(SourceApiFetchPort.Failure failure) {
+      if(failure.transientFailure()) throw failure;
+      if("SOURCE_ADMISSION_DENIED".equals(failure.code())) throw new SecurityException();
+      if("ASSESS_RECEIPT_EXPIRED".equals(failure.reason()) || "MEANING_METADATA_STALE".equals(failure.reason()))
+        throw SourceApiConversation.conflict(failure.reason());
+      throw CsvDiscoveryOffers.invalid();
+    }
+  }
   @Value("${ouf.onboarding.row-model.v2-enabled:false}") private boolean v2;
   @Value("${ouf.onboarding.row-model.catalog-token-file:}") private String catalogCredential;
   @Value("${ouf.onboarding.row-model.assess-token-file:}") private String assessmentCredential="";
@@ -397,7 +412,7 @@ class RowSemantic {
       throw wait;
     }
     var request=request(destination,token,body,owner,mtls,capability);
-    if (beforeDispatch!=null && (url.equals(assessUrl) || url.equals(catalogUrl))) {
+    if (beforeDispatch!=null && (url.equals(assessUrl) || url.equals(catalogUrl) || url.equals(discoveryProofUrl))) {
       // The persisted CSV attempt already owns the budget and Retry-After.
       beforeDispatch.run();
       return send(transport,request,mtls,false,CodelistProfiles.joint(body),CodelistProfiles.third(body));

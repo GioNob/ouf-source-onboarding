@@ -8,6 +8,48 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 class RowModelApiTest {
+  @Test void discoveryDeliveryHasItsOwnDelegatedRouteAndNeverSavesABasis() throws Exception {
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var csv=mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class);
+    var offers=mock(it.comune.trieste.ouf.onboarding.application.CsvDiscoveryOffers.class);
+    var api=new RowModelApi(receipts,mock(RowModelService.class));
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",csv);
+    var mapper=new com.fasterxml.jackson.databind.ObjectMapper();
+    var f=mapper.readTree(getClass().getResourceAsStream("/discovery/offers-v2.json"));
+    var cap=it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.PREPARE;
+    var body=mapper.createObjectNode().put("CapabilityID",cap).put("GatewayBindingRef","capability://"+cap);
+    body.set("Arguments",f.get("delivery"));
+    var raw=mapper.writeValueAsBytes(body);
+    var request=new MockHttpServletRequest("POST",RowModelApi.PATH+"/propose");
+    request.addHeader(SourceApiMcpApi.HEADER,"proof");
+    request.setContent(raw);
+    assertThat(api.propose(request).getStatusCode().value()).isEqualTo(404);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"offers",offers);
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reader","synthetic",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",java.util.Set.of(cap));
+    when(receipts.verifySourceApi(eq("proof"),eq(request.getRequestURI()),eq(cap),eq(raw)))
+        .thenReturn(new PermissionDelegationVerifier.Delegated(actor,"key"));
+    when(offers.deliver(any(),eq((com.fasterxml.jackson.databind.node.ObjectNode)f.get("delivery"))))
+        .thenReturn((com.fasterxml.jackson.databind.node.ObjectNode)f.get("recorded"));
+    request.setContent(raw);
+    var result=api.propose(request);
+    assertThat(mapper.readTree((byte[])result.getBody())).isEqualTo(f.get("recorded"));
+    assertThat(result.getHeaders().getCacheControl()).isEqualTo("no-store");
+    verify(receipts).verifySourceApi(eq("proof"),eq(request.getRequestURI()),eq(cap),eq(raw));
+    verifyNoInteractions(csv);
+  }
+
+  @Test void supplementaryFailuresAreClosedAndNeverEchoOwnerText() throws Exception {
+    for(String code:java.util.List.of("DISCOVERY_OFFER_INVALID","ASSESS_RECEIPT_EXPIRED","DISCOVERY_SELECTION_CONFLICT")) {
+      var error=RowModelApi.discoveryError(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+          org.springframework.http.HttpStatus.CONFLICT,code,"private"),null,true);
+      assertThat(error.getStatusCode().value()).isEqualTo(code.endsWith("INVALID")?422:409);
+      var detail=new com.fasterxml.jackson.databind.ObjectMapper().readTree((byte[])error.getBody());
+      assertThat(detail.path("code").asText()).isEqualTo(code);
+      assertThat(detail.toString()).doesNotContain("private");
+    }
+  }
+
   @Test void discoveryErrorsHaveOnlySafeFieldsAndRespectTheDelay() throws Exception {
     var json=new com.fasterxml.jackson.databind.ObjectMapper();
     var fixture=json.readTree(getClass().getResourceAsStream("/discovery/external-v2.json"));

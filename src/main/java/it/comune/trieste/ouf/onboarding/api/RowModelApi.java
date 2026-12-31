@@ -27,6 +27,8 @@ public class RowModelApi {
   private final RowModelService service;
   @org.springframework.beans.factory.annotation.Autowired(required=false)
   private MeaningMetadata metadata;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private CsvDiscoveryOffers offers;
 
   private static final String CODE="[A-Z][A-Z_0-9]{2,79}";
   private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowModelApi.class);
@@ -219,7 +221,7 @@ public class RowModelApi {
     return response;
   }
 
-  private static ResponseEntity<?> csvResponse(com.fasterxml.jackson.databind.node.ObjectNode body) {
+  static ResponseEntity<?> csvResponse(com.fasterxml.jackson.databind.node.ObjectNode body) {
     return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore())
         .body(RowModelService.csvBytes(body));
   }
@@ -284,7 +286,11 @@ public class RowModelApi {
         human?"DISCOVERY_CARD_STALE":"MEANING_METADATA_STALE").put("retryable",false);
     if(!malformed && !denied && operation!=null && operation.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))
       out.put("operationId",operation);
-    return ResponseEntity.status(malformed?400:denied?403:409).cacheControl(CacheControl.noStore())
+    if(failure instanceof DomainFailure problem && Set.of("DISCOVERY_OFFER_INVALID","DISCOVERY_SELECTION_CONFLICT",
+        "ASSESS_RECEIPT_EXPIRED","DISCOVERY_CARD_STALE","MEANING_METADATA_STALE").contains(problem.code()))
+      out.put("code",problem.code());
+    int status="DISCOVERY_OFFER_INVALID".equals(out.path("code").textValue())?422:malformed?400:denied?403:409;
+    return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
         .contentType(MediaType.APPLICATION_JSON).body(RowModelService.csvBytes(out));
   }
 
@@ -414,6 +420,20 @@ public class RowModelApi {
     var raw=read(request,csv==null?65536:2*1024*1024);
     if (csv==null) verify(request,raw,RowModelService.PREPARE);
     var args=RowModelService.request(raw).required("Arguments");
+    if(args.has("discoveryUpdate")) {
+      if(csv==null || offers==null) return ResponseEntity.notFound().build();
+      var cap=ManagedOnboardingReviewService.PREPARE;
+      try {
+        verify(request,raw,cap);
+        if(raw.length>65536) throw new IllegalArgumentException();
+        var proof=request.getHeader(SourceApiMcpApi.HEADER);
+        var path=request.getRequestURI();
+        return window.call(()->csvResponse(offers.deliver(()->receipts.verifySourceApi(proof,path,cap,raw).principal(),
+            (ObjectNode)args)));
+      } catch(RuntimeException failure) {
+        return discoveryError(failure,args.at("/discoveryUpdate/operationId").textValue(),true);
+      }
+    }
     if (args.has("targetStop")) {
       if (csv==null) throw new SecurityException();
       String capability=ManagedOnboardingReviewService.PREPARE;

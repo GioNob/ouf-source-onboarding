@@ -102,9 +102,27 @@ public final class RowCsvTermPlans {
     require(bound(p,c),CONTEXT);
   }
 
-  private static void bind(ObjectNode p,TermContext c) {
+  static void bind(ObjectNode p,TermContext c) {
     p.put("binding",c.binding()).put("practiceVersion",c.version()).put("originRevision",c.revision())
         .put("originBasisHash",c.basis()).put("challenge",c.challenge().toString());
+  }
+
+  // The decision and the plan share the caller's practice lock and commit together.
+  UUID discovery(PrincipalContext actor,TermContext c,int ordinal,ObjectNode verified) {
+    var prior=latest(c.practice());
+    if(prior.path("version").asLong()!=0 && !ended(prior))
+      throw SourceApiConversation.conflict("DISCOVERY_SELECTION_CONFLICT");
+    if(verified.hasNonNull("published")) permit(rights(actor).search());
+    else permit(adoptionRights(actor));
+    var plan=CsvDiscoveryTargetBridge.plan(c,ordinal,verified);
+    plan.set("version",prior.required("version"));
+    persist(db,c.practice(),plan,true);
+    return UUID.fromString(plan.required("targetRequestId").textValue());
+  }
+
+  private boolean adoptionRights(PrincipalContext actor) {
+    return allowed(actor,"discovery.adopt") && allowed(actor,"review.prepare")
+        && allowed(actor,"approval.request") && allowed(actor,"proposal.read") && allowed(actor,"review");
   }
 
   // The practice lock orders insert vs replace. No HTTP or file scan inside this transaction.
@@ -162,6 +180,18 @@ public final class RowCsvTermPlans {
     }
     if(p.has("challenge")) out.set("originalChallenge",p.get("challenge"));
     if((!ended(p) || p.has("correction") && !p.has("detached")) && p.has("columns")) out.set("columns",p.get("columns"));
+    if(!ended(p) && p.at("/items/0/adopt").isObject()) {
+      var item=p.at("/items/0");
+      var proof=item.get("discovery");
+      var draft=item.get("create");
+      var col=out.putArray("columns").addObject().put("ordinal",item.get("ordinal").intValue())
+          .put("label",draft.at("/labels/it").asText(proof.get("label").textValue()))
+          .put("description",draft.at("/definition/description/it").asText(proof.get("definition").textValue()));
+      var datatype=draft.at("/definition/datatype");
+      if(datatype.isTextual()) col.set("datatype",datatype);
+      var unit=draft.at("/definition/unit/label");
+      if(unit.isTextual()) col.putObject("unit").set("label",unit);
+    }
     int completed=0;
     for(var item:p.get("items")) if(item.has("added")) completed++;
     return out.put("contract",CONTRACT).put("itemCount",p.get("items").size()).put("completedCount",completed)
@@ -233,6 +263,8 @@ public final class RowCsvTermPlans {
     var p=latest(c.practice());
     reopen(db,p,c);
     var r=rights(actor);
+    if(!ended(p) && p.at("/items/0/adopt").isObject())
+      r=new Rights(r.search(),adoptionRights(actor),r.review(),r.publish(),r.reject());
     // Older journals may have no due time after reaching the former cutoff.
     if("RETRY_EXHAUSTED".equals(p.path("reason").asText()))
       p.put("reason","WAITING").put("retryAt",Instant.EPOCH.toString());
