@@ -95,6 +95,25 @@ class PermissionConstraintCatalogueTest {
         }
     }
 
+    /** The published recovery role must pass the same check as any proposal. */
+    @Test void thePublishedRecoveryRoleIsApplicable() throws Exception {
+        com.fasterxml.jackson.databind.JsonNode published;
+        try (var input = new ClassPathResource("authorization/managed-profile-recovery-role-v1.json").getInputStream()) {
+            published = json.readTree(input);
+        }
+        var ids = new ArrayList<String>();
+        for (var permission : published.required("permissions")) {
+            String id = permission.required("capabilityId").textValue();
+            ids.add(id);
+            var levels = new HashSet<String>();
+            permission.required("constraints").required("allowedDetailLevels").forEach(level -> levels.add(level.textValue()));
+            var result = assess(snapshot(List.of()), List.of(role("recovery", id, levels)));
+            assertThat(result.violations()).as(id).isEmpty();
+            assertThat(result.warnings()).as(id).isEmpty();
+        }
+        assertThat(ids).contains("ouf.managed-source.preview", "ouf.managed-source.file.profile", "ouf.onboarding.quarantine.release");
+    }
+
     @Test void labelsApplyAtTheDataDecisionOnly() {
         for (String id : List.of("ouf.onboarding.configuration.read","urban.object.search","urban.object.read",
                 "urban.object.history.read","urban.geometry.read","urban.relationship.read",

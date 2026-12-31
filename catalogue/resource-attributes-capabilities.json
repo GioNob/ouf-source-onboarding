@@ -23,7 +23,7 @@
     "ouf.managed-source.onboarding.create": [],
     "ouf.managed-source.onboarding.read": ["onboardingVersionId"],
     "ouf.managed-source.onboarding.review.prepare": ["onboardingVersionId"],
-    "ouf.managed-source.preview": ["dataAccessLabel"],
+    "ouf.managed-source.preview": ["assetRef", "dataAccessLabel", "detailLevel", "jobRef", "module"],
     "ouf.object-storage.content.read": [],
     "ouf.udp.original-custody.read": ["module", "sourceRef"],
     "ouf.onboarding.configuration.read": ["dataAccessLabel", "field", "jobRef", "module", "onboardingVersionId", "propertyIri", "revisionRef", "sourceRef"],
