@@ -142,15 +142,19 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     var discovery=new ReferenceWork(db,csv.referenceCard(actor,practice,false),"DISCOVER");
     discovery.reserve();
     discovery.failed(new RowDelivery.Transient(7200,503));
-    db.sql("""
-        update ouf_onboarding.csv_reference_work set attempts=128,began=clock_timestamp()-interval '2 days'
-        where practice_id=? and operation='DISCOVER'
-        """).param(practice).update();
     assertEquals("WAITING",review.list(human,practice).path("state").asText());
-    assertTrue(db.sql("""
-        select incident_open from ouf_onboarding.csv_reference_dependency_impact
-        where tenant_id=? and dependency='ONBOARDING'
-        """).param(p.tenant).query(Boolean.class).single());
+    tx.executeWithoutResult(status->{
+      db.sql("""
+          update ouf_onboarding.csv_reference_work set attempts=128,began=clock_timestamp()-interval '2 days',
+            due=clock_timestamp() where practice_id=? and operation='DISCOVER'
+          """).param(practice).update();
+      assertEquals("NEEDS_REVIEW",review.list(human,practice).path("state").asText());
+      assertTrue(db.sql("""
+          select incident_open from ouf_onboarding.csv_reference_dependency_impact
+          where tenant_id=? and dependency='ONBOARDING'
+          """).param(p.tenant).query(Boolean.class).single());
+      status.setRollbackOnly();
+    });
     db.sql("update ouf_onboarding.csv_reference_work set due=clock_timestamp() where practice_id=?").param(practice).update();
     var readerProof=ReferenceDelivery.proof(actor);
     readerProof.putArray("scopes").add(ManagedOnboardingReviewService.READ).add(ManagedOnboardingReviewService.PREPARE);
@@ -320,6 +324,47 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         select count(*) from ouf_onboarding.csv_reference_delivery join ouf_onboarding.csv_reference_decision using(decision_ref)
         where tenant_id=?
         """).param(p.tenant).query(Integer.class).single());
+  }
+
+  @Test void discoveryResumesAfterHoursAndFencesLateResults() throws Exception {
+    var p=new Practice(6);
+    p.propose();
+    p.pages();
+    p.attest();
+    p.prepare();
+    var actor=new PrincipalContext("author",p.tenant,PrincipalContext.ActorType.HUMAN,null,"acr","issuer","audience",
+        p.user.scopes(),new PrincipalContext.IdentityClaims(Set.of(),"acr",Set.of(),Instant.now()));
+    var practice=p.scope.practiceRef();
+    var card=csv.referenceCard(actor,practice,false);
+    var first=new ReferenceWork(db,card,"DISCOVER");
+    first.reserve();
+    var scope=first.scope(0,"owner","snapshot");
+    var step=JSON.createObjectNode().put("stage","VERIFY").put("count",1);
+    var choice=fixture("ReferenceCandidatesPageV1");
+    first.save(scope,step,choice);
+    first.dependency="UDP";
+    assertEquals(7200,first.failed(new RowDelivery.Transient(7200,503)));
+    assertThrows(RowDelivery.Transient.class,()->new ReferenceWork(db,card,"DISCOVER").reserve());
+    assertEquals(1,db.sql("""
+        update ouf_onboarding.csv_reference_work set due=clock_timestamp()
+        where practice_id=? and operation='DISCOVER' and state='WAITING'
+          and due>clock_timestamp()+interval '119 minutes'
+        """).param(practice).update());
+    var resumed=new ReferenceWork(db,card,"DISCOVER");
+    resumed.reserve();
+    assertEquals(scope,resumed.scope(0,"owner","snapshot"));
+    assertThrows(ReferenceWork.MorePages.class,()->first.save(scope,step.deepCopy().put("stage","COMPLETE"),null));
+    assertEquals(List.of(step,choice),resumed.load(scope));
+    assertEquals(5,resumed.failed(new ReferenceWork.MorePages()));
+    db.sql("update ouf_onboarding.csv_reference_work set due=clock_timestamp() where practice_id=?")
+        .param(practice).update();
+    var last=new ReferenceWork(db,card,"DISCOVER");
+    last.reserve();
+    assertEquals(2,db.sql("select attempts from ouf_onboarding.csv_reference_work where practice_id=? and operation='DISCOVER'")
+        .param(practice).query(Integer.class).single());
+    assertEquals(scope,last.scope(0,"owner","snapshot"));
+    last.discovered(Set.of(),null);
+    assertTrue(last.load(scope).isEmpty());
   }
 
   private static byte[] raw(ObjectNode doc) { return canonical(doc).getBytes(StandardCharsets.UTF_8); }

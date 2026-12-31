@@ -288,7 +288,11 @@ final class ReferenceBindingV1 {
       var citations=row.putArray("citations");
       if(separator==null) citation(values,profile,placeholders,citations,readers,aliases,false);
       else {
-        require(values.size()==1 && tokenCount(values.get(0).asText(),separator)<=1024,COMPONENT);
+        require(values.size()==1,COMPONENT);
+        if(values.get(0).isNull() || tokenCount(values.get(0).asText(),separator)>1024) {
+          citations.addObject().put("effect","INVALID").putArray("parts").addNull();
+          continue;
+        }
         var seen=new HashSet<String>();
         for(String part:values.get(0).asText().split(java.util.regex.Pattern.quote(separator),-1))
           citation(JSON.createArrayNode().add(part),profile,placeholders,citations,readers,aliases,!seen.add(part));

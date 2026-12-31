@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 /** Intersect the confirmed record projection with two independently authorized catalogues. */
 final class ReferenceDiscovery {
-  record Column(int ordinal,String kind,String property,ObjectNode link) {}
+  record Column(int ordinal,String kind,String property) {}
   record Match(List<Integer> ordinals,JsonNode candidate) {}
   private final JdbcClient db;
   private final RowControlGateway gateway;
@@ -41,7 +41,7 @@ final class ReferenceDiscovery {
     var header=model.at("/source/projection/header");
     array(header,1,512);
     var leaves=RowModel.index(model.at("/plan/leaves"),"field");
-    var nodes=RowModel.index(model.at("/plan/nodes"),"id");
+    int indirect=0;
     var result=new LinkedHashMap<String,Column>();
     var duplicate=new HashSet<String>();
     var excluded=RowCsvLinks.materialized(model);
@@ -52,26 +52,17 @@ final class ReferenceDiscovery {
       if(kind==null) continue;
       String property=iri(leaf.at("/target/propertyIri"));
       var target=leaf.at("/target/node").asText();
-      ObjectNode link=null;
       if(!"record".equals(target)) {
-        var node=nodes.get(target);
-        // Only a single edge out of the record proves a relation with that domain.
-        if(node==null || !"record".equals(node.path("parent").asText()) || node.path("path").size()!=1) continue;
-        var edge=node.at("/path/0");
-        if(edge.has("recordGroup")) continue;
-        link=JSON.createObjectNode().put("property",property).put("relation",iri(edge.path("propertyIri")))
-            .put("targetType",iri(edge.path("classIri")));
-      } else if(!leaf.path("dependsOn").isEmpty()) continue;
-      if(result.put(property,new Column(i,kind,property,link))!=null) duplicate.add(property);
+        indirect++;
+        continue;
+      }
+      if(!leaf.path("dependsOn").isEmpty()) continue;
+      if(result.put(property,new Column(i,kind,property))!=null) duplicate.add(property);
     }
+    if(indirect>0) org.slf4j.LoggerFactory.getLogger(ReferenceDiscovery.class).info(
+        "Collegamenti: escluse {} proprietà su nodi figli. UDP legge solo proprietà dirette del record.",indirect);
     duplicate.forEach(result::remove);
     return result;
-  }
-
-  static ArrayNode links(Map<String,Column> columns) {
-    var links=JSON.createArrayNode();
-    for(var column:columns.values()) if(column.link()!=null) links.add(column.link());
-    return links;
   }
 
   static void register(JdbcClient db,String tenant,String source,UUID practice,int revision,String type,
@@ -242,7 +233,7 @@ final class ReferenceDiscovery {
   private List<ObjectNode> candidates(JsonNode offer) {
     var query=JSON.createObjectNode().put("contract","ReferenceCandidatesV1").put("recordType",recordType);
     query.set("properties",JSON.valueToTree(columns.keySet()));
-    query.set("links",links(columns));
+    query.putArray("links");
     query.set("targetType",offer.get("type"));
     query.set("key",JSON.valueToTree(key(offer)));
     return pages(query,false);
@@ -281,8 +272,6 @@ final class ReferenceDiscovery {
   }
 
   List<ObjectNode> find() {
-    var result=new ArrayList<ObjectNode>();
-    if(columns.isEmpty()) return result;
     var eligible=List.copyOf(columns.values());
     for(int i=0;i<eligible.size();i+=200)
       register(db,card.tenant(),card.source(),card.id(),card.revision(),recordType,
@@ -290,32 +279,127 @@ final class ReferenceDiscovery {
     var generation=db.sql("""
         select coalesce(max(generation),0) from ouf_onboarding.csv_reference_dependency where practice_id=? and revision=?
         """).param(card.id()).param(card.revision()).query(Long.class).single();
-    var cache=new HashMap<List<Object>,List<ObjectNode>>();
-    var definitions=new HashMap<String,ObjectNode>();
-    for(var keys:pages(query(rules.values().iterator().next(),null,null),true)) for(var offer:keys.get("items")) {
-      var shape=List.<Object>of(offer.path("type"),key(offer));
-      if(card.source().equals(offer.path("sourceId").textValue())) continue;
-      for(var page:cache.computeIfAbsent(shape,k->candidates(offer))) for(var match:match(columns,offer,page)) {
-        var c=match.candidate;
-        var rule=rules.get(c.at("/from/0").asText());
-        var proof=verify(rule,offer,c);
-        if(proof==null) continue;
-        var def=definitions.computeIfAbsent(hash(c),k->definition(c));
-        var option=JSON.createObjectNode().put("ruleId",rule.toString()).put("snapshotHash",proof);
-        option.set("catalogHash",page.get("catalogHash"));
-        option.set("ordinals",JSON.valueToTree(match.ordinals));
-        option.set("offer",offer);
-        option.set("candidate",c);
-        option.set("definition",def);
-        ReferenceOptions.validateOption(card,option);
-        result.add(option);
-      }
+    if(columns.isEmpty()) {
+      work.scope(generation,ReferenceOptions.owner(human),"");
+      return List.of();
     }
+    // UDP authenticates the current viewer, policy and visible generations on every resumption.
+    var keys=pages(query(rules.values().iterator().next(),null,null),true);
+    String scope=work.scope(generation,ReferenceOptions.owner(human),keys.getFirst().get("snapshotHash").asText());
+    var offers=new ArrayList<JsonNode>();
+    for(var page:keys) for(var offer:page.get("items"))
+      if(!card.source().equals(offer.path("sourceId").textValue())) offers.add(offer);
+    var result=new Search(scope,offers).run();
     work.check();
-    db.sql("""
-        update ouf_onboarding.csv_reference_dependency set examined=generation
-        where practice_id=? and revision=? and generation<=? and examined<generation
-        """).param(card.id()).param(card.revision()).param(generation).update();
     return result;
+  }
+
+  private enum Stage { COMBINATION, VERIFY, DEFINITION, COMPLETE }
+
+  private final class Search {
+    private final String scope;
+    private final List<JsonNode> offers;
+    private final List<ObjectNode> result=new ArrayList<>();
+    private final Map<List<Object>,List<ObjectNode>> cache=new HashMap<>();
+    private final Map<String,ObjectNode> definitions=new HashMap<>();
+    private int offerIndex,pageIndex,matchIndex;
+    private Stage stage=Stage.COMBINATION;
+    private String catalog;
+    private ObjectNode pending;
+    private List<Match> matches;
+
+    Search(String scope,List<JsonNode> offers) {
+      this.scope=scope;
+      this.offers=offers;
+      var saved=work.load(scope);
+      if(saved.isEmpty()) return;
+      var step=saved.getFirst();
+      stage=Stage.valueOf(step.required("stage").asText());
+      offerIndex=step.required("offer").intValue();
+      pageIndex=step.required("page").intValue();
+      matchIndex=step.required("match").intValue();
+      catalog=step.path("catalog").textValue();
+      if(stage==Stage.VERIFY || stage==Stage.DEFINITION) pending=(ObjectNode)step.required("pending");
+      require(saved.size()==step.required("count").intValue()+1,ReferenceOptions.STALE);
+      result.addAll(saved.subList(1,saved.size()));
+      for(var option:result) definitions.put(hash(option.required("candidate")),(ObjectNode)option.required("definition"));
+    }
+
+    private void save(ObjectNode choice) {
+      var step=JSON.createObjectNode().put("stage",stage.name()).put("offer",offerIndex).put("page",pageIndex)
+          .put("match",matchIndex).put("catalog",catalog).put("count",result.size());
+      if(pending!=null) step.set("pending",pending);
+      work.save(scope,step,choice);
+    }
+
+    List<ObjectNode> run() {
+      while(stage!=Stage.COMPLETE) {
+        human.active();
+        ObjectNode choice=null;
+        switch(stage) {
+          case COMBINATION -> selectNext();
+          case VERIFY -> {
+            var proof=verify(id(pending.get("ruleId").asText()),pending.get("offer"),pending.get("candidate"));
+            if(proof==null) advance();
+            else {
+              pending.put("snapshotHash",proof);
+              stage=Stage.DEFINITION;
+            }
+          }
+          case DEFINITION -> {
+            var candidate=pending.required("candidate");
+            pending.set("definition",definitions.computeIfAbsent(hash(candidate),k->definition(candidate)));
+            ReferenceOptions.validateOption(card,pending);
+            choice=pending;
+            result.add(choice);
+            advance();
+          }
+          case COMPLETE -> throw new IllegalStateException();
+        }
+        save(choice);
+        if(stage!=Stage.COMPLETE && work.yieldDue()) throw new ReferenceWork.MorePages();
+      }
+      return result;
+    }
+
+    private void advance() {
+      pending=null;
+      matchIndex++;
+      stage=Stage.COMBINATION;
+    }
+
+    private void selectNext() {
+      if(offerIndex==offers.size()) {
+        stage=Stage.COMPLETE;
+        return;
+      }
+      var offer=offers.get(offerIndex);
+      var shape=List.<Object>of(offer.required("type"),key(offer));
+      var pages=cache.computeIfAbsent(shape,k->candidates(offer));
+      require(pageIndex<pages.size(),ReferenceOptions.STALE);
+      var page=pages.get(pageIndex);
+      if(catalog==null) catalog=page.required("catalogHash").asText();
+      require(catalog.equals(page.required("catalogHash").textValue()),ReferenceOptions.STALE);
+      if(matches==null) matches=match(columns,offer,page);
+      require(matchIndex<=matches.size(),ReferenceOptions.STALE);
+      if(matchIndex==matches.size()) {
+        matchIndex=0;
+        matches=null;
+        if(++pageIndex==pages.size()) {
+          offerIndex++;
+          pageIndex=0;
+          catalog=null;
+        }
+        return;
+      }
+      var match=matches.get(matchIndex);
+      var c=match.candidate;
+      var rule=rules.get(c.at("/from/0").asText());
+      pending=JSON.createObjectNode().put("ruleId",rule.toString()).put("catalogHash",catalog);
+      pending.set("ordinals",JSON.valueToTree(match.ordinals));
+      pending.set("offer",offer);
+      pending.set("candidate",c);
+      stage=Stage.VERIFY;
+    }
   }
 }

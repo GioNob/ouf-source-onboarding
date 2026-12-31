@@ -74,6 +74,27 @@ test('Anteprima privata, correzione, nuova impronta e conferma della sola regola
   assert.equal(root.all().some(n=>n.textContent.includes('T17; T23; ??')),false);
 });
 
+test('La riga oltre il limite è segnalata e la conferma usa anche gli esempi successivi',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main'),sent=[];
+  const preview=fixture('ReferenceLocalPreviewResultV1');
+  preview.expiresAt='2099-12-30T09:00:00Z';
+  preview.examples[0].row=1;
+  preview.examples.unshift({row:0,values:[null],citations:[{parts:[null],effect:'INVALID'}]});
+  const context={document,crypto:{randomUUID:()=>command.commandKey},ThsSession:{
+    read:async()=>response(data),temporary:()=>false,observation:async()=>response(preview),
+    fetch:async(url,request)=>{sent.push(JSON.parse(request.body));return response({state:'APPROVED'});}
+  }};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  await root.find('Mostra gli esempi').onclick();
+  assert.ok(root.all().some(n=>n.textContent.includes('Riga 1 non valida')));
+  assert.ok(root.all().some(n=>n.textContent.includes('Riga 2 · T17')));
+  await root.find('Conferma la regola').onclick();
+  assert.equal(sent[0].previewHash,preview.previewHash);
+  assert.equal(sent[0].decision,'CONFIRM');
+  assert.equal(sent[0].examples,undefined);
+});
+
 test('La revoca fra due pagine nasconde dati e azioni',async()=>{
   const nodes=Object.fromEntries(['items','actions','status'].map(id=>[id,new Element('div')]));
   const doc={...document,getElementById:id=>nodes[id]};
@@ -204,6 +225,36 @@ test('Le sole indicazioni manuali restano nascoste fino alla richiesta della per
   assert.ok(!root.all().some(n=>n.type==='radio'));
   await root.find('Questa colonna rimanda a un altro elenco').onclick();
   assert.ok(root.all().some(n=>n.type==='radio' && !n.checked));
+});
+
+test('La seconda pagina in attesa conserva cursore, domanda e scelta',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main'),calls=[],timers=[];
+  const item=data.items[0];
+  item.nextCursor='opaque/+';
+  const extra={...item,nextCursor:null,options:[{...item.options[0],optionId:command.commandKey,label:'Altra'}]};
+  const context={document,setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},clearTimeout(){},
+    ThsSession:{read:async url=>{
+      calls.push(url);
+      return response(calls.length===1?data:calls.length<4?{...data,state:'WAITING',items:[]}:{...data,items:[extra]});
+    }}};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  const radio=root.all().find(n=>n.type==='radio');
+  radio.checked=true;
+  radio.onchange();
+  for(const node of root.all()) node.isConnected=true;
+  await root.find('Mostra altre alternative').onclick();
+  for(const minimum of [5000,15000]) {
+    assert.ok(root.find(item.question));
+    assert.ok(root.all().includes(radio) && radio.checked);
+    const timer=timers.shift();
+    assert.ok(timer.delay>=minimum);
+    timer.fn();
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  assert.deepEqual(calls.slice(1),Array(3).fill(calls[0]+'?cursor=opaque%2F%2B'));
+  assert.equal(root.all().filter(n=>n.type==='radio').length,2);
+  assert.ok(radio.checked && root.find('Mostra gli esempi'));
 });
 
 test('Il separatore segue la larghezza della scelta e non quella della domanda',async()=>{

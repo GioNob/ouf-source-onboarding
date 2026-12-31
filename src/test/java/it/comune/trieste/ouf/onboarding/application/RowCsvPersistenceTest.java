@@ -4921,8 +4921,22 @@ class RowCsvPersistenceTest {
           return page;
         });
     assertThat(review.list(person,practice).path("items").size()).isZero();
+    assertThat(ReferenceScheduler.next(db,person,null)).isEmpty();
+    // The later publication has finished indexing B. Only the inverse dependency pass remains.
+    db.sql("insert into ouf_onboarding.csv_reference_wake(tenant_id,record_type) values(?,?)")
+        .param(tenant).param(keys.at("/items/0/type").asText()).update();
+    var scheduler=new ReferenceScheduler(null,db,transactions);
+    scheduler.index();
+    assertThat(ReferenceScheduler.next(db,person,null)).contains(practice);
+    var request=new org.springframework.mock.web.MockHttpServletRequest();
+    request.getSession();
+    org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+        new org.springframework.web.context.request.ServletRequestAttributes(request));
+    try { scheduler.watch(person,review); }
+    finally { org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes(); }
+    scheduler.revisit();
+    assertThat(ReferenceScheduler.next(db,person,null)).isEmpty();
     assertThat(review.published(person).toString()).contains(practice.toString());
-    assertThat(review.list(person,practice).at("/items/0/state").asText()).isEqualTo("PROPOSED");
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"referencesEnabled",true);
     try {
       // The visible head is empty here: ReferencePostgresTest covers the same signal through both complete reads.

@@ -31,7 +31,9 @@ class ReferenceDiscoveryTest {
     assertEquals(hash(fixture("probe")),fixture("decision").get("previewHash").asText());
     assertEquals(hash(fixture("definition")),fixture("ReferenceCandidatesPageV1").at("/items/0/definitionHash").asText());
     ((ObjectNode)samples.get(0)).putArray("values").add("x;".repeat(1024));
-    assertThrows(IllegalArgumentException.class,()->ReferenceBindingV1.examples(spec,samples,fixture("definition").at("/profiles/0")));
+    var invalid=ReferenceBindingV1.examples(spec,samples,fixture("definition").at("/profiles/0"));
+    assertEquals(1,invalid.at("/0/citations").size());
+    assertEquals("INVALID",invalid.at("/0/citations/0/effect").asText());
   }
 
   static ObjectNode model() {
@@ -140,12 +142,16 @@ class ReferenceDiscoveryTest {
     leaf.withObject("/target").put("node","n-1");
     leaf.withArray("dependsOn").add("secret0");
     var eligible=ReferenceDiscovery.columns(m);
-    assertTrue(eligible.containsKey("urn:test:3"));
+    assertFalse(eligible.containsKey("urn:test:3"));
     assertFalse(eligible.containsKey("urn:test:0"));
-    var links=ReferenceDiscovery.links(eligible);
-    assertEquals("urn:test:relation",links.at("/0/relation").asText());
-    assertEquals("urn:test:target",links.at("/0/targetType").asText());
-    assertEquals("urn:test:3",links.at("/0/property").asText());
+    assertTrue(eligible.containsKey("urn:test:4"));
+    var page=fixture("ReferenceCandidatesPageV1");
+    var c=(ObjectNode)page.at("/items/0");
+    c.put("evidence","APPROVED_PATH").putArray("from").add("urn:test:3");
+    var key=fixture("ReferenceKeysPageV1").at("/items/0");
+    assertTrue(ReferenceDiscovery.match(eligible,key,page).isEmpty());
+    c.put("evidence","PROPERTY_IDENTITY").putArray("from").add("urn:test:4");
+    assertEquals(1,ReferenceDiscovery.match(eligible,key,page).size());
   }
 
   @Test void normalizedChainsAndTypedCitations() {

@@ -7,6 +7,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
+import jakarta.servlet.http.HttpSessionBindingEvent;
+import jakarta.servlet.http.HttpSessionBindingListener;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 
 /** Keep the module startup barrier and leave its control scheduler free during private HTTP calls. */
@@ -16,6 +20,8 @@ import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 final class ReferenceScheduler {
   private final ReferenceDelivery delivery;
   private final AtomicBoolean running=new AtomicBoolean();
+  private final AtomicBoolean searching=new AtomicBoolean();
+  private final Queue<Watch> waiting=new java.util.concurrent.ConcurrentLinkedQueue<>();
 
   private final JdbcClient db;
   private final TransactionTemplate tx;
@@ -24,6 +30,74 @@ final class ReferenceScheduler {
     this.delivery=delivery;
     this.db=db;
     this.tx=tx;
+  }
+
+  // Only live THS requests supply identity metadata. Never store a bearer or manufacture a new expiry.
+  private static final String WATCH=ReferenceScheduler.class.getName()+".watch";
+  private static final class Watch implements HttpSessionBindingListener {
+    final CsvHuman.Reviewer human;
+    final ReferenceReview review;
+    final Set<UUID> denied=new HashSet<>();
+    volatile boolean bound;
+    UUID after;
+    Watch(CsvHuman.Reviewer human,ReferenceReview review) {
+      this.human=human;
+      this.review=review;
+    }
+    @Override public void valueBound(HttpSessionBindingEvent event) { bound=true; }
+    @Override public void valueUnbound(HttpSessionBindingEvent event) { bound=false; }
+    void active() {
+      if(!bound) throw new SecurityException();
+      human.active();
+    }
+  }
+
+  void watch(CsvHuman.Reviewer human,ReferenceReview review) {
+    if(!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes request)) return;
+    var session=request.getRequest().getSession(false);
+    if(session==null) return;
+    if(session.getAttribute(WATCH) instanceof Watch prior && prior.human.equals(human)) return;
+    var watch=new Watch(human,review);
+    session.setAttribute(WATCH,watch);
+    waiting.add(watch);
+  }
+
+  static Optional<UUID> next(JdbcClient db,CsvHuman.Reviewer human,UUID after) {
+    human.active();
+    var actor=human.actor();
+    return db.sql("select p.practice_id "+CsvVersionDestinations.LISTED+"""
+        and p.practice_id>:after
+        and exists(select from ouf_onboarding.csv_reference_dependency dep
+          where dep.tenant_id=p.tenant_id and dep.practice_id=p.practice_id and dep.revision=rv.revision
+            and dep.generation>dep.examined)
+        and not exists(select from ouf_onboarding.csv_reference_work w
+          where w.practice_id=p.practice_id and w.operation='DISCOVER'
+            and (w.state='BLOCKED' or w.dependency='REJECTED' or w.due>clock_timestamp()
+              or w.state<>'DONE' and (w.began+interval '24 hours'<=clock_timestamp()
+                or w.attempts>=128 and (w.dependency is not null or w.state='RUNNING'))))
+        order by p.practice_id limit 1
+        """).param("t",actor.tenantId()).param("i",actor.issuer()).param("u",actor.subjectId())
+        .param("after",after==null?new UUID(0,0):after).query(UUID.class).optional();
+  }
+
+  void revisit() {
+    var watch=waiting.poll();
+    if(watch==null) return;
+    try {
+      watch.active();
+      watch.after=next(db,watch.human,watch.after).orElse(null);
+      if(watch.after!=null && !watch.denied.contains(watch.after)) {
+        try { watch.review.revisit(watch.human,watch.after,watch::active); }
+        catch(SecurityException denied) {
+          // A denied source must not prevent examination of the owner's other practices.
+          watch.denied.add(watch.after);
+        }
+      }
+    } catch(SecurityException denied) {
+      watch.bound=false;
+    } finally {
+      if(watch.bound && java.time.Instant.now().isBefore(watch.human.expiresAt())) waiting.add(watch);
+    }
   }
 
   private record Wake(long generation,String tenant,UUID practice,String type,int offset) {}
@@ -86,6 +160,13 @@ final class ReferenceScheduler {
 
   @Scheduled(fixedDelay=2000)
   void tick() {
+    if(!waiting.isEmpty() && searching.compareAndSet(false,true))
+      Thread.ofVirtual().name("reference-discovery").start(()->{
+        try { revisit(); }
+        catch(RuntimeException failure) {
+          org.slf4j.LoggerFactory.getLogger(ReferenceScheduler.class).warn("REFERENCE_DISCOVERY_WAIT");
+        } finally { searching.set(false); }
+      });
     if(!running.compareAndSet(false,true)) return;
     Thread.ofVirtual().name("reference-delivery").start(()->{
       try {

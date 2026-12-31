@@ -131,6 +131,25 @@ class ReferenceReviewTest {
     assertThrows(IllegalArgumentException.class,()->ReferenceBindingV1.preview(binding(),samples,reply));
   }
 
+  @Test void overflowIsOneInvalidRowAndDoesNotHideTheFollowingExample() throws Exception {
+    var v=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/row-qualification/csv-practice.json")));
+    ObjectNode basis=v.at("/rounds/0/proposal/basis").deepCopy();
+    var bytes=("sigla;titolo\nA;\""+"x;".repeat(1024)+"x\"\nB;ok\nC;\""+"y;".repeat(1023)+"y\"\n")
+        .getBytes(StandardCharsets.UTF_8);
+    basis.set("source",RowCsv.source("fixture",v.at("/pin/unitProfileRef"),"projection-1",";",bytes));
+    var outcome=RowCsv.freeze(basis,bytes,RowCsvChoices.NONE).rows().outcome();
+    var b=binding();
+    var rows=ReferenceReview.samples(basis,bytes,RowCsvChoices.NONE,hash(outcome),b);
+    var profile=ReferenceDiscoveryTest.fixture("definition").at("/profiles/0");
+    var examples=ReferenceBindingV1.examples(b.get("spec"),rows,profile);
+    assertEquals("INVALID",examples.at("/0/citations/0/effect").asText());
+    assertEquals(1,examples.at("/0/citations/0/parts").size());
+    assertEquals("LOOKUP",examples.at("/1/citations/0/effect").asText());
+    assertEquals(1024,examples.at("/2/citations").size());
+    assertEquals(hash(examples),hash(ReferenceBindingV1.examples(b.get("spec"),
+        ReferenceReview.samples(basis,bytes,RowCsvChoices.NONE,hash(outcome),b),profile)));
+  }
+
   @Test void fileOrderAndHeldRows() throws Exception {
     var v=parse(java.nio.file.Files.readAllBytes(java.nio.file.Path.of("contracts/row-qualification/csv-practice.json")));
     ObjectNode basis=v.at("/rounds/0/proposal/basis").deepCopy();

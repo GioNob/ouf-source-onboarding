@@ -39,6 +39,17 @@ globalThis.ReferenceReview=(()=>{
   }
   const manual='Questa colonna rimanda a un altro elenco';
   const indicated=option=>option.label.startsWith(manual+' · ');
+  function pagePause(anchor) {
+    let timer,attempt=0;
+    return (data,resume)=>{
+      if(timer) clearTimeout(timer);
+      if(data?.state==='WAITING' && globalThis.setTimeout) {
+        const delay=[5,15,60,300,900][Math.min(4,attempt++)];
+        timer=setTimeout(()=>{if(anchor.isConnected && !ThsSession.denied) resume();},delay*(1000+Math.random()*200));
+      } else if(data) attempt=0;
+      return data && (data.state==='WAITING' || !data.items.length && data.state==='NEEDS_REVIEW');
+    };
+  }
   function review(root,item,data,auth,url,more,explicit=false) {
     if(!explicit && item.options.length && item.options.every(indicated)) {
       const row=add(root,'div');
@@ -169,6 +180,10 @@ globalThis.ReferenceReview=(()=>{
           add(output,'h4','Esempi dal tuo file');
           const examples=add(output,'ol');
           for(const row of result.examples) {
+            if(row.values[0]===null && row.citations[0]?.effect==='INVALID') {
+              add(examples,'li','Riga '+(row.row+1)+' non valida. La cella contiene più di 1.024 riferimenti.');
+              continue;
+            }
             const li=add(examples,'li','Riga '+(row.row+1)+' · '+row.values.join(' · '));
             for(const citation of row.citations) add(li,'div',citation.parts.join(' + ')+' — '+effects[citation.effect]);
           }
@@ -248,9 +263,18 @@ globalThis.ReferenceReview=(()=>{
     alternatives(item.options);
     if(item.nextCursor) {
       let cursor=item.nextCursor;
+      const pause=pagePause(box);
+      const status=add(choices,'p');
+      status.setAttribute('role','status');
       const next=button(choices,'Mostra altre alternative',async()=>{
+        pause();
         try {
           const page=await more(cursor);
+          if(pause(page,()=>next.onclick())) {
+            status.textContent='Controllo sospeso. Puoi riprendere la ricerca delle alternative.';
+            return;
+          }
+          status.textContent='';
           const extra=page.items[0];
           if(extra.ruleId!==item.ruleId) throw new Error();
           alternatives(extra.options);
@@ -271,7 +295,8 @@ globalThis.ReferenceReview=(()=>{
     note.setAttribute('role','status');
     add(panel,'a','Controlla i collegamenti dubbi').href='/trusted-human/reference-doubts/';
     const items=add(panel,'div');
-    let first,attempt=0,timer;
+    let first;
+    const pause=pagePause(panel);
     const standalone=!!auth.lists;
     const turn=(key,text)=>{if(standalone) ThsSession.turn(key,text,()=>items.querySelector('input,button'));};
     async function read(cursor) {
@@ -286,20 +311,19 @@ globalThis.ReferenceReview=(()=>{
       if(ThsSession.denied || data.contract!=='ReferenceQuestionsV1' || data.practiceRef!==card.onboarding_version_id ||
           card.configuration_hash && data.configurationHash!==card.configuration_hash ||
           card.lockVersion!=null && data.expectedVersion!==card.lockVersion ||
-          first && (first.expectedVersion!==data.expectedVersion || first.configurationHash!==data.configurationHash)) throw new Error();
+          first && (first.expectedVersion!==data.expectedVersion || first.revision!==data.revision ||
+            first.configurationHash!==data.configurationHash)) throw new Error();
       first??=data;
       return data;
     }
     async function load(cursor) {
-      if(timer) clearTimeout(timer);
+      pause();
       items.replaceChildren();
       try {
         const data=await read(cursor);
-        if(data.state==='WAITING' || !data.items.length && data.state==='NEEDS_REVIEW') {
+        if(pause(data,()=>load(cursor))) {
           note.textContent='Controllo sospeso. Puoi proseguire con il file.';
           if(data.state==='WAITING' && globalThis.setTimeout) {
-            const delay=[5,15,60,300,900][Math.min(4,attempt++)];
-            timer=setTimeout(()=>{if(panel.isConnected && !ThsSession.denied) load(cursor);},delay*1000);
             turn('checking',note.textContent);
           } else turn('choices',note.textContent);
           button(items,'Riprendi il controllo',()=>load(cursor));
@@ -308,7 +332,6 @@ globalThis.ReferenceReview=(()=>{
         const manualOnly=data.items.length && data.items.every(item=>item.options.length && item.options.every(indicated));
         note.textContent=manualOnly?'Se vuoi, indica una colonna che rimanda a un altro elenco.':data.items.length?'Scegli che cosa indicano i valori, poi controlla gli esempi. Puoi anche escludere la colonna.':
           'Al momento non ci sono colonne da collegare. Puoi continuare con il file.';
-        attempt=0;
         turn(data.items.length?'choices':'done',note.textContent);
         for(const item of data.items) review(items,item,data,auth,url,read);
         if(data.nextCursor) button(items,'Altre domande',()=>load(data.nextCursor));

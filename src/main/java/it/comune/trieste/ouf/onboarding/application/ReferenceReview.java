@@ -27,6 +27,8 @@ public class ReferenceReview {
   private final RowCsvPractice practices;
   private final RowControlGateway gateway;
   private final CsvHumanDelegation signer;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private ReferenceScheduler scheduler;
   private final org.springframework.beans.factory.ObjectProvider<CsvVersions> versions;
 
   ReferenceReview(JdbcClient db,TransactionTemplate tx,RowCsvPractice practices,RowControlGateway gateway,
@@ -57,6 +59,7 @@ public class ReferenceReview {
     var rows=JSON.createArrayNode();
     int remaining=LIMIT-(int)size(binding);
     String separator=binding.at("/spec/separator").textValue();
+    boolean regular=false;
     try(var parser=new CsvRecords(CsvFormatAdapter.decode(bytes),RowCsv.format(source.required("projection")))) {
       for(var row:parser) {
         int n=parser.count()-1;
@@ -69,12 +72,17 @@ public class ReferenceReview {
           values.add(cell);
         }
         if(values.isEmpty()) continue;
-        require(tokenCount(values.get(0).asText(),separator)<=1024,COMPONENT);
+        // Keep room for a valid example even after a run of oversized cells.
+        if(tokenCount(values.get(0).asText(),separator)>1024) {
+          if(!regular && rows.size()==19) continue;
+          values.removeAll().addNull();
+        }
         var sample=JSON.createObjectNode().put("row",n);
         sample.set("values",values);
         int cost=sample.toString().getBytes(StandardCharsets.UTF_8).length+(rows.isEmpty()?0:1);
         if(cost>remaining) continue;
         remaining-=cost;
+        if(!values.get(0).isNull()) regular=true;
         rows.add(sample);
         if(rows.size()==20) break;
       }
@@ -335,8 +343,10 @@ public class ReferenceReview {
 
   public ArrayNode published(CsvHuman.Reviewer human) {
     human.active();
+    if(scheduler!=null) scheduler.watch(human,this);
     var actor=human.actor();
     var out=JSON.createArrayNode();
+    var readable=new HashSet<UUID>();
     for(var practice:CsvVersionDestinations.publishedReferences(db,actor)) {
       try {
         var card=practices.referenceCard(actor,practice,false);
@@ -345,11 +355,19 @@ public class ReferenceReview {
             where p.practice_id=? and a.tenant_id=p.tenant_id
             """).param(practice).query(String.class).optional().orElse("Elenco pubblicato");
         out.addObject().put("practiceRef",card.id.toString()).put("label",label);
+        readable.add(card.id);
       } catch(SecurityException denied) { /* No signal about inaccessible sources. */ }
       catch(it.comune.trieste.ouf.onboarding.domain.DomainFailure gone) {
         if(CsvHuman.retry(gone)>0) throw gone;
       }
     }
+    // Catch up one outstanding publication even when the owner has not selected a list.
+    ReferenceScheduler.next(db,human,null).filter(readable::contains).ifPresent(practice->{
+      try { list(human,practice); }
+      catch(RuntimeException unavailable) {
+        org.slf4j.LoggerFactory.getLogger(ReferenceReview.class).warn("REFERENCE_DISCOVERY_UNAVAILABLE");
+      }
+    });
     human.active();
     return out;
   }
@@ -363,8 +381,19 @@ public class ReferenceReview {
 
   public ObjectNode list(CsvHuman.Reviewer human,UUID practice,String cursor) {
     human.active();
+    if(scheduler!=null) scheduler.watch(human,this);
+    return questions(human,practice,cursor,human::active);
+  }
+
+  void revisit(CsvHuman.Reviewer human,UUID practice,Runnable active) {
+    active.run();
+    questions(human,practice,null,active);
+  }
+
+  private ObjectNode questions(CsvHuman.Reviewer human,UUID practice,String cursor,Runnable active) {
     var card=practices.referenceCard(human.actor(),practice,false);
     var work=new ReferenceWork(db,card,"DISCOVER");
+    work.session(active);
     try { work.reserve(); }
     catch(RowDelivery.Transient wait) { return questions(card,"WAITING"); }
     catch(IllegalArgumentException paused) { return questions(card,"NEEDS_REVIEW"); }

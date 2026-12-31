@@ -24,7 +24,11 @@ final class ReferenceOptions {
   ReferenceOptions(JdbcClient db,Card card,CsvHuman.Reviewer human) {
     this.db=db;
     this.card=card;
-    owner=hash(JSON.createArrayNode().add(ReferenceDelivery.proof(human.actor())).add(human.client()));
+    owner=owner(human);
+  }
+
+  static String owner(CsvHuman.Reviewer human) {
+    return hash(JSON.createArrayNode().add(ReferenceDelivery.proof(human.actor())).add(human.client()));
   }
 
   static void validateOption(Card card,ObjectNode option) {
