@@ -415,7 +415,9 @@ public class RowModelApi {
     try {
       var raw=read(request,65536);
       var actor=verify(request,raw,ManagedOnboardingReviewService.READ);
-      var result=selection.selection(actor,raw);
+      // The signature covers the envelope of the chat. The question is its Arguments, as in the other routes.
+      var result=selection.selection(actor,RowModelService.request(raw).required("Arguments").toString()
+          .getBytes(java.nio.charset.StandardCharsets.UTF_8));
       verify(request,raw,ManagedOnboardingReviewService.READ);
       return ok(result);
     } catch(RuntimeException failure) { return RowCsvVersionThsApi.error(failure); }

@@ -93,6 +93,44 @@ class RowModelApiTest {
     verifyNoInteractions(csv);
   }
 
+  /** MCP sends the envelope of ManagedReviewDispatch, the Gateway signs it whole: the choice reads its Arguments only. */
+  @Test void theProtectedChoiceReadsTheArgumentsOfTheSignedEnvelope() throws Exception {
+    var receipts=mock(PermissionDelegationVerifier.class);
+    var api=new RowModelApi(receipts,mock(RowModelService.class));
+    var selection=mock(it.comune.trieste.ouf.onboarding.application.CsvDestinationSelection.class);
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"csv",
+        mock(it.comune.trieste.ouf.onboarding.application.RowCsvPractice.class));
+    org.springframework.test.util.ReflectionTestUtils.setField(api,"selection",selection);
+    var json=new com.fasterxml.jackson.databind.ObjectMapper();
+    var cap=it.comune.trieste.ouf.onboarding.application.ManagedOnboardingReviewService.READ;
+    var actor=new it.comune.trieste.ouf.authorization.PrincipalContext("reader","synthetic",
+        it.comune.trieste.ouf.authorization.PrincipalContext.ActorType.HUMAN,"mcp","acr","issuer","audience",java.util.Set.of(cap));
+    var opening=json.createObjectNode().put("analysisId","a".repeat(64)).put("selectionRevision",1)
+        .put("commandKey",UUID.randomUUID().toString());
+    var reading=json.createObjectNode().put("selectionRef",UUID.randomUUID().toString());
+    for(var args:java.util.List.of(opening,reading)) {
+      var body=json.createObjectNode().put("CapabilityID",cap).put("GatewayBindingRef","capability://"+cap)
+          .put("OperationClass","READ").put("MaxResultBytes",65536);
+      body.set("Arguments",args);
+      var raw=json.writeValueAsBytes(body);
+      var request=new MockHttpServletRequest("POST",RowModelApi.PATH+"/destination-selection");
+      request.addHeader(SourceApiMcpApi.HEADER,"proof");
+      request.setContent(raw);
+      when(receipts.verifySourceApi(eq("proof"),eq(request.getRequestURI()),eq(cap),eq(raw)))
+          .thenReturn(new PermissionDelegationVerifier.Delegated(actor,"key"));
+      var answer=json.createObjectNode().put("state","PENDING");
+      when(selection.selection(actor,json.writeValueAsBytes(args))).thenReturn(answer);
+      var result=api.selection(request);
+      assertThat(result.getStatusCode().value()).isEqualTo(200);
+      assertThat(result.getBody()).isEqualTo(answer);
+    }
+    var bare=new MockHttpServletRequest("POST",RowModelApi.PATH+"/destination-selection");
+    bare.addHeader(SourceApiMcpApi.HEADER,"proof");
+    bare.setContent(json.writeValueAsBytes(reading));
+    when(receipts.verifySourceApi(any(),any(),any(),any())).thenReturn(new PermissionDelegationVerifier.Delegated(actor,"key"));
+    assertThat(api.selection(bare).getStatusCode().value()).isEqualTo(400);
+  }
+
   @Test void supplementaryFailuresAreClosedAndNeverEchoOwnerText() throws Exception {
     for(String code:java.util.List.of("DISCOVERY_RELEASE_CHANGED","DISCOVERY_OFFER_INVALID","ASSESS_RECEIPT_EXPIRED","DISCOVERY_SELECTION_CONFLICT")) {
       var error=RowModelApi.discoveryError(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
