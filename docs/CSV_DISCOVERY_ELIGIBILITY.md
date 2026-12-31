@@ -2,7 +2,7 @@
 
 ## Attivazione
 
-Applicare V140. Lasciare `OUF_ONB_ROW_MODEL_DISCOVERY_V2_ENABLED=false` finché i gestori non hanno verificato insieme il contratto, le forme di ricerca e la ricevuta del Gateway. Servono anche Row Model V2, `OUF_ONB_ROW_MODEL_MEANING_METADATA_ENABLED`, `OUF_ONB_ROW_MODEL_CSV_COLUMN_ACCESS_V1`, la revisione dei significati abilitata all'apertura della pratica e la sessione THS per la conferma. La migrazione non abilita alcun tenant. La V1 ha la propria vista e rimane disponibile. Nessun errore V2 provoca una richiesta V1.
+Applicare V141. Lasciare `OUF_ONB_ROW_MODEL_DISCOVERY_V2_ENABLED=false` finché i gestori non hanno verificato insieme il contratto, le forme di ricerca e la ricevuta del Gateway. Servono anche Row Model V2, `OUF_ONB_ROW_MODEL_MEANING_METADATA_ENABLED`, `OUF_ONB_ROW_MODEL_CSV_COLUMN_ACCESS_V1`, la revisione dei significati abilitata all'apertura della pratica e la sessione THS per la conferma. La migrazione non abilita alcun tenant. La V1 ha la propria vista e rimane disponibile. Nessun errore V2 provoca una richiesta V1.
 
 L'ordine D-235 è OntoPiA, termini comuni ouf, cataloghi europei e solo infine eventuale termine nuovo. In questa parte Onboarding certifica le parole. La verifica del percorso residuo, l'interrogazione dei provider, la proposta supplementare e la sua visualizzazione competono agli altri incarichi. `QUEUED` indica che la conferma è recuperabile dal prossimo sondaggio MCP. Non è una ricevuta di invio a Semantic.
 
