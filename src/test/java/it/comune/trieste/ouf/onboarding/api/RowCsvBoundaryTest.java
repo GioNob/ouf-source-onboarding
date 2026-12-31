@@ -257,6 +257,66 @@ class RowCsvBoundaryTest {
     verify(metadata,never()).confirm(any(),any(),any());
   }
 
+  @Test void authorityRouteIsAbsentUntilV2IsEnabled() {
+    var runner=new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withBean(RowModelApi.class,()->api)
+        .withUserConfiguration(RowModelApi.AuthorityChannel.class)
+        .withPropertyValues("ouf.onboarding.row-model.enabled=true","ouf.onboarding.row-model.v2-enabled=true",
+            "ouf.onboarding.row-model.meaning-metadata-enabled=true");
+    runner.run(context->assertThat(context).doesNotHaveBean(RowModelApi.AuthorityChannel.class));
+    runner.withPropertyValues("ouf.onboarding.row-model.discovery-v2-enabled=true")
+        .run(context->assertThat(context).hasSingleBean(RowModelApi.AuthorityChannel.class));
+  }
+
+  @Test void currentUsesGatewayServiceAndBindsPathScopeBodyAndTenant() throws Exception {
+    var metadata=mock(MeaningMetadata.class);
+    ReflectionTestUtils.setField(api,"metadata",metadata);
+    var body=json.createObjectNode().put("contract","MeaningAuthorityV1").put("tenantId","tenant")
+        .put("operationId",UUID.randomUUID().toString()).put("classificationGeneration",3)
+        .put("evidenceHash","sha256:"+"a".repeat(64));
+    var reply=body.deepCopy().put("state","CURRENT").<com.fasterxml.jackson.databind.node.ObjectNode>without("tenantId");
+    when(metadata.current(any(),eq(body))).thenReturn(reply)
+        .thenThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,"CSV_SERVICE_WAIT","hidden",
+            Map.of("retryAfter",75,"retryable",true)));
+    var raw=json.writeValueAsBytes(body);
+    assertThat(api.currentMeaning(currentRequest(raw,peer,MeaningMetadata.VERIFY)).getStatusCode().value()).isEqualTo(404);
+    when(metadata.discoveryEnabled()).thenReturn(true);
+    assertThat(api.currentMeaning(currentRequest(raw,new byte[]{9},MeaningMetadata.VERIFY)).getStatusCode().value()).isEqualTo(403);
+    assertThat(api.currentMeaning(currentRequest(raw,peer,pin)).getStatusCode().value()).isEqualTo(403);
+    var altered=currentRequest(raw,peer,MeaningMetadata.VERIFY);
+    altered.setQueryString("ordinal=0");
+    assertThat(api.currentMeaning(altered).getStatusCode().value()).isEqualTo(403);
+    var invalid=("{\"tenantId\":\"tenant\","+body.toString().substring(1)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    assertThat(api.currentMeaning(currentRequest(invalid,peer,MeaningMetadata.VERIFY)).getStatusCode().value()).isEqualTo(400);
+    verify(metadata,never()).current(any(),any());
+    var response=api.currentMeaning(currentRequest(raw,peer,MeaningMetadata.VERIFY));
+    assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-store");
+    assertThat(((byte[])response.getBody()).length).isLessThanOrEqualTo(1024);
+    assertThat(json.readTree((byte[])response.getBody())).isEqualTo(reply);
+    var wait=api.currentMeaning(currentRequest(raw,peer,MeaningMetadata.VERIFY));
+    assertThat(wait.getStatusCode().value()).isEqualTo(503);
+    assertThat(wait.getHeaders().getFirst("Retry-After")).isEqualTo("75");
+    for(int status:List.of(408,425,429,500,502,503,504)) {
+      doThrow(new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+          org.springframework.http.HttpStatus.valueOf(status),"TEMPORARY","hidden"))
+          .when(metadata).current(any(),eq(body));
+      var delayed=api.currentMeaning(currentRequest(raw,peer,MeaningMetadata.VERIFY));
+      assertThat(delayed.getStatusCode().value()).isEqualTo(503);
+      assertThat(delayed.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+      assertThat(json.readTree((byte[])delayed.getBody()).path("retryable").asBoolean()).isTrue();
+    }
+  }
+
+  private MockHttpServletRequest currentRequest(byte[] body,byte[] certificate,String scope) throws Exception {
+    var r=request("meaning-metadata/current","gateway",scope,null,certificate);
+    r.setMethod("POST");
+    r.removeAllParameters();
+    r.setQueryString(null);
+    r.setContent(body);
+    return r;
+  }
+
   @Test void temporaryMetadataFailuresReturnClosedWaitAndNoData() throws Exception {
     var errors=new ArrayList<RuntimeException>();
     errors.add(new org.springframework.transaction.TransactionTimedOutException("private"));

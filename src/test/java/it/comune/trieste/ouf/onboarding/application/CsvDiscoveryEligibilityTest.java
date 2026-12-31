@@ -203,6 +203,116 @@ class CsvDiscoveryEligibilityTest {
     assertThrows(IllegalArgumentException.class,()->CsvDiscoveryLexicon.parse("2026-12-01",manifest));
   }
 
+  private static String generated() {
+    return UUID.randomUUID().toString().replace("-","").substring(0,12).replaceAll("[0-9]","z");
+  }
+
+  private void heading(String name) {
+    model.withArray("/source/projection/header").set(1,JSON.getNodeFactory().textNode(name));
+    leaf.put("field",name);
+  }
+
+  static String turtle(String word) {
+    return """
+        @prefix o: <http://www.w3.org/2002/07/owl#> .
+        @prefix r: <http://www.w3.org/2000/01/rdf-schema#> .
+        @prefix x: <urn:%s:> .
+        x:a a o:DatatypeProperty ; r:label "%s"@en, "%sb"@it ; r:comment "%s"@it .
+        x:b r:label "%sc"@it ; a o:Class .
+        x:c a o:ObjectProperty ; r:label "%sd"@it, "%se"@it .
+        x:d r:label "%s"@it .
+        x:e a o:Class ; r:label "%s"@fr .
+        # x:f a o:Class ; r:label "%s"@it .
+        """.formatted(UUID.randomUUID(),word,word,word+"m",word,word,word,word+"n",word+"o",word+"p");
+  }
+
+  @Test void onlyPublishedLabelsCanBeConfirmedAndRankIsBounded() {
+    String word=generated(), name=word+"z";
+    heading(name);
+    String catalog=turtle(word);
+    var lex=CsvDiscoveryLexicon.published("2026-12-01",hash(JSON.valueToTree(catalog)),catalog,null);
+    assertEquals(5,lex.entries().size());
+    var columns=JSON.createArrayNode();
+    columns.addObject().put("title",name).put("ordinal",1).put("use","VALUE");
+    var choices=lex.choices(columns,warnings);
+    var ids=choices.at("/columns/0/lexiconEntryIds");
+    assertEquals(3,ids.size());
+    assertFalse(choices.toString().contains(name));
+    assertEquals(choices,CsvDiscoveryLexicon.published(lex.version(),hash(JSON.valueToTree(catalog)),catalog,null)
+        .choices(columns,warnings));
+    var changed=CsvDiscoveryLexicon.published(lex.version(),hash(model),catalog,null);
+    assertNotEquals(lex.digest(),changed.digest());
+    assertTrue(Collections.disjoint(lex.entries().keySet(),changed.entries().keySet()));
+    var bytes=file("x,4\ny,"+generated()+"\n",2);
+    assertEquals("NEEDS_MEANING",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,null,word,
+        ()->bytes).state().name());
+    var id=UUID.fromString(ids.get(0).asText());
+    var confirmed=CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,id,null,()->bytes);
+    assertEquals("HUMAN_CONFIRMED_LEXICON_TERM",confirmed.field());
+    assertEquals(List.of(word),confirmed.entry().meaning());
+    var hidden=lex.entries().keySet().stream().filter(k->!choices.path("entries").has(k.toString())).findFirst().orElseThrow();
+    assertThrows(SecurityException.class,()->CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,hidden,null,()->bytes));
+    var collision=file(word+",4\n",1);
+    assertEquals("UNSAFE_MEANING_TERMS",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,id,null,
+        ()->collision).reason());
+    heading(word+"c");
+    assertEquals(List.of(word+"c"),lex.entries().get(lex.candidates(word+"c").getFirst()).meaning());
+  }
+
+  @Test void noSimilarityOrMixedRiskDoesNotWaitAndRulesWin() {
+    String word=generated();
+    var lex=CsvDiscoveryLexicon.published("2026-12-01",hash(model),turtle(word),null);
+    heading(word);
+    var mixed=file("x,42\ny,"+generated()+"@"+generated()+".invalid\n",2);
+    assertEquals("PERSONAL_DATA_RISK",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,null,null,
+        ()->mixed).reason());
+    var restricted=JSON.createObjectNode();
+    restricted.putArray("entries");
+    restricted.putArray("rules").addObject().put("heading",word).put("kind","RESTRICTED").putArray("entries");
+    var overlay=CsvDiscoveryLexicon.published(lex.version(),hash(model),turtle(word),
+        CsvDiscoveryLexicon.parse(lex.version(),restricted));
+    assertEquals("COLUMN_RESTRICTED",CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,overlay,null,null,
+        ()->fail()).reason());
+    heading("q".repeat(12));
+    var bytes=file("x,42\n",1);
+    var result=CsvDiscoveryEligibility.classify(model,1,"VALUE",warnings,null,lex,null,null,()->bytes);
+    assertEquals("LOCAL_ONLY",result.response().path("state").asText());
+    assertEquals("DISCOVERY_NOT_AUTHORIZED",result.reason());
+    var columns=JSON.createArrayNode();
+    columns.addObject().put("title",leaf.get("field").asText()).put("ordinal",1).put("use","VALUE");
+    var local=JSON.createObjectNode();
+    assertTrue(lex.choices(columns,warnings,local).path("columns").isEmpty());
+    assertTrue(local.path("1").asText().contains("catalogo"));
+    assertFalse(local.toString().contains(leaf.get("field").asText()));
+  }
+
+  @Test void registryFallbackAndSpoofedPredicates() {
+    var word=generated();
+    var graph=turtle(word).replace("http://www.w3.org/2000/01/rdf-schema#","urn:"+UUID.randomUUID()+":");
+    assertTrue(CsvPublishedLabels.read(graph).isEmpty());
+    var lex=CsvDiscoveryLexicon.published("2026-12-01",hash(model),graph,null,Set.of(word));
+    assertEquals(List.of(word),lex.entries().get(lex.candidates(word).getFirst()).meaning());
+    assertTrue(CsvPublishedLabels.read("# "+word+"\n").isEmpty());
+  }
+
+  @Test void authorityIsClosedAndDisabledByDefault() {
+    var request=fixture.withObject("/verify").retain("operationId","classificationGeneration","evidenceHash")
+        .put("tenantId",generated()).put("contract","MeaningAuthorityV1");
+    var query=MeaningMetadata.Authority.parseRequest(request);
+    assertEquals(request.deepCopy().put("state","CURRENT").without("tenantId"),query.response("CURRENT"));
+    for(var bad:List.of(request.deepCopy().put("ordinal",1),request.deepCopy().put("tenantId"," "),
+        request.deepCopy().put("classificationGeneration",0),request.deepCopy().put("evidenceHash","x"),
+        request.deepCopy().put("contract","MeaningEvidenceV2"),request.deepCopy().put("operationId","0-0-0-0-0")))
+      assertThrows(IllegalArgumentException.class,()->MeaningMetadata.Authority.parseRequest(bad));
+    var disabled=new MeaningMetadata(null,null);
+    assertThrows(SecurityException.class,()->disabled.current(null,request));
+    var card=fixture.deepCopy().putObject("card").put("termVerification","COMPLETE");
+    card.putObject("meaningReview");
+    var before=canonical(card);
+    disabled.discoveryChoices(null,UUID.randomUUID(),card);
+    assertEquals(before,canonical(card));
+  }
+
   @Test void closedContracts() {
     for(String key:List.of("read","verify","confirm")) {
       var doc=fixture.withObject("/"+key);

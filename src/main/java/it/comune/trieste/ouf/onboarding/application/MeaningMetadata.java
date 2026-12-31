@@ -4,6 +4,7 @@ import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.io.*;
 import java.text.Normalizer;
 import java.util.*;
@@ -34,6 +35,53 @@ public final class MeaningMetadata {
   MeaningMetadata(JdbcClient db,RowCsvPractice csv) {
     this.db=db;
     this.csv=csv;
+  }
+
+  public boolean discoveryEnabled() { return discoveryEnabled; }
+
+  record Authority(String tenant,UUID operation,int generation,String evidence) {
+    private static final String TYPE="MeaningAuthorityV1";
+
+    static Authority parseRequest(JsonNode args) {
+      var tenant=args.path("tenantId").asText("");
+      var generation=args.path("classificationGeneration");
+      var evidence=args.path("evidenceHash");
+      require(args.isObject() && args.size()==5 && TYPE.equals(args.path("contract").textValue())
+          && args.path("tenantId").isTextual() && !tenant.isBlank() && tenant.length()<=256
+          && tenant.chars().noneMatch(Character::isISOControl) && generation.isInt() && generation.intValue()>0
+          && evidence.isTextual() && evidence.asText().matches("sha256:[0-9a-f]{64}"),BAD);
+      return new Authority(tenant,VisibilityWire.uuid(args.path("operationId")),generation.intValue(),evidence.asText());
+    }
+
+    ObjectNode response(String state) {
+      return JSON.createObjectNode().put("contract",TYPE).put("operationId",operation.toString())
+          .put("classificationGeneration",generation).put("evidenceHash",evidence).put("state",state);
+    }
+  }
+
+  public ObjectNode current(PrincipalContext service,JsonNode args) {
+    if(!discoveryEnabled || service.actorType()!=PrincipalContext.ActorType.SERVICE
+        || !service.scopes().equals(Set.of(VERIFY))) throw new SecurityException();
+    var request=Authority.parseRequest(args);
+    if(!service.tenantId().equals(request.tenant())) throw new SecurityException();
+    var evidence=new CsvDiscoveryEvidence(db);
+    var access=evidence.access(request);
+    if(access==null) return request.response("STALE");
+    String end=evidence.terminal(request.operation());
+    if(end!=null) return request.response(end);
+    try {
+      var query=access.query();
+      var result=csv.current(access,evidence);
+      if("WAIT_CLASSIFICATION".equals(result.path("state").textValue())) throw CsvDiscoveryEvidence.waiting(15);
+      query.checked(result);
+      return request.response("CURRENT");
+    } catch(SecurityException revoked) {
+      return request.response(evidence.finish(request.operation(),"REVOKED"));
+    } catch(DomainFailure failure) {
+      if("ROW_STALE_VERSION".equals(failure.code())) return request.response(evidence.finish(request.operation(),"STALE"));
+      if(failure.status().value()==403) return request.response(evidence.finish(request.operation(),"REVOKED"));
+      throw failure;
+    }
   }
 
   record Query(UUID practice,int revision,int ordinal,UUID analysis,String batch,JsonNode unit,String evidence,
@@ -99,6 +147,10 @@ public final class MeaningMetadata {
   // This method is called only after the direct HUMAN review checked the exact
   // published revisions. The immutable challenge binds the owner and configuration.
   public void remember(PrincipalContext actor,UUID challenge,ObjectNode card) {
+    remember(actor,challenge,card,Set.of());
+  }
+
+  public void remember(PrincipalContext actor,UUID challenge,ObjectNode card,Set<String> published) {
     if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null || !actor.scopes().contains(RowModelService.REVIEW))
       throw new SecurityException();
     var model=card.path("rowModel");
@@ -108,10 +160,10 @@ public final class MeaningMetadata {
       for(var leaf:model.at("/plan/leaves")) if(RowV2.openable(leaf) && "PROPERTY".equals(leaf.at("/target/role").textValue()))
         add(labels,card.path("verifiedTerms"),leaf.at("/target/propertyIri").asText(),"PROPERTY");
     }
-    if(labels.isEmpty()) return;
+    if(labels.isEmpty() && published.isEmpty()) return;
     db.sql("""
-        insert into ouf_onboarding.csv_meaning_metadata(challenge_id,profile_hash,labels)
-        select w.challenge_id,:profile,cast(:labels as jsonb)
+        insert into ouf_onboarding.csv_meaning_metadata(challenge_id,profile_hash,labels,discovery_labels)
+        select w.challenge_id,:profile,cast(:labels as jsonb),cast(:published as jsonb)
         from ouf_onboarding.csv_review w join ouf_onboarding.csv_practice p using(practice_id)
         join ouf_onboarding.approval_challenge q on q.challenge_id=w.challenge_id
         where w.challenge_id=:id and p.tenant_id=:tenant and p.subject_id=:subject and p.issuer=:issuer
@@ -119,7 +171,7 @@ public final class MeaningMetadata {
           and q.expires_at>clock_timestamp() and p.column_access_enabled
         on conflict do nothing
         """).param("id",challenge).param("profile",hash(model.required("source")))
-        .param("labels",canonical(labels)).param("tenant",actor.tenantId()).param("issuer",actor.issuer())
+        .param("published",canonical(JSON.valueToTree(published))).param("labels",canonical(labels)).param("tenant",actor.tenantId()).param("issuer",actor.issuer())
         .param("subject",actor.subjectId()).param("config",card.required("configuration_hash").textValue())
         .param("revision",model.required("revision").intValue()).update();
   }
@@ -135,11 +187,13 @@ public final class MeaningMetadata {
       var root=card.path("verifiedTerms").path(model.at("/plan/roots/record").asText());
       if(!"CLASS".equals(root.path("artifactType").textValue())) return;
       var lexicon=new CsvDiscoveryEvidence(db).lexicon(actor.tenantId(),VisibilityWire.uuid(model.at("/catalog/publicationSetId")),
-          VisibilityWire.uuid(root.path("revisionId")),false);
+          VisibilityWire.uuid(root.path("revisionId")),challenge,model.path("catalog"),false);
       if(lexicon==null) return;
-      var choices=lexicon.choices(card.at("/meaningReview/columns"),card.path("personalWarnings"));
+      var local=JSON.createObjectNode();
+      var choices=lexicon.choices(card.at("/meaningReview/columns"),card.path("personalWarnings"),local);
+      if(!local.isEmpty()) card.set("discoveryLocalReasons",local);
       if(!choices.path("columns").isEmpty()) card.set("discoveryLexicon",choices);
-    } catch(IllegalArgumentException | org.springframework.dao.DataAccessException unavailable) {
+    } catch(IllegalArgumentException | org.springframework.dao.DataAccessException | DomainFailure unavailable) {
       // The separate discovery channel reports the fault. The ordinary review stays usable.
       card.remove("discoveryLexicon");
     }

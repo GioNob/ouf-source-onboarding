@@ -122,6 +122,13 @@ class RowCsvPersistenceTest {
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"columnAccess",info.getTags().contains("columnAccess"));
     org.springframework.test.util.ReflectionTestUtils.setField(csv,"meaningEnabled",info.getTags().contains("meanings"));
     vector=parse(Files.readAllBytes(Path.of("contracts/row-qualification/csv-practice.json")));
+    if(info.getTags().contains("publishedLexicon")) {
+      var manifest=vector.withObject("/rounds/0/callback/manifest");
+      String heading=vector.at("/rounds/0/proposal/basis/source/projection/header/1").asText();
+      manifest.put("turtle",manifest.get("turtle").asText()+"\n"+CsvDiscoveryEligibilityTest.turtle(heading+"z"));
+      for(var path:List.of("/pin/catalog","/rounds/0/proposal/basis/catalog","/terms/catalog"))
+        vector.withObject(path).put("hash",hash(manifest));
+    }
     boolean waiting=true;
     if (info.getTags().contains("sharedJob")) vector.put("csv","sigla;titolo\nM01;Uno\n;\n"+"M03\n".repeat(400)+"M02;Due\n");
     else if (info.getTags().contains("waitingRows")) vector.put("csv",vector.get("csv").asText()
@@ -3422,6 +3429,75 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->offersService().deliver(()->user,body)).hasMessage("DISCOVERY_CARD_STALE");
     assertThat(count("csv_discovery_offer")).isEqualTo(2);
     assertThat(count("csv_meaning_command")).isZero();
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest @Tag("columnAccess") @Tag("meanings") @Tag("publishedLexicon")
+  @org.junit.jupiter.params.provider.ValueSource(strings={"publication","revocation","mandate","source","challenge","recovered"})
+  void publishedLexiconAndServiceAuthorityAfterPause(String change) throws Exception {
+    meaningOffers();
+    var review=controlledCard();
+    var challenge=(UUID)review.get("challengeId");
+    var card=JSON.<ObjectNode>valueToTree(csv.card(human,challenge,scope.practiceRef()));
+    card.put("termVerification","COMPLETE").put("challenge_id",challenge.toString());
+    var root=card.at("/rowModel/plan/roots/record").asText();
+    card.putObject("verifiedTerms").set(root,RowModel.index(card.at("/configuration/semanticReferenceBindings"),"semanticId").get(root));
+    var metadata=new MeaningMetadata(db,csv);
+    org.springframework.test.util.ReflectionTestUtils.setField(metadata,"discoveryEnabled",true);
+    var fixture=parse(getClass().getResourceAsStream("/discovery/external-v2.json").readAllBytes());
+    var read=fixture.withObject("/read").put("practiceRef",scope.practiceRef().toString())
+        .put("analysisId",scope.analysisId().toString()).put("revision",1).put("batchId",proposal(0).get("batchId").asText());
+    read.set("unitProfileRef",open.get("unitProfileRef"));
+    assertThat(metadata.read(user,read,false)).isEqualTo(fixture.get("human"));
+    metadata.discoveryChoices(human,challenge,card);
+    var choices=card.required("discoveryLexicon");
+    var command=fixture.withObject("/confirm").put("challengeId",challenge.toString())
+        .put("lexiconEntryId",choices.requiredAt("/columns/0/lexiconEntryIds/0").asText())
+        .put("lexiconVersion",choices.get("lexiconVersion").asText())
+        .put("expectedVersion",(Integer)review.get("version")).put("configurationHash",(String)review.get("configurationHash"));
+    metadata.confirm(human,challenge,JSON.writeValueAsBytes(command));
+    var allowed=metadata.read(user,read,false);
+    var query=allowed.deepCopy().retain("operationId","classificationGeneration","evidenceHash")
+        .put("contract","MeaningAuthorityV1").put("tenantId",tenant);
+    var service=worker(MeaningMetadata.VERIFY);
+    when(grants.active()).thenReturn(Optional.empty());
+    assertThatThrownBy(()->metadata.current(service,query)).isInstanceOfSatisfying(DomainFailure.class,
+        e->assertThat(e.status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+    when(grants.active()).thenReturn(Optional.of(new AuthorizationPolicyRegistry.ActiveBundle(
+        UUID.randomUUID().toString(),1,java.time.Instant.now())));
+    var restarted=new MeaningMetadata(db,csv);
+    org.springframework.test.util.ReflectionTestUtils.setField(restarted,"discoveryEnabled",true);
+    assertThatThrownBy(()->restarted.current(service,query.deepCopy().put("tenantId",UUID.randomUUID().toString())))
+        .isInstanceOf(SecurityException.class);
+    assertThatThrownBy(()->restarted.current(user,query)).isInstanceOf(SecurityException.class);
+    assertThat(restarted.current(service,query.deepCopy().put("classificationGeneration",99)).path("state").asText()).isEqualTo("STALE");
+    assertThat(restarted.current(service,query.deepCopy().put("evidenceHash",hash(read))).path("state").asText()).isEqualTo("STALE");
+    assertThat(restarted.current(service,query)).isEqualTo(query.deepCopy().put("state","CURRENT").<ObjectNode>without("tenantId"));
+    doThrow(new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_SERVICE_WAIT","wait",Map.of("retryable",true,"retryAfter",75)))
+        .when(semantic).catalog(tenant);
+    assertThatThrownBy(()->restarted.current(service,query)).isInstanceOf(DomainFailure.class);
+    db.sql("update ouf_onboarding.csv_discovery_wait set retry_at=clock_timestamp()-interval '2 hours' where tenant_id=:t")
+        .param("t",tenant).update();
+    doReturn(release).when(semantic).catalog(tenant);
+    switch(change) {
+      case "recovered" -> {
+        assertThat(restarted.current(service,query).path("state").asText()).isEqualTo("CURRENT");
+        return;
+      }
+      case "publication" -> publish(null);
+      case "revocation" -> db.sql("update ouf_onboarding.csv_discovery_publication set revoked=true where tenant_id=:t")
+          .param("t",tenant).update();
+      case "mandate" -> doThrow(new SecurityException()).when(archive)
+          .tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),eq(false));
+      case "source" -> doThrow(new SecurityException()).when(grants).authorizeActive(any(),any(),eq(READ),anyString(),any());
+      case "challenge" -> db.sql("update ouf_onboarding.approval_challenge set expires_at=clock_timestamp()-interval '1 second' where challenge_id=:c")
+          .param("c",challenge).update();
+    }
+    String expected=Set.of("publication","challenge").contains(change)?"STALE":"REVOKED";
+    assertThat(restarted.current(service,query).path("state").asText()).isEqualTo(expected);
+    if(change.equals("mandate")) {
+      doNothing().when(archive).tableMandate(anyString(),anyString(),anyString(),anyString(),any(),any(),eq(false));
+      assertThat(metadata.current(service,query).path("state").asText()).isEqualTo("REVOKED");
+    }
   }
 
   @Test void discoveryOutageIsSharedDurableAndNeverExhausted() {

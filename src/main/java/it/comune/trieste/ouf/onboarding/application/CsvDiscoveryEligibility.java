@@ -69,21 +69,21 @@ final class CsvDiscoveryEligibility {
       return denied("COLUMN_RESTRICTED");
     if(lexicon==null) return denied("DISCOVERY_NOT_AUTHORIZED");
     var rule=lexicon.rules().get(name);
-    if(rule==null) return pending();
-    if(rule.kind()==CsvDiscoveryLexicon.Kind.RESTRICTED) return denied("COLUMN_RESTRICTED");
-    if(confirmed!=null && rule.automatic()!=null) throw new SecurityException();
-    var selected=confirmed==null?rule.automatic():confirmed;
+    if(rule!=null && rule.kind()==CsvDiscoveryLexicon.Kind.RESTRICTED) return denied("COLUMN_RESTRICTED");
+    var candidates=lexicon.candidates(name);
+    if(confirmed!=null && (rule!=null && rule.automatic()!=null || !candidates.contains(confirmed))) throw new SecurityException();
+    var selected=confirmed==null && rule!=null?rule.automatic():confirmed;
     String field=confirmed==null?"APPROVED_LEXICON_TERM":"HUMAN_CONFIRMED_LEXICON_TERM";
-    if(selected==null && verified!=null) {
+    if(rule!=null && selected==null && verified!=null) {
       var matches=rule.entries().stream().filter(id->lexicon.entries().get(id).meaning().equals(List.of(verified))).toList();
       if(matches.size()==1) {
         selected=matches.getFirst();
         field="VERIFIED_PROPERTY_LABEL";
       }
     }
-    if(selected!=null && !rule.entries().contains(selected)) throw new SecurityException();
     var entry=selected==null?null:lexicon.entries().get(selected);
-    return scan(source,ordinal,rule,positive(lexicon.version(),entry,field),bytes.get(),progress);
+    var result=candidates.isEmpty()?denied("DISCOVERY_NOT_AUTHORIZED"):positive(lexicon.version(),entry,field);
+    return scan(source,ordinal,rule,result,bytes.get(),progress);
   }
 
   private static CsvDiscoveryClassification scan(JsonNode source,int ordinal,CsvDiscoveryLexicon.Rule rule,
@@ -110,7 +110,7 @@ final class CsvDiscoveryEligibility {
         if(!cell.isEmpty()) {
           if(RowCsvAccess.warning("",Collections.singleton(cell).iterator())!=null) return denied("PERSONAL_DATA_RISK");
           seen=true;
-          valid&=rule.accepts(cell);
+          valid&=rule==null || rule.accepts(cell);
         }
         if(positive.entry()!=null && !unsafe) for(String value:row)
           if(MeaningMetadata.matches(positive.entry().comparisons(),RowCsvSignals.plain(value))) {
@@ -121,7 +121,8 @@ final class CsvDiscoveryEligibility {
         if(progress!=null && n%2048==0 && seen && valid && !unsafe && n<expected) progress.save(n);
       }
       CsvResponseTime.check();
-      if(parser.count()!=expected || !seen || !valid) return pending();
+      if(parser.count()!=expected || !valid) return pending();
+      if(!seen) return rule==null?denied("COLUMN_RESTRICTED"):pending();
     } catch(IOException | UncheckedIOException invalid) {
       throw RowModelArchive.stale();
     }
