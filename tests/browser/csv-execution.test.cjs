@@ -2361,7 +2361,7 @@ test('CSV challenge expires while open and a replaced challenge cannot be confir
 
 // The person who reopens a closed card reads what happened to it.
 const decidedAt='2026-12-24T03:24:00Z';
-const when=new Date(decidedAt).toLocaleString('it-IT',{dateStyle:'long',timeStyle:'short'});
+const when=new Date(decidedAt).toLocaleString('it-IT',{timeZone:'Europe/Rome',dateStyle:'long',timeStyle:'short'});
 for (const [reason,text] of [['REPLACED','è stata sostituita da una revisione più recente'],['STALE','non è più valida']])
   test('a card that is '+reason+' says what happened and when',async()=>{
     const ui=await page(()=>response(412,{code:'THS_REVIEW_STALE_CARD',closed:{reason,at:decidedAt}}));
