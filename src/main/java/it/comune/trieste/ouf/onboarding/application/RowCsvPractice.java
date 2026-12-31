@@ -1166,6 +1166,7 @@ public class RowCsvPractice {
       if (current.phase()==Phase.STALE || current.phase()==Phase.REJECTED) throw stale();
       var csv=continuation(current);
       var out=rowStatus(current.batch(),csv);
+      if(referencesEnabled) out.put("referenceReviewPending",!withdrawn && referencePending(current));
       if (current.phase()==Phase.VERIFYING) return out;
       if (current.receipt()==null || !current.pin().get("catalog").equals(current.model().get("catalog"))
           || !current.source().equals(current.model().get("source")) || !RowDraft.basis(current.model()).equals(current.basis()))
@@ -2720,6 +2721,26 @@ public class RowCsvPractice {
 
   @Value("${ouf.onboarding.row-model.references-enabled:false}") private boolean referencesEnabled;
 
+  private boolean referencePending(Head h) {
+    if(h.withdrawn() || h.challenge()==null || h.model()==null) return false;
+    boolean published=h.phase()==Phase.APPROVED && "CONFIRMED".equals(h.challengeStatus());
+    if(!published && (h.phase()!=Phase.IN_REVIEW || h.expired() || !"CREATED".equals(h.challengeStatus()))) return false;
+    String active=published?"select 1 "+CsvVersionDestinations.LISTED+" and p.practice_id=:p":"""
+        select 1 where not exists(select from ouf_authorization.row_iam_revocation
+          where tenant_id=:t and source_id=:s and closes)
+        """;
+    var query=db.sql("""
+        select exists(select from ouf_onboarding.csv_reference_work
+          where practice_id=:p and operation='DISCOVER' and tenant_id=:t and source_id=:s
+            and state='DONE' and review_version=:v and review_revision=:r
+            and review_until>clock_timestamp() and cardinality(pending_rules)>0
+            and exists(
+        """+active+"))").param("p",h.id()).param("t",h.tenant()).param("s",h.sourceId())
+        .param("v",h.version()).param("r",h.revision());
+    if(published) query.param("i",h.issuer()).param("u",h.subject());
+    return query.query(Boolean.class).single();
+  }
+
   private long advanceCatalog(String tenant) {
     if(referencesEnabled) db.sql("insert into ouf_onboarding.csv_reference_wake(tenant_id) values(?)").param(tenant).update();
     return db.sql("""
@@ -2867,12 +2888,17 @@ public class RowCsvPractice {
 
   Map<String,Object> read(PrincipalContext actor,String source,UUID id) {
     var h=readable(actor,source,id);
-    if (h.withdrawn() || h.phase()==Phase.CURRENT) return progress(h);
+    if (h.withdrawn() || h.phase()==Phase.CURRENT) {
+      var result=progress(h);
+      if(referencesEnabled) result.put("referenceReviewPending",false);
+      return result;
+    }
     if (h.meaning()!=null) {
       mandate(h,h.batch());
       h=replaceExpired(h);
     }
     var out=new LinkedHashMap<>(progress(h));
+    if(referencesEnabled) out.put("referenceReviewPending",referencePending(h));
     var current=h;
     rowTotals(h).ifPresent(t->out.put(RowCsvRowOutcome.FIELD,t.decision(current)));
     refusedRows(h).ifPresent(r->{
@@ -3758,16 +3784,19 @@ public class RowCsvPractice {
   }
 
   void referenceAuthority(PrincipalContext actor,String source) {
-    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null) throw new SecurityException();
-    authorize(actor,READ,source,"READ");
-    authorize(actor,PREPARE,source,"COMMAND");
+    referenceAccess(actor,source);
     authorize(actor,RowModelService.REVIEW,source,"COMMAND");
   }
 
+  private void referenceAccess(PrincipalContext actor,String source) {
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null) throw new SecurityException();
+    authorize(actor,READ,source,"READ");
+    authorize(actor,PREPARE,source,"COMMAND");
+  }
+
   ReferenceReview.Card referenceCard(PrincipalContext actor,UUID id,boolean lock) {
-    var h=lock?head(actor.tenantId(),id,true):reviewer(actor,id);
-    h.owner(actor);
-    referenceAuthority(actor,h.sourceId());
+    var h=ownedReview(actor,id,lock);
+    referenceAccess(actor,h.sourceId());
     if(h.withdrawn() || h.challenge()==null || h.model()==null) throw staleCard();
     boolean published=h.phase()==Phase.APPROVED && "CONFIRMED".equals(h.challengeStatus())
         && CsvVersionDestinations.publishedReference(db,actor,id);
@@ -3782,13 +3811,18 @@ public class RowCsvPractice {
   }
 
   private Head reviewer(PrincipalContext actor,UUID id) {
+    var h=ownedReview(actor,id,false);
+    authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+    return h;
+  }
+
+  private Head ownedReview(PrincipalContext actor,UUID id,boolean lock) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     db.sql("select asset_id from ouf_onboarding.csv_practice where practice_id=:p and tenant_id=:t and issuer=:i and subject_id=:s")
         .param("p",id).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
         .query(UUID.class).optional().ifPresent(asset->UploadedFileExpiry.requireAvailable(db,asset));
-    var h=head(actor.tenantId(),id,false);
+    var h=head(actor.tenantId(),id,lock);
     h.owner(actor);
-    authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
     return h;
   }
 

@@ -64,11 +64,6 @@ class ReferenceThsApi {
     return ok(review.list(human(request),CsvHuman.id(practiceRef),request.getParameter("cursor")));
   }
 
-  @PostMapping(value="/api/{practiceRef}/references/renew/{operation}",consumes=MediaType.APPLICATION_JSON_VALUE)
-  ResponseEntity<?> renew(@PathVariable String practiceRef,@PathVariable String operation,HttpServletRequest request) {
-    return ok(review.renew(human(request),CsvHuman.id(practiceRef),operation,body(request)));
-  }
-
   @PostMapping(value="/api/{practiceRef}/references/prepare",consumes=MediaType.APPLICATION_JSON_VALUE)
   ResponseEntity<?> prepare(@PathVariable String practiceRef,HttpServletRequest request) {
     return result(review.prepare(human(request),CsvHuman.id(practiceRef),body(request),terms.remote(request)));
@@ -94,7 +89,7 @@ class ReferenceThsApi {
   static ResponseEntity<?> waiting(int status,long seconds) {
     long delay=Math.clamp(seconds,5,86400);
     return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).header("Retry-After",Long.toString(delay))
-        .body(Map.of("status","WAITING","code","REFERENCE_INSTALL_WAIT","retryAfterSeconds",delay));
+        .body(Map.of("status","WAITING","code",status==429?"RATE_LIMITED":"REFERENCE_INSTALL_WAIT","retryAfterSeconds",delay));
   }
   static ResponseEntity<?> reject(int status,String code) {
     return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(Map.of("status","REJECTED","code",code));
@@ -105,12 +100,13 @@ class ReferenceThsApi {
 
   static ResponseEntity<?> failed(RuntimeException failure) {
     if(failure instanceof RowCsvTermCommands.Refusal refused) {
+      if("CONFIRM_RETRY".equals(refused.reason)) return reject(422,"REFERENCE_CHOICE_INVALID");
       if(refused.delay!=null) return waiting(503,refused.delay.toSeconds());
       if(Set.of("LOGIN_REQUIRED","REVOKED").contains(refused.reason)) return reject(403,"REFERENCE_AUTHORITY");
       return reject(422,"REFERENCE_DEFINITION_INVALID");
     }
     long delay=CsvHuman.retry(failure);
-    int status=failure instanceof DomainFailure d?d.status().value():0;
+    int status=failure instanceof DomainFailure d?d.status().value():CsvHuman.rateLimited(failure)?429:0;
     if(delay>0) return waiting(status==429?429:503,delay);
     if(failure instanceof SecurityException || status==401 || status==403) return reject(403,"REFERENCE_AUTHORITY");
     if(failure instanceof org.springframework.dao.DuplicateKeyException) return reject(409,"IDEMPOTENCY_CONFLICT");

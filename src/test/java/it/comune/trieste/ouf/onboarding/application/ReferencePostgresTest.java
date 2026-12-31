@@ -18,6 +18,18 @@ import org.springframework.test.util.ReflectionTestUtils;
 class ReferencePostgresTest extends RowCsvPracticeFixture {
   @org.junit.jupiter.api.AfterEach void resetExecution() {
     ReflectionTestUtils.setField(csv,"execution",configured);
+    ReflectionTestUtils.setField(csv,"referencesEnabled",false);
+  }
+
+  private ObjectNode[] reads(Practice p) {
+    var args=JSON.createObjectNode().put("contract",RowV2.CONTRACT).put("view","ROW_MODEL").put("batchId",p.batch());
+    args.set("unitProfileRef",p.open.get("unitProfileRef"));
+    return new ObjectNode[]{CodelistChatProjection.workflow(csv.read(p.user,p.id,p.scope.practiceRef())),
+        csv.row(p.user,p.scope,args)};
+  }
+
+  private void pending(Practice p,boolean expected) {
+    for(var read:reads(p)) assertEquals(JSON.getNodeFactory().booleanNode(expected),read.get("referenceReviewPending"));
   }
 
   @org.junit.jupiter.params.ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
@@ -40,10 +52,20 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     var candidate=(ObjectNode)fixture("ReferenceCandidatesPageV1").at("/items/0");
     candidate.putArray("from").add(p.basis.at("/plan/leaves/1/target/propertyIri"));
     var keys=fixture("ReferenceKeysPageV1");
+    var scanned=new java.util.concurrent.atomic.AtomicInteger();
     var available=new java.util.concurrent.atomic.AtomicBoolean();
+    var beforeSend=new java.util.concurrent.atomic.AtomicBoolean(publish);
+    var firstKey=new AtomicReference<String>();
     var semantic=new RowCsvTermCommandsTest.Semantic() {
       @Override public com.fasterxml.jackson.databind.JsonNode command(String op,String k,ObjectNode doc) {
         assertFalse(doc.toString().contains("Ombra"));
+        if("create".equals(op)) {
+          if(beforeSend.compareAndSet(true,false)) {
+            firstKey.set(k);
+            throw new RowCsvTermCommands.Refusal("WAITING",Duration.ZERO);
+          }
+          assertEquals(firstKey.get(),k);
+        }
         var result=super.command(op,k,doc);
         if("create".equals(op)) def.put("revisionId",result.path("revisionId").asText())
             .put("definitionId",result.path("artifactId").asText());
@@ -52,6 +74,7 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
       }
     };
     review.preparation=new ReferencePreparation(db,csv,"https://v.invalid/definitions/","municipality","semantic-office");
+    var refused=new java.util.concurrent.atomic.AtomicBoolean(!publish);
     var event=new AtomicReference<ObjectNode>();
     var supersede=new java.util.concurrent.atomic.AtomicBoolean();
     when(channel.reference(eq(p.tenant),eq(p.id),anyString(),any(),anyBoolean(),any(),any())).thenAnswer(call->{
@@ -81,14 +104,31 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         assertNotNull(call.getArgument(6));
         var page=keys.deepCopy();
         if(!available.get()) page.putArray("items");
+        else if(publish) {
+          var second=((ObjectNode)page.at("/items/0")).deepCopy().put("keyId",hash(candidate));
+          page.withArray("items").add(second);
+        }
+        else if(!publish && !body.hasNonNull("targetType") && scanned.get()<130) {
+          scanned.incrementAndGet();
+          int offset=body.hasNonNull("cursor")?Integer.parseInt(body.get("cursor").asText()):0;
+          if(offset<128) {
+            var item=page.at("/items/0").deepCopy();
+            var items=page.putArray("items");
+            for(int i=0;i<50;i++) items.add(((ObjectNode)item).deepCopy().put("sourceId",p.id)
+                .put("keyId",hash(JSON.valueToTree(offset*50+i))));
+            page.put("nextCursor",String.valueOf(offset+1));
+          }
+        }
         return page;
       }
       if(!(boolean)call.getArgument(4)) {
         assertTrue(call.<java.util.function.BooleanSupplier>getArgument(5).getAsBoolean());
         assertTrue(event.compareAndSet(null,body));
+        if(refused.get()) throw new IllegalArgumentException("REFERENCE_PREVIEW_CHANGED");
         throw new RowDelivery.Transient(7200,503);
       }
       assertEquals(ReferenceDelivery.lookup(event.get()),body);
+      if(refused.get()) return body.deepCopy().retain("eventId","bodyHash").put("status","ABSENT").putNull("state");
       if(supersede.compareAndSet(true,false))
         db.sql("update ouf_onboarding.csv_reference_delivery set fence=gen_random_uuid() where event_id=?")
             .param(UUID.fromString(body.path("eventId").asText())).update();
@@ -99,11 +139,61 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
       return receipt;
     });
     assertThrows(SecurityException.class,()->review.list(new CsvHuman.Reviewer(p.user,"ths",Instant.MAX),practice));
+    var discovery=new ReferenceWork(db,csv.referenceCard(actor,practice,false),"DISCOVER");
+    discovery.reserve();
+    discovery.failed(new RowDelivery.Transient(7200,503));
+    db.sql("""
+        update ouf_onboarding.csv_reference_work set attempts=128,began=clock_timestamp()-interval '2 days'
+        where practice_id=? and operation='DISCOVER'
+        """).param(practice).update();
+    assertEquals("WAITING",review.list(human,practice).path("state").asText());
+    assertTrue(db.sql("""
+        select incident_open from ouf_onboarding.csv_reference_dependency_impact
+        where tenant_id=? and dependency='ONBOARDING'
+        """).param(p.tenant).query(Boolean.class).single());
+    db.sql("update ouf_onboarding.csv_reference_work set due=clock_timestamp() where practice_id=?").param(practice).update();
+    var readerProof=ReferenceDelivery.proof(actor);
+    readerProof.putArray("scopes").add(ManagedOnboardingReviewService.READ).add(ManagedOnboardingReviewService.PREPARE);
+    var reader=new CsvHuman.Reviewer(ReferenceDelivery.principal(readerProof),"ths",human.expiresAt());
+    assertTrue(review.list(reader,practice).path("items").isEmpty());
+    assertThrows(SecurityException.class,()->review.decide(reader,practice,raw(fixture("decision"))));
     assertTrue(review.list(human,practice).path("items").isEmpty());
+    var original=reads(p);
+    ReflectionTestUtils.setField(csv,"referencesEnabled",true);
+    pending(p,false);
     available.set(true);
+    if(!publish) {
+      assertEquals("WAITING",review.list(human,practice).path("state").asText());
+      db.sql("update ouf_onboarding.csv_reference_work set due=clock_timestamp() where practice_id=?").param(practice).update();
+    }
     var questions=review.list(human,practice);
+    if(!publish) assertEquals(130,scanned.get());
     assertTrue(semantic.drafts.isEmpty());
     assertEquals("PROPOSED",questions.at("/items/0/state").asText());
+    pending(p,true);
+    ReflectionTestUtils.setField(csv,"referencesEnabled",false);
+    var disabled=reads(p);
+    for(int i=0;i<original.length;i++) {
+      assertFalse(original[i].has("referenceReviewPending"));
+      assertArrayEquals(RowModelService.csvBytes(original[i]),RowModelService.csvBytes(disabled[i]));
+    }
+    ReflectionTestUtils.setField(csv,"referencesEnabled",true);
+    for(String change:List.of("tenant_id='other'","review_version=review_version-1","review_revision=review_revision+1",
+        "review_until=clock_timestamp()")) {
+      tx.executeWithoutResult(status->{
+        db.sql("update ouf_onboarding.csv_reference_work set "+change+" where practice_id=? and operation='DISCOVER'")
+            .param(practice).update();
+        pending(p,false);
+        status.setRollbackOnly();
+      });
+    }
+    pending(p,true);
+    available.set(false);
+    assertTrue(review.list(human,practice).path("items").isEmpty());
+    pending(p,false);
+    available.set(true);
+    questions=review.list(human,practice);
+    pending(p,true);
     var b=fixture("ReferenceLocalPreviewV1").put("expectedVersion",questions.path("expectedVersion").intValue())
         .put("revision",questions.path("revision").intValue()).put("ruleId",questions.at("/items/0/ruleId").asText())
         .put("optionId",questions.at("/items/0/options/0/optionId").asText());
@@ -111,7 +201,23 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     if(publish) {
       var prepare=b.deepCopy().retain("ruleId","optionId","revision","expectedVersion")
           .put("contract","ReferencePrepareV1").put("commandKey",UUID.randomUUID().toString());
+      assertEquals("PREPARING",review.prepare(human,practice,raw(prepare),semantic).path("state").asText());
+      db.sql("update ouf_onboarding.csv_reference_work set due=clock_timestamp() where practice_id=?").param(practice).update();
+      assertEquals("CONFIRM_RETRY",assertThrows(RowCsvTermCommands.Refusal.class,
+          ()->review.prepare(human,practice,raw(prepare),semantic)).reason);
+      assertTrue(semantic.drafts.isEmpty());
+      prepare.put("commandKey",UUID.randomUUID().toString());
       assertEquals("READY",review.prepare(human,practice,raw(prepare),semantic).path("state").asText());
+      // A second offer of the same shape reuses the pending batch. Returning
+      // to the first option must still use the same one.
+      var alternative=questions.at("/items/0/options/1/optionId");
+      assertNotEquals(b.get("optionId"),alternative);
+      var other=prepare.deepCopy().put("commandKey",UUID.randomUUID().toString());
+      other.set("optionId",alternative);
+      assertEquals(semantic.batch,review.prepare(human,practice,raw(other),semantic).path("reviewBatchId").asText());
+      prepare.put("commandKey",UUID.randomUUID().toString());
+      assertEquals(semantic.batch,review.prepare(human,practice,raw(prepare),semantic).path("reviewBatchId").asText());
+      assertEquals(1,semantic.drafts.size());
     }
     var first=review.preview(human,practice,raw(b));
     assertEquals("Ombra 0",first.at("/examples/0/values/0").asText());
@@ -151,6 +257,8 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         approved=left==null?right:left;
       }
     } else {
+      db.sql("update ouf_onboarding.csv_reference_preview set expires_at=clock_timestamp() where practice_id=?").param(practice).update();
+      db.sql("update ouf_onboarding.csv_reference_option set expires_at=clock_timestamp() where practice_id=?").param(practice).update();
       var restarted=new ReferenceReview(db,tx,csv,channel,signer,null);
       restarted.preparation=new ReferencePreparation(db,csv,"https://v.invalid/definitions/","municipality","semantic-office");
       approved=restarted.decide(human,practice,raw(c),semantic);
@@ -160,9 +268,22 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     assertThrows(IllegalArgumentException.class,()->review.decide(human,practice,raw(second)));
     assertEquals("APPROVED",approved.get("state").asText());
     assertEquals(approved,review.decide(human,practice,raw(c)));
+    pending(p,false);
     assertThrows(IllegalArgumentException.class,()->review.decide(human,practice,raw(c.put("decision","REVOKE"))));
-    var ref=UUID.fromString(approved.get("decisionRef").asText());
     new ReferenceDelivery(db,channel,signer,csv).drain();
+    if(refused.get()) {
+      var correctedPage=review.list(human,practice);
+      assertEquals("NEEDS_REVIEW",correctedPage.at("/items/0/state").asText());
+      b.set("optionId",correctedPage.at("/items/0/options/0/optionId"));
+      var retry=review.preview(human,practice,raw(b));
+      c.put("decision","CONFIRM").put("commandKey",UUID.randomUUID().toString()).set("previewHash",retry.get("previewHash"));
+      approved=review.decide(human,practice,raw(c),semantic);
+      assertEquals(1,approved.get("version").asInt());
+      refused.set(false);
+      event.set(null);
+      new ReferenceDelivery(db,channel,signer,csv).drain();
+    }
+    var ref=UUID.fromString(approved.get("decisionRef").asText());
     assertNotNull(event.get());
     assertFalse(canonical(event.get()).contains("Ombra"));
     assertEquals(1,db.sql("""
@@ -170,23 +291,32 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         where decision_ref=? and lookup_required and state='WAITING' and due>clock_timestamp()+interval '119 minutes'
         """).param(ref).update());
     db.sql("update ouf_onboarding.csv_reference_delivery set attempts=128 where decision_ref=?").param(ref).update();
-    var delivery=new ReferenceDelivery(db,channel,signer,csv);
-    delivery.drain();
-    assertEquals("PAUSED_EXHAUSTED",db.sql("select budget_state from ouf_onboarding.csv_reference_delivery where decision_ref=?")
-        .param(ref).query(String.class).single());
-    var renewal=JSON.createObjectNode().put("version",0).put("revision",b.path("revision").asInt())
-        .put("decisionRef",UUID.randomUUID().toString()).put("reason","RETRY_RECONCILIATION").put("attempts",4).put("seconds",600);
-    delivery.renew(human,practice,ref,raw(renewal));
-    assertThrows(IllegalArgumentException.class,()->delivery.renew(human,practice,ref,raw(renewal)));
+    db.sql("update ouf_onboarding.csv_reference_delivery set created_at=clock_timestamp()-interval '48 hours' where decision_ref=?").param(ref).update();
     supersede.set(true);
     new ReferenceDelivery(db,channel,signer,csv).drain();
     assertEquals(1,db.sql("""
         update ouf_onboarding.csv_reference_delivery set due=clock_timestamp()
-        where decision_ref=? and receipt is null and fence is not null and attempts=1 and lookup_required
+        where decision_ref=? and receipt is null and fence is not null and attempts=129 and lookup_required
         """).param(ref).update());
     new ReferenceDelivery(db,channel,signer,csv).drain();
     assertEquals("DELIVERED",review.list(human,practice).at("/items/0/state").asText());
-    assertEquals(1,db.sql("""
+    available.set(false);
+    var withdrawal=review.list(human,practice).at("/items/0/options/0");
+    pending(p,false);
+    assertEquals("Revoca la regola",withdrawal.path("label").asText());
+    var revoke=b.deepCopy().put("optionId",withdrawal.get("optionId").asText()).putNull("separator");
+    revoke.putArray("placeholders");
+    var checked=review.preview(human,practice,raw(revoke));
+    assertTrue(checked.get("examples").isEmpty());
+    var withdrawalCommand=c.deepCopy().put("decision","REVOKE").put("commandKey",UUID.randomUUID().toString());
+    withdrawalCommand.set("previewHash",checked.required("previewHash"));
+    assertEquals("REVOKED",review.decide(human,practice,raw(withdrawalCommand),semantic).path("state").asText());
+    pending(p,false);
+    // Deliver it here. The queue is shared, and the next case would otherwise send this event first.
+    event.set(null);
+    new ReferenceDelivery(db,channel,signer,csv).drain();
+    assertEquals("REVOKE",event.get().get("action").asText());
+    assertEquals(publish?2:3,db.sql("""
         select count(*) from ouf_onboarding.csv_reference_delivery join ouf_onboarding.csv_reference_decision using(decision_ref)
         where tenant_id=?
         """).param(p.tenant).query(Integer.class).single());

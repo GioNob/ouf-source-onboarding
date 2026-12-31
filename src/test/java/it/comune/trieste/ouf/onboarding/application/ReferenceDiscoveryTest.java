@@ -130,4 +130,71 @@ class ReferenceDiscoveryTest {
     assertEquals(1,remote.decisions);
     assertEquals(1,remote.drafts.size());
   }
+  @Test void terminalPropertyAndVerifiedDependency() {
+    var m=model();
+    var plan=m.withObject("/plan");
+    var node=plan.putArray("nodes").addObject().put("id","n-1").put("parent","record");
+    var edge=node.putArray("path").addObject().put("propertyIri","urn:test:relation").put("classIri","urn:test:target");
+    edge.putArray("key").add("secret0");
+    var leaf=(ObjectNode)plan.at("/leaves/3");
+    leaf.withObject("/target").put("node","n-1");
+    leaf.withArray("dependsOn").add("secret0");
+    var eligible=ReferenceDiscovery.columns(m);
+    assertTrue(eligible.containsKey("urn:test:3"));
+    assertFalse(eligible.containsKey("urn:test:0"));
+    var links=ReferenceDiscovery.links(eligible);
+    assertEquals("urn:test:relation",links.at("/0/relation").asText());
+    assertEquals("urn:test:target",links.at("/0/targetType").asText());
+    assertEquals("urn:test:3",links.at("/0/property").asText());
+  }
+
+  @Test void normalizedChainsAndTypedCitations() {
+    var def=fixture("definition");
+    var profile=(ObjectNode)def.at("/profiles/0");
+    profile.putArray("modes").add("normalizzato");
+    var aliases=profile.withArray("aliases");
+    aliases.addObject().put("component",0).put("from","à").put("to","b");
+    aliases.addObject().put("component",0).put("from","b").put("to","c");
+    ReferenceBindingV1.profile(def,"p1",1);
+    var samples=JSON.createArrayNode();
+    samples.addObject().put("row",0).putArray("values").add(" A-;  é / 1; ?? ");
+    var selector=fixture("ReferenceLocalPreviewV1");
+    var result=ReferenceBindingV1.examples(selector,samples,profile);
+    assertEquals("B",result.at("/0/citations/0/parts/0").asText());
+    assertEquals("E1",result.at("/0/citations/1/parts/0").asText());
+    assertEquals("IGNORED",result.at("/0/citations/2/effect").asText());
+    aliases.addObject().put("component",0).put("from","C").put("to","A");
+    assertThrows(IllegalArgumentException.class,()->ReferenceBindingV1.profile(def,"p1",1));
+    aliases.removeAll();
+    profile.putArray("modes").add("nome");
+    ((ObjectNode)samples.get(0)).putArray("values").add("z-é a");
+    assertEquals("A E Z",ReferenceBindingV1.examples(selector,samples,profile).at("/0/citations/0/parts/0").asText());
+    profile.putArray("modes").add("identico");
+    ((ObjectNode)samples.get(0)).putArray("values").add("01,50;?;01,50");
+    var citations=ReferenceBindingV1.examples(selector,samples,profile,List.of("DECIMAL_COMMA_V1")).at("/0/citations");
+    assertEquals("1.5",citations.at("/0/parts/0").asText());
+    assertEquals("INVALID",citations.at("/1/effect").asText());
+    assertEquals("IGNORED",citations.at("/2/effect").asText());
+  }
+  @Test void readerConversionsAndBadDatesStayLocal() {
+    var profile=(ObjectNode)fixture("definition").at("/profiles/0");
+    var selector=fixture("ReferenceLocalPreviewV1");
+    var samples=JSON.createArrayNode();
+    var values=samples.addObject().put("row",0).putArray("values");
+    for(var example:List.of(
+        List.of("INTEGER_GROUP_DOT_V1","01.234","1234"),
+        List.of("DATE_DMY_V1","29/02/2024","2024-02-29"),
+        List.of("DATETIME_ISO_OFFSET_V1","2024-01-01T10:00+01:00","2024-01-01T09:00:00Z"),
+        List.of("BOOLEAN_IT_V1","Sì","true"),
+        List.of("IDENTITY"," A ","A"))) {
+      values.removeAll().add(example.get(1));
+      var citation=ReferenceBindingV1.examples(selector,samples,profile,List.of(example.getFirst())).at("/0/citations/0");
+      assertEquals("LOOKUP",citation.get("effect").asText());
+      assertEquals(example.get(2),citation.at("/parts/0").asText());
+      assertEquals(example.get(1),values.get(0).asText());
+    }
+    values.removeAll().add("29/02/2023");
+    assertEquals("INVALID",ReferenceBindingV1.examples(selector,samples,profile,List.of("DATE_DMY_V1"))
+        .at("/0/citations/0/effect").asText());
+  }
 }

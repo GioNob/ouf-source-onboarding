@@ -164,19 +164,84 @@ final class ReferenceBindingV1 {
       long previous=-1;
       for(var index:p.get("context")) previous=number(index,previous+1,count-1);
       array(p.get("aliases"),0,256);
-      var aliases=new HashMap<List<Object>,String>();
-      for(var alias:p.get("aliases")) {
-        fields(alias,"component","from","to");
-        long index=number(alias.get("component"),0,count-1);
-        String from=token(alias.get("from")),to=token(alias.get("to"));
-        String old=aliases.put(List.of(index,from),to);
-        require(old==null || old.equals(to),PROFILE);
-      }
-      for(var entry:aliases.entrySet()) require(!aliases.containsKey(List.of(entry.getKey().getFirst(),entry.getValue())),PROFILE);
+      aliases(p);
       if(name.equals(profileId)) selected=p;
     }
     require(selected!=null && selected.get("modes").size()==width,PROFILE);
     return selected;
+  }
+
+  private enum Mode {
+    identico, normalizzato, nome;
+    private static boolean space(int c) { return c<=0xffff && CellWhitespace.contains((char)c) || c>=28 && c<=31; }
+    private static boolean punctuation(int c){
+      return switch(Character.getType(c)){
+        case Character.CONNECTOR_PUNCTUATION,Character.DASH_PUNCTUATION,Character.START_PUNCTUATION,
+            Character.END_PUNCTUATION,Character.INITIAL_QUOTE_PUNCTUATION,Character.FINAL_QUOTE_PUNCTUATION,
+            Character.OTHER_PUNCTUATION -> true;
+        default -> false;
+      };
+    }
+    static String trim(String s){
+      int a=0,b=s.length();
+      while(a<b && space(s.charAt(a)))a++;
+      while(b>a && space(s.charAt(b-1)))b--;
+      return s.substring(a,b);
+    }
+
+    // Combining class, not the general Mn category. A class-zero mark blocks
+    // canonical reordering of the two surrounding marks (classes 240 and 1).
+    private static boolean combining(int c){
+      if(Character.getType(c)!=Character.NON_SPACING_MARK && Character.getType(c)!=Character.COMBINING_SPACING_MARK)return false;
+      return !Normalizer.isNormalized("\u0345"+Character.toString(c)+"\u0334",Normalizer.Form.NFD);
+    }
+
+    static int compare(String a,String b){
+      for(int i=0;i<Math.min(a.length(),b.length());){
+        int left=a.codePointAt(i),right=b.codePointAt(i);
+        if(left!=right)return Integer.compare(left,right);
+        i+=Character.charCount(left);
+      }
+      return Integer.compare(a.length(),b.length());
+    }
+
+    public String apply(String value){
+      String s=Mode.trim(value);
+      if(this==identico)return s;
+      var out=new StringBuilder();
+      Normalizer.normalize(s.toUpperCase(Locale.ROOT),Normalizer.Form.NFD).codePoints().forEach(c->{
+        if(combining(c))return;
+        if(this==nome)out.appendCodePoint(space(c) || punctuation(c)?' ':c);
+        else if(!space(c) && ".-/".indexOf(c)<0)out.appendCodePoint(c);
+      });
+      if(this!=nome)return out.toString();
+      String[] words=out.toString().strip().split(" +");
+      Arrays.sort(words,Mode::compare);
+      return String.join(" ",words);
+    }
+  }
+
+  private static List<Map<String,String>> aliases(JsonNode profile) {
+    var maps=new ArrayList<Map<String,String>>();
+    for(var ignored:profile.get("modes")) maps.add(new HashMap<>());
+    for(var alias:profile.get("aliases")) {
+      fields(alias,"component","from","to");
+      int index=(int)number(alias.get("component"),0,maps.size()-1);
+      var mode=Mode.valueOf(profile.get("modes").get(index).asText());
+      String from=mode.apply(token(alias.get("from"))),to=mode.apply(token(alias.get("to")));
+      require(!from.isEmpty() && !to.isEmpty() && (mode!=Mode.nome || !from.contains(" ") && !to.contains(" ")),PROFILE);
+      var previous=maps.get(index).putIfAbsent(from,to);
+      require(previous==null || previous.equals(to),PROFILE);
+    }
+    for(var map:maps) {
+      var done=new HashSet<String>();
+      for(String start:map.keySet()) {
+        var path=new HashSet<String>();
+        for(String key=start;key!=null && !done.contains(key);key=map.get(key)) require(path.add(key),PROFILE);
+        done.addAll(path);
+      }
+    }
+    return maps;
   }
 
   static String compatibility(JsonNode b,JsonNode def) {
@@ -202,6 +267,12 @@ final class ReferenceBindingV1 {
 
   /** Interpret a cell locally. Only the publisher can establish a match. */
   static ArrayNode examples(JsonNode spec,ArrayNode samples,JsonNode profile) {
+    return examples(spec,samples,profile,Collections.nCopies(profile.get("modes").size(),"IDENTITY"));
+  }
+
+  static ArrayNode examples(JsonNode spec,ArrayNode samples,JsonNode profile,List<String> readers) {
+    var aliases=aliases(profile);
+    require(readers.size()==aliases.size(),COMPONENT);
     array(samples,0,20);
     var out=JSON.createArrayNode();
     String separator=spec.path("separator").textValue();
@@ -215,37 +286,51 @@ final class ReferenceBindingV1 {
       var row=out.addObject().put("row",sample.path("row").intValue());
       row.set("values",values);
       var citations=row.putArray("citations");
-      if(separator==null) citation(values,profile,placeholders,citations);
+      if(separator==null) citation(values,profile,placeholders,citations,readers,aliases,false);
       else {
         require(values.size()==1 && tokenCount(values.get(0).asText(),separator)<=1024,COMPONENT);
+        var seen=new HashSet<String>();
         for(String part:values.get(0).asText().split(java.util.regex.Pattern.quote(separator),-1))
-          citation(JSON.createArrayNode().add(part.strip()),profile,placeholders,citations);
+          citation(JSON.createArrayNode().add(part),profile,placeholders,citations,readers,aliases,!seen.add(part));
       }
     }
     return out;
   }
 
-  private static void citation(JsonNode values,JsonNode profile,Set<String> placeholders,ArrayNode citations) {
+  private static void citation(JsonNode values,JsonNode profile,Set<String> placeholders,ArrayNode citations,
+                               List<String> readers,List<Map<String,String>> aliases,boolean duplicate) {
     var entry=citations.addObject();
     var parts=entry.putArray("parts");
     int missing=0;
+    boolean invalid=false;
     for(int i=0;i<values.size();i++) {
-      var value=values.get(i);
-      require(value.isValueNode(),COMPONENT);
-      if(value.isNull() || value.asText().isBlank() || placeholders.contains(value.asText())) {
+      var raw=values.get(i);
+      require(raw.isValueNode(),COMPONENT);
+      String text=Mode.trim(raw.asText(""));
+      if(duplicate || text.isEmpty() || placeholders.contains(text)) {
         missing++;
-        parts.add(value);
-      } else if(value.isTextual()) {
-        String mode=profile.path("modes").get(i).asText();
-        String normalized=value.asText();
-        if(!"identico".equals(mode))
-          normalized=Normalizer.normalize(normalized,Normalizer.Form.NFC).strip().replaceAll("(?U)\\s+"," ").toLowerCase(Locale.ROOT);
-        for(var alias:profile.path("aliases")) if(i==alias.path("component").intValue()
-            && normalized.equals(alias.path("from").textValue())) { normalized=alias.path("to").textValue(); break; }
-        parts.add(normalized);
-      } else parts.add(value);
+        parts.add(text);
+        continue;
+      }
+      Object typed=RowKeyPart.strict(raw,readers.get(i));
+      if(typed==null) {
+        invalid=true;
+        parts.add(text);
+        continue;
+      }
+      var mode=Mode.valueOf(profile.get("modes").get(i).asText());
+      String value=mode.apply(typed instanceof java.math.BigDecimal decimal?decimal.toPlainString():typed.toString());
+      var map=aliases.get(i);
+      if(mode==Mode.nome && !map.isEmpty()) {
+        var words=value.split(" ");
+        for(int n=0;n<words.length;n++) words[n]=map.getOrDefault(words[n],words[n]);
+        Arrays.sort(words,Mode::compare);
+        value=String.join(" ",words);
+      } else value=map.getOrDefault(value,value);
+      if(value.isEmpty()) invalid=true;
+      parts.add(value);
     }
-    entry.put("effect",missing==0?"LOOKUP":missing==values.size()?"IGNORED":"INCOMPLETE");
+    entry.put("effect",missing==values.size()?"IGNORED":missing>0?"INCOMPLETE":invalid?"INVALID":"LOOKUP");
   }
 
   static ObjectNode preview(ObjectNode binding,ArrayNode samples,ObjectNode response) {

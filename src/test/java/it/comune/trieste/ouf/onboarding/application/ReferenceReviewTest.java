@@ -10,6 +10,34 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 class ReferenceReviewTest {
+  @Test void chatExposesOnlyTheBoolean() {
+    var body=new LinkedHashMap<String,Object>();
+    body.put("version",7);
+    body.put("questions",List.of("private"));
+    var key="referenceReviewPending";
+    for(Object invalid:List.of("true",1,Map.of("ruleId","private"))) {
+      body.put(key,invalid);
+      assertEquals("{\"version\":7}",CodelistChatProjection.workflow(body).toString());
+    }
+    for(boolean value:List.of(false,true)) {
+      body.put(key,value);
+      assertEquals(JSON.createObjectNode().put("version",7).put(key,value),CodelistChatProjection.workflow(body));
+    }
+  }
+
+  @Test void onlyAutomaticUndecidedQuestions() {
+    var option=JSON.createObjectNode();
+    option.putObject("candidate").put("evidence","HUMAN_MAPPING");
+    assertFalse(ReferenceReview.pending("PROPOSED",List.of(option)));
+    var automatic=option.deepCopy();
+    automatic.withObject("/candidate").put("evidence","QUALIFIED_LABEL");
+    assertTrue(ReferenceReview.pending("PROPOSED",List.of(option,automatic)));
+    assertTrue(ReferenceReview.pending("PREVIEWED",List.of(automatic)));
+    for(String state:List.of("DELIVERED","REVOKED","NOT_A_REFERENCE","WAITING","PREPARING_DEFINITION"))
+      assertFalse(ReferenceReview.pending(state,List.of(automatic)));
+    assertFalse(ReferenceReview.pending("NEEDS_REVIEW",List.of(automatic.put("withdrawal",true))));
+  }
+
   private static ObjectNode binding() { return (ObjectNode)read(EVENT).get("binding"); }
   private static ReferenceReview.Card card(ObjectNode b) {
     return new ReferenceReview.Card(UUID.fromString(b.get("practiceRef").asText()),"t1",b.get("sourceId").asText(),
@@ -129,7 +157,10 @@ class ReferenceReviewTest {
         new it.comune.trieste.ouf.authorization.PrincipalContext.IdentityClaims(Set.of("reviewer"),"human-test",Set.of(),null));
     var saved=ReferenceDelivery.proof(actor);
     assertEquals(actor,ReferenceDelivery.principal(saved));
-    var event=read(EVENT);
+    var event=ReferenceDiscoveryTest.fixture("install");
+    var keyId=ReferenceDiscoveryTest.fixture("ReferenceKeysPageV1").at("/items/0/keyId").asText();
+    var reader=saved.deepCopy();
+    reader.putArray("scopes").add(ManagedOnboardingReviewService.READ).add(ManagedOnboardingReviewService.PREPARE);
     for(boolean preview:List.of(true,false)) {
       var body=preview?ReferenceDiscoveryTest.fixture("ReferenceKeysV1"):event.deepCopy();
       var human=new CsvHuman.Reviewer(actor,"ths-test",Instant.now().plusSeconds(120));
@@ -139,20 +170,29 @@ class ReferenceReviewTest {
         unsafe.putArray("samples").addObject().put("row",0).putArray("values").add("A;B;??");
         assertThrows(IllegalArgumentException.class,()->signer.reference(human,unsafe,raw,"onboarding-test",true));
       }
-      var signed=signer.reference(human,body,raw,"onboarding-test",preview);
+      var limited=new CsvHuman.Reviewer(ReferenceDelivery.principal(reader),"ths-test",human.expiresAt());
+      if(!preview) assertThrows(SecurityException.class,()->signer.reference(limited,body,raw,"onboarding-test",false,keyId));
+      var signed=signer.reference(preview?limited:human,body,raw,"onboarding-test",preview,preview?null:keyId);
       var proof=parse(Base64.getUrlDecoder().decode(signed.substring(0,signed.indexOf('.'))));
       assertEquals(hash(body).substring(7),proof.get("requestHash").asText());
       assertEquals(HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(raw)),proof.get("bodyHash").asText());
-      assertEquals(preview?5:7,proof.get("binding").size());
+      assertEquals(preview?5:8,proof.get("binding").size());
+      if(!preview) {
+        assertEquals(5,body.size());
+        assertEquals(keyId,proof.at("/binding/keyId").asText());
+        var revoke=body.deepCopy().put("action","REVOKE");
+        var token=signer.reference(human,revoke,revoke.toString().getBytes(StandardCharsets.UTF_8),"onboarding-test",false,null);
+        assertFalse(parse(Base64.getUrlDecoder().decode(token.substring(0,token.indexOf('.')))).get("binding").has("keyId"));
+      }
       assertEquals(preview?ManagedOnboardingReviewService.PREPARE:RowModelService.REVIEW,proof.path("capability").asText());
       assertEquals(30,proof.path("exp").asLong()-proof.path("iat").asLong());
       assertFalse(proof.toString().contains("A;B;??"));
       assertThrows(SecurityException.class,()->signer.reference(new CsvHuman.Reviewer(actor,"ths-test",Instant.EPOCH),
-          body,raw,"onboarding-test",preview));
+          body,raw,"onboarding-test",preview,preview?null:keyId));
     }
   }
 
-  @Test void uncertainDeliveryAndBoundedOutage() {
+  @Test void uncertainDeliveryAndProlongedOutage() {
     var event=read(EVENT);
     var lookup=ReferenceDelivery.lookup(event);
     assertEquals(4,lookup.size());
@@ -174,11 +214,18 @@ class ReferenceReviewTest {
     state.put("activeVersion",1);
     assertTrue(ReferenceDelivery.accepted(event,reply,true));
     assertThrows(IllegalArgumentException.class,()->ReferenceDelivery.accepted(event.put("action","REVOKE"),reply,true));
-    var start=Instant.EPOCH;
-    assertFalse(ReferenceDelivery.exhausted(40,start,start.plusSeconds(18000),7200));
-    assertTrue(ReferenceDelivery.exhausted(128,start,start,0));
-    assertTrue(ReferenceDelivery.exhausted(1,start,start.plusSeconds(86399),1));
+    for(int attempts:List.of(128,129,10000,Integer.MAX_VALUE)) {
+      long delay=ReferenceWork.backoff(attempts);
+      assertTrue(delay>=900 && delay<=1080);
+    }
     for(int s:List.of(408,425,429,500,502,503,504,599))
       assertTrue(RowRetry.seconds(0,new RowDelivery.Transient(7200,s))>=7200);
+  }
+  @Test void privateRefusalsAreClosedAndRetainTheirMeaning() {
+    for(var code:List.of("REFERENCE_EVENT_CONFLICT","REFERENCE_CURSOR_STALE","REFERENCE_COMPONENT_INVALID")) {
+      var problem=JSON.createObjectNode().put("status","REJECTED").put("code",code);
+      assertEquals(code,RowControlGateway.referenceFailure(code.endsWith("INVALID")?422:409,problem).getMessage());
+      assertEquals("REFERENCE_ARGUMENTS",RowControlGateway.referenceFailure(400,problem).getMessage());
+    }
   }
 }

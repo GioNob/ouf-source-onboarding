@@ -4482,6 +4482,15 @@ class RowCsvPersistenceTest {
     assertThat(review.list(person,practice).path("items").size()).isZero();
     assertThat(review.published(person).toString()).contains(practice.toString());
     assertThat(review.list(person,practice).at("/items/0/state").asText()).isEqualTo("PROPOSED");
+    org.springframework.test.util.ReflectionTestUtils.setField(csv,"referencesEnabled",true);
+    try {
+      // The visible head is empty here: ReferencePostgresTest covers the same signal through both complete reads.
+      Boolean pending=org.springframework.test.util.ReflectionTestUtils.invokeMethod(csv,"referencePending",
+          (Object)org.springframework.test.util.ReflectionTestUtils.invokeMethod(csv,"readable",user,id,practice));
+      assertThat(pending).isTrue();
+    } finally {
+      org.springframework.test.util.ReflectionTestUtils.setField(csv,"referencesEnabled",false);
+    }
   }
 
   private void phaseVisible() {

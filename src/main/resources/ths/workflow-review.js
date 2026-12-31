@@ -279,16 +279,16 @@
     if (card.authority_ref && card.authority_ref !== publisher) fact('Autorità di riferimento', card.authority_ref);
     fact('Descrizione', card.description_json?.it || card.description_json?.en ||
       card.definition_json?.description?.it || 'Descrizione non disponibile nella fonte.');
-    if (card.definition_json?.contract==='ReferenceDefinitionV1') {
-      const d=card.definition_json;
-      fact('Provenienza',d.origin);
-      fact('Relazione',d.iri);
-      fact('Inversa',d.inverseIri);
-      fact('Tipi collegati',d.domain+' → '+d.range);
-      fact('Numero massimo per voce in uscita',d.maxOut??'Nessun limite dichiarato');
-      fact('Numero massimo per voce in entrata',d.maxIn??'Nessun limite dichiarato');
-      for(const p of d.profiles) fact('Confronto '+p.id,p.modes.join(' · ')+(p.precise?' · richiede conferma di precisione':''));
-    }
+    /* references */ if (card.definition_json?.contract==='ReferenceDefinitionV1') {
+    /* references */ const d=card.definition_json;
+    /* references */ fact('Provenienza',d.origin);
+    /* references */ fact('Relazione',d.iri);
+    /* references */ fact('Inversa',d.inverseIri);
+    /* references */ fact('Tipi collegati',d.domain+' → '+d.range);
+    /* references */ fact('Numero massimo per voce in uscita',d.maxOut??'Nessun limite dichiarato');
+    /* references */ fact('Numero massimo per voce in entrata',d.maxIn??'Nessun limite dichiarato');
+    /* references */ for(const p of d.profiles) fact('Confronto '+p.id,p.modes.join(' · ')+(p.precise?' · richiede conferma di precisione':''));
+    /* references */ }
     const details = termDetails(card.definition_json);
     if (details) fact('Dettagli del termine', details);
     if (source.license) fact('Licenza', source.license);
