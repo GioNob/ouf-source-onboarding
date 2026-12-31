@@ -4,6 +4,7 @@ import it.comune.trieste.ouf.onboarding.authorization.MappingReader;
 
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
 import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.*;
@@ -35,6 +36,7 @@ final class RowCsvExecution {
     };
   }
 
+  @JsonInclude(JsonInclude.Include.NON_NULL)
   record LoadOutcome(boolean hasExcluded,boolean hasAnomalies,boolean hasUnreadable,Boolean hasPending,
                      boolean hasBlocks,Set<Integer> anomalyOrdinals,Set<Integer> unreadableOrdinals,Set<Integer> pendingOrdinals) {}
 

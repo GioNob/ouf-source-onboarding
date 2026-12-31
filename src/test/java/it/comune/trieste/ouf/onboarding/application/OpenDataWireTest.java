@@ -239,6 +239,23 @@ class OpenDataWireTest {
     assertTrue(OpenDataPhase.STOP.lookup(130));
   }
 
+  @Test void publishedPracticeKeepsOnlyPublicSummaryFields() {
+    String review="https://ouf.example/trusted-human/published-data/?practice="+UUID.randomUUID();
+    for(var state:List.of(fixture.at("/cases/1/ack/state"),fixture.required("held"),
+        fixture.at("/cases/3/ack/state"),fixture.at("/cases/0/ack/state"))) {
+      var summary=OpenDataWire.summary(state,review);
+      var visibility=Map.<String,Object>of("visibilityUrl",review,"openData",summary);
+      var projected=CodelistChatProjection.publishedRow(visibility);
+      assertFalse(CodelistChatProjection.workflow(visibility).has("openData"));
+      assertEquals(summary,projected.get("openData"));
+      if("ACTIVE".equals(summary.path("status").asText())) assertEquals(7,summary.size());
+      if(!OpenDataWire.publicRule(state)) assertTrue(projected.at("/openData/url").isNull());
+      summary.set("rule",state.get("rule"));
+      summary.put("note","private");
+      assertEquals(projected,CodelistChatProjection.publishedRow(visibility));
+    }
+  }
+
   @Test void allGatewayExamples() {
     assertEquals("sha256:232f5979800cea0eae60c03e1847582c2de94af7f7f32ade826504b8636c6e17",hash(fixture));
     for(var example:fixture.required("cases")) {
