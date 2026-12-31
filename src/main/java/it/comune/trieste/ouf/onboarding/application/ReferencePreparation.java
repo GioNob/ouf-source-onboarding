@@ -38,6 +38,7 @@ final class ReferencePreparation {
   private void authorize(CsvHuman.Reviewer human,Card card,boolean publish) {
     human.active();
     var current=csv.referenceCard(human.actor(),card.id(),false);
+    if(publish) csv.referenceAuthority(human.actor(),card.source());
     require(card.version()==current.version() && card.config().equals(current.config()),CHANGED);
     for(var capability:publish?List.of("review","approve","publish"):
         List.of("propose","review.prepare","proposal.read","approval.request","review")) {
@@ -63,8 +64,7 @@ final class ReferencePreparation {
             intent_key=:key,intent_hash=:hash
           where option_id=:id and version=:v and not completed and exists(
             select from ouf_onboarding.csv_reference_work w join ouf_onboarding.csv_reference_option o using(practice_id)
-            where o.option_id=:id and w.fence=:f and w.due>clock_timestamp()
-              and w.began+w.max_seconds*interval '1 second'>clock_timestamp() for update of w)
+            where o.option_id=:id and w.fence=:f and w.due>clock_timestamp() for update of w)
           """).param("doc",canonical(doc)).param("key",key==null?null:id(key)).param("hash",key==null?null:hash(doc.get("intent")))
           .param("id",option).param("f",work.fence()).param("v",version).update()==1,CONFLICT);
       version++;
@@ -74,6 +74,13 @@ final class ReferencePreparation {
   private Plan load(UUID option) {
     return db.sql("select document,version from ouf_onboarding.csv_reference_preparation where option_id=? and not completed")
         .param(option).query((r,i)->new Plan(option,parseFile(r.getString(1)),r.getLong(2))).optional().orElse(null);
+  }
+
+  boolean pending(Card card,JsonNode selector) {
+    return db.sql("""
+        select exists(select from ouf_onboarding.csv_reference_preparation p
+          where p.tenant_id=? and p.option_id::text=? and p.command_hash=? and not p.completed and p.intent_key is null)
+        """).param(card.tenant()).param(selector.path("optionId").asText()).param(hash(selector)).query(Boolean.class).single();
   }
 
   String status(UUID option) {
@@ -116,6 +123,28 @@ final class ReferencePreparation {
           values(?,?,?,?,?,?) on conflict do nothing
           """).param(uuid).param(card.tenant()).param(initial.at("/items/0/create/semanticId").asText())
           .param(id(selector.get("commandKey").asText())).param(hash(selector)).param(canonical(initial)).update();
+      // A prepared relationship is common to the tenant. Transfer only an idle,
+      // identical proposal, after checking the live batch with this HUMAN.
+      var existing=db.sql("""
+          select option_id,document,version from ouf_onboarding.csv_reference_preparation
+          where tenant_id=? and semantic_id=? and not completed
+          """).param(card.tenant()).param(initial.at("/items/0/create/semanticId").asText())
+          .query((r,i)->new Plan(r.getObject(1,UUID.class),parseFile(r.getString(2)),r.getLong(3))).optional().orElseThrow(
+              ()->new IllegalArgumentException(CONFLICT));
+      if(!uuid.equals(existing.option)) {
+        require(!existing.doc.has("intent") && initial.at("/items/0/create").equals(existing.doc.at("/items/0/create")),CONFLICT);
+        if(RowCsvTermPlan.state(existing.doc)==READY && Instant.now().isBefore(Instant.parse(existing.doc.path("expiresAt").asText())))
+          RowCsvTermCommands.card(existing.doc,remote.card(existing.doc.required("batch").asText()),false,Instant.now());
+        work.check();
+        require(db.sql("""
+            update ouf_onboarding.csv_reference_preparation p set option_id=:newId,version=version+1
+            where option_id=:oldId and version=:v and not completed and intent_key is null
+              and exists(select from ouf_onboarding.csv_reference_work where fence=:f and due>clock_timestamp() for update)
+              and not exists(select from ouf_onboarding.csv_reference_option o join ouf_onboarding.csv_reference_work w using(practice_id)
+                where o.option_id=:oldId and w.fence<>:f and w.due>clock_timestamp())
+            """).param("newId",uuid).param("oldId",existing.option).param("v",existing.version).param("f",work.fence())
+            .update()==1,CONFLICT);
+      }
       p=load(uuid);
     }
     require(p!=null && initial.at("/items/0/create").equals(p.doc.at("/items/0/create")),CONFLICT);
@@ -127,7 +156,22 @@ final class ReferencePreparation {
       require(!plan.doc.path("pendingDuplicate").asBoolean() && !plan.doc.has("publishedDuplicates"),CONFLICT);
       authorize(human,card,false);
       work.check();
-      RowCsvTermCommands.step(plan.doc,remote,doc->plan.save(work));
+      // A replay of the failed HTTP request cannot confirm a missing receipt.
+      // Only a new explicit prepare may confirm. The Semantic key never changes.
+      if(plan.doc.has("retryRequestedBy")) {
+        if(selector.get("commandKey").equals(plan.doc.get("retryRequestedBy")))
+          throw new RowCsvTermCommands.Refusal("CONFIRM_RETRY",null);
+        plan.doc.remove("retryRequestedBy");
+        plan.doc.put("confirmedRetry",true);
+      }
+      try { RowCsvTermCommands.step(plan.doc,remote,doc->plan.save(work)); }
+      catch(RowCsvTermCommands.Refusal failure) {
+        if("CONFIRM_RETRY".equals(failure.reason)) {
+          plan.doc.set("retryRequestedBy",selector.get("commandKey"));
+          plan.save(work);
+        }
+        throw failure;
+      }
       plan.save(work);
       require(!plan.doc.path("pendingDuplicate").asBoolean() && !plan.doc.has("publishedDuplicates"),CONFLICT);
     }
@@ -136,7 +180,7 @@ final class ReferencePreparation {
   }
 
   ObjectNode prepared(CsvHuman.Reviewer human,Card card,JsonNode selector,JsonNode option) {
-    authorize(human,card,true);
+    authorize(human,card,false);
     var p=load(id(selector.get("optionId").asText()));
     require(p!=null && Set.of(READY,PUBLISHING,REFRESHING).contains(RowCsvTermPlan.state(p.doc)),CHANGED);
     var create=RowCsvTermPlan.reference(option.get("candidate"),namespace,owner,authority).at("/items/0/create");
@@ -144,8 +188,22 @@ final class ReferencePreparation {
     return p.doc;
   }
 
+  // A submitted decision has its own lifecycle, independent of preview TTL.
+  // Never send a new decision from this path.
+  ObjectNode submitted(Card card,ObjectNode command,String owner) {
+    return db.sql("""
+        select p.document,p.intent_hash from ouf_onboarding.csv_reference_preparation p
+        join ouf_onboarding.csv_reference_option o using(option_id)
+        where p.tenant_id=? and p.intent_key=? and o.practice_id=? and o.owner_hash=? and not p.completed
+        """).param(card.tenant()).param(id(command.get("commandKey").asText())).param(card.id()).param(owner)
+        .query((r,i)->{
+          require(hash(command).equals(r.getString(2)),"IDEMPOTENCY_CONFLICT");
+          return parseFile(r.getString(1));
+        }).optional().filter(doc->doc.has("sent")).orElse(null);
+  }
+
   /** Freeze command and examined binding before the first HUMAN mutation. A restart reads the batch first. */
-  void publish(CsvHuman.Reviewer human,Card card,ObjectNode selector,ObjectNode command,ObjectNode binding,
+  void publish(CsvHuman.Reviewer human,Card card,ObjectNode selector,ObjectNode command,ObjectNode binding,JsonNode preview,
                RowCsvTermCommands.Gateway remote,ReferenceWork work) {
     authorize(human,card,true);
     work.dependency="SEMANTIC";
@@ -161,15 +219,28 @@ final class ReferencePreparation {
           .put("expectedContentHash",p.doc.required("hash").asText()));
       p.doc.set("intent",command);
       p.doc.set("examined",binding);
+      p.doc.set("preview",preview);
       p.save(work);
     }
     require(command.equals(p.doc.get("intent")) && canonical(binding).equals(canonical(p.doc.required("examined"))),CONFLICT);
     if(RowCsvTermPlan.state(p.doc)==PUBLISHING) {
       RowCsvTermCommands.step(p.doc,remote,doc->{authorize(human,card,true); p.save(work);});
+      if(RowCsvTermPlan.state(p.doc)==READY || RowCsvTermPlan.state(p.doc)==PREPARING)
+        p.doc.remove(List.of("intent","examined","preview"));
       p.save(work);
     }
     require(RowCsvTermPlan.state(p.doc)==REFRESHING && p.doc.has("decisionProof"),CHANGED);
     authorize(human,card,true);
+  }
+
+  void changed(JsonNode selector,JsonNode command,ReferenceWork work) {
+    // The relationship was published. Never attach the old consent to a different projection.
+    db.sql("""
+        update ouf_onboarding.csv_reference_preparation set completed=true,version=version+1,
+          document=jsonb_set(document::jsonb,'{bindingState}',to_jsonb('NEEDS_REVIEW'::text))::text
+        where option_id=? and intent_hash=? and not completed and document::jsonb->'decisionProof' is not null
+          and exists(select from ouf_onboarding.csv_reference_work where fence=? and due>clock_timestamp() for update)
+        """).param(id(selector.get("optionId").asText())).param(hash(command)).param(work.fence()).update();
   }
 
   void complete(JsonNode selector,JsonNode command) {

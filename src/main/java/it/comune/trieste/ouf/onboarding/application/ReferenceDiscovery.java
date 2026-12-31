@@ -13,7 +13,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 /** Intersect the confirmed record projection with two independently authorized catalogues. */
 final class ReferenceDiscovery {
-  record Column(int ordinal,String kind,String property) {}
+  record Column(int ordinal,String kind,String property,ObjectNode link) {}
   record Match(List<Integer> ordinals,JsonNode candidate) {}
   private final JdbcClient db;
   private final RowControlGateway gateway;
@@ -41,6 +41,7 @@ final class ReferenceDiscovery {
     var header=model.at("/source/projection/header");
     array(header,1,512);
     var leaves=RowModel.index(model.at("/plan/leaves"),"field");
+    var nodes=RowModel.index(model.at("/plan/nodes"),"id");
     var result=new LinkedHashMap<String,Column>();
     var duplicate=new HashSet<String>();
     var excluded=RowCsvLinks.materialized(model);
@@ -50,10 +51,27 @@ final class ReferenceDiscovery {
       String kind=RowCsvMeanings.referenceKind(leaf);
       if(kind==null) continue;
       String property=iri(leaf.at("/target/propertyIri"));
-      if(result.put(property,new Column(i,kind,property))!=null) duplicate.add(property);
+      var target=leaf.at("/target/node").asText();
+      ObjectNode link=null;
+      if(!"record".equals(target)) {
+        var node=nodes.get(target);
+        // Only a single edge out of the record proves a relation with that domain.
+        if(node==null || !"record".equals(node.path("parent").asText()) || node.path("path").size()!=1) continue;
+        var edge=node.at("/path/0");
+        if(edge.has("recordGroup")) continue;
+        link=JSON.createObjectNode().put("property",property).put("relation",iri(edge.path("propertyIri")))
+            .put("targetType",iri(edge.path("classIri")));
+      } else if(!leaf.path("dependsOn").isEmpty()) continue;
+      if(result.put(property,new Column(i,kind,property,link))!=null) duplicate.add(property);
     }
     duplicate.forEach(result::remove);
     return result;
+  }
+
+  static ArrayNode links(Map<String,Column> columns) {
+    var links=JSON.createArrayNode();
+    for(var column:columns.values()) if(column.link()!=null) links.add(column.link());
+    return links;
   }
 
   static void register(JdbcClient db,String tenant,String source,UUID practice,int revision,String type,
@@ -160,16 +178,50 @@ final class ReferenceDiscovery {
     var out=new ArrayList<ObjectNode>();
     var seen=new HashSet<String>();
     String digest=keys?"snapshotHash":"catalogHash";
-    String cursor=null;
+    String cursor=null,scope=null;
+    int fetched=0;
+    long yieldAt=System.nanoTime()+Duration.ofSeconds(20).toNanos();
     do {
-      require(seen.add(cursor) && seen.size()<=128,"REFERENCE_CURSOR_STALE");
+      require(seen.add(cursor),"REFERENCE_CURSOR_STALE");
+      if(scope!=null) {
+        var saved=db.sql("""
+            select page from ouf_onboarding.csv_reference_scan where scope=? and position=? and expires_at>clock_timestamp()
+            """).param(scope).param(out.size()).query(String.class).optional();
+        if(saved.isPresent()) {
+          var prior=parseFile(saved.get());
+          page(prior,keys);
+          require(out.getFirst().get(digest).equals(prior.get(digest)),ReferenceOptions.STALE);
+          out.add(prior);
+          cursor=prior.path("nextCursor").textValue();
+          continue;
+        }
+      }
+      if(++fetched>128 || fetched>2 && System.nanoTime()>=yieldAt) throw new ReferenceWork.MorePages();
       var request=query.deepCopy().put("cursor",cursor);
       work.dependency=keys?"UDP":"SEMANTIC";
-      var reply=gateway.reference(card.tenant(),card.source(),keys?RowControlGateway.PREVIEW:RowControlGateway.DEFINITION,
-          request,false,()->{ human.active(); work.check(); return true; },
-          keys?(bytes,client)->signer.reference(human,request,bytes,client,true):null);
+      ObjectNode reply;
+      try {
+        reply=gateway.reference(card.tenant(),card.source(),keys?RowControlGateway.PREVIEW:RowControlGateway.DEFINITION,
+            request,false,()->{ human.active(); work.check(); return true; },
+            keys?(bytes,client)->signer.reference(human,request,bytes,client,true):null);
+      } catch(IllegalArgumentException failure) {
+        if(scope!=null && ReferenceOptions.STALE.equals(failure.getMessage()))
+          db.sql("delete from ouf_onboarding.csv_reference_scan where scope=?").param(scope).update();
+        throw failure;
+      }
       page(reply,keys);
       require(out.isEmpty() || out.getFirst().get(digest).equals(reply.get(digest)),"REFERENCE_CURSOR_STALE");
+      if(out.isEmpty() && reply.hasNonNull("nextCursor")) {
+        scope=hash(JSON.createArrayNode().add(query).add(card.id().toString()).add(card.version()).add(card.config())
+            .add(ReferenceDelivery.proof(human.actor())).add(human.client()).add(reply.get(digest)));
+      } else if(scope!=null) {
+        work.check();
+        db.sql("""
+            insert into ouf_onboarding.csv_reference_scan values(?,?,?,clock_timestamp()+interval '14 minutes')
+            on conflict(scope,position) do update set page=excluded.page,expires_at=excluded.expires_at
+              where csv_reference_scan.expires_at<=clock_timestamp()
+            """).param(scope).param(out.size()).param(canonical(reply)).update();
+      }
       out.add(reply);
       cursor=reply.path("nextCursor").textValue();
     } while(cursor!=null);
@@ -190,7 +242,7 @@ final class ReferenceDiscovery {
   private List<ObjectNode> candidates(JsonNode offer) {
     var query=JSON.createObjectNode().put("contract","ReferenceCandidatesV1").put("recordType",recordType);
     query.set("properties",JSON.valueToTree(columns.keySet()));
-    query.putArray("links");
+    query.set("links",links(columns));
     query.set("targetType",offer.get("type"));
     query.set("key",JSON.valueToTree(key(offer)));
     return pages(query,false);

@@ -143,7 +143,10 @@ test('Una sola conferma per pubblicazione e regola, risposta incerta e ripresa c
   assert.ok(root.find('Leggi la scheda completa della relazione').href.includes(fixture('publication').reviewBatchId));
   await root.find('Pubblica la relazione e conferma la regola').onclick();
   assert.ok(!root.all().some(n=>n.textContent.includes('Regola confermata')));
+  const real=context.Date;
+  context.Date=class extends Date { static now(){return Date.parse('2100-01-01T00:00:00Z');} };
   await root.find('Verifica la scelta').onclick();
+  context.Date=real;
   assert.deepEqual(sent[0],sent[1]);
   assert.ok(!JSON.stringify(sent).includes('T17'));
 });
@@ -151,7 +154,7 @@ test('Una sola conferma per pubblicazione e regola, risposta incerta e ripresa c
 test('Il riesame della pagina pubblicata usa la sessione THS e la pratica selezionata',async()=>{
   const data=fixture('ReferenceQuestionsV1');
   const nodes=Object.fromEntries(['questions','lists','status'].map(id=>[id,new Element('div')]));
-  const meta={content:JSON.stringify({lists:[{practiceRef:data.practiceRef,label:'Primo elenco',recoveries:[]}]}),remove(){}};
+  const meta={content:JSON.stringify({lists:[{practiceRef:data.practiceRef,label:'Primo elenco',recoveries:[{operation:"DISCOVER"}]}]}),remove(){}};
   const calls=[];
   const context={document:{...document,getElementById:id=>nodes[id],querySelector:()=>meta},
     URLSearchParams,location:{search:'?practice='+data.practiceRef},ThsSession:{
@@ -161,4 +164,133 @@ test('Il riesame della pagina pubblicata usa la sessione THS e la pratica selezi
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,['/trusted-human/onboarding/api/'+data.practiceRef+'/references']);
   assert.ok(nodes.questions.find(data.items[0].question));
+  assert.ok(!nodes.lists.all().some(n=>n.textContent.includes('128 tentativi')));
+});
+
+test('Il rifiuto della ricerca è locale e la pratica viene ricontrollata',async()=>{
+  const data=fixture('ReferenceQuestionsV1'), root=new Element('main'), calls=[];
+  const context={document,ThsSession:{read:async(url,opts)=>{
+    calls.push({url,opts});
+    return url.endsWith('/references')?{ok:false,status:403}:response(data);
+  }}};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef,challenge_id:command.commandKey}});
+  assert.equal(calls[0].opts.accessScope,root.children[0]);
+  assert.equal(calls[1].url,'api/'+command.commandKey);
+  assert.equal(calls[1].opts.accessScope,undefined);
+});
+
+test('Anche oltre 128 attese la ricerca riparte',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main');
+  let timer,reads=0;
+  const context={document,setTimeout:fn=>{timer=fn;return 1;},clearTimeout(){},ThsSession:{
+    read:async()=>response(++reads<=130?{...data,state:'WAITING',items:[]}:data)
+  }};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  root.children[0].isConnected=true;
+  for(let i=0;i<130;i++){const run=timer;timer=null;run();await new Promise(resolve=>setImmediate(resolve));}
+  assert.ok(root.find(data.items[0].question));
+});
+
+test('Le sole indicazioni manuali restano nascoste fino alla richiesta della persona',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main');
+  const option=data.items[0].options[0];
+  option.label='Questa colonna rimanda a un altro elenco · '+option.label;
+  const context={document,ThsSession:{read:async()=>response(data)}};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  assert.equal(root.find(data.items[0].question),undefined);
+  assert.ok(!root.all().some(n=>n.type==='radio'));
+  await root.find('Questa colonna rimanda a un altro elenco').onclick();
+  assert.ok(root.all().some(n=>n.type==='radio' && !n.checked));
+});
+
+test('Il separatore segue la larghezza della scelta e non quella della domanda',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main');
+  const opts=data.items[0].options;
+  opts[0].ordinals=[3];
+  opts.push({...opts[0],optionId:command.commandKey,ordinals:[3,7]});
+  const context={document,ThsSession:{read:async()=>response(data)}};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  const radios=root.all().filter(n=>n.type==='radio');
+  for(const i of [1,0]) {
+    radios[i].checked=true;
+    radios[i].onchange();
+    assert.equal(root.all().find(n=>n.type==='text').disabled,i===1);
+  }
+});
+
+test('Una ricevuta di preparazione assente richiede il comando esplicito',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main'),sent=[];
+  data.items[0].options[0].requiresPublication=true;
+  const context={document,crypto:{randomUUID:()=>sent.length?binding.ruleId:command.commandKey},ThsSession:{
+    read:async()=>response(data),temporary:()=>false,fetch:async(url,request)=>{
+      sent.push(JSON.parse(request.body));
+      return sent.length===1?{...response({status:'REJECTED',code:'REFERENCE_CHOICE_INVALID'}),status:422,ok:false}
+        :response(fixture('ReferencePreparationV1'));
+    }
+  }};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  await root.find('Prepara la relazione').onclick();
+  assert.equal(sent.length,1);
+  await root.find('Conferma il nuovo invio').onclick();
+  assert.equal(sent.length,2);
+  assert.notEqual(sent[0].commandKey,sent[1].commandKey);
+  assert.equal(sent[0].optionId,sent[1].optionId);
+  assert.ok(root.find('Mostra gli esempi'));
+});
+
+test('Revoca senza nuova offerta né esempi e senza conferma di installazione',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main'),sent=[];
+  const item=data.items[0];
+  item.state='NEEDS_REVIEW';
+  item.options[0].label='Revoca la regola';
+  const context={document,crypto:{randomUUID:()=>command.commandKey},ThsSession:{
+    read:async()=>response(data),temporary:()=>false,
+    observation:async()=>response({...fixture('ReferenceLocalPreviewResultV1'),examples:[],expiresAt:'2099-12-30T09:00:00Z'}),
+    fetch:async(url,request)=>{sent.push(JSON.parse(request.body));return response({state:'REVOKED'});}
+  }};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  await root.find('Controlla la revoca').onclick();
+  assert.equal(root.find('Conferma la regola'),undefined);
+  await root.find('Revoca la regola').onclick();
+  assert.equal(sent[0].decision,'REVOKE');
+});
+
+test('Preparazione e conferma riprendono da sole rispettando Retry-After',async()=>{
+  const data=fixture('ReferenceQuestionsV1'),root=new Element('main');
+  data.items[0].options[0].requiresPublication=true;
+  const timers=[],prepare=[],decide=[];
+  const context={document,crypto:{randomUUID:()=>command.commandKey},
+    clearTimeout(){},setTimeout(fn,delay){timers.push({fn,delay});return timers.length;},
+    ThsSession:{read:async()=>response(data),temporary:()=>false,
+      observation:async()=>response({...fixture('ReferenceLocalPreviewResultV1'),publication:fixture('publication'),expiresAt:'2099-12-30T09:00:00Z'}),
+      fetch:async(url,request)=>{
+        const list=url.endsWith('/prepare')?prepare:decide;
+        list.push(JSON.parse(request.body));
+        if(list.length===1) return {...response({...fixture('ReferencePreparationV1'),
+          state:list===prepare?'PREPARING':'RECONCILING',reviewBatchId:null,reviewHash:null,expiresAt:null}),
+          status:202,headers:{get:()=> '120'}};
+        return response(list===prepare?fixture('ReferencePreparationV1'):{state:'APPROVED'});
+      }}};
+  vm.runInNewContext(code('references'),context);
+  await context.ReferenceReview.mount(root,{card:{onboarding_version_id:data.practiceRef}});
+  for(const node of root.all()) node.isConnected=true;
+  const resume=async list=>{
+    const timer=timers.pop();
+    assert.equal(timer.delay,120000);
+    timer.fn();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(list.length,2);
+    assert.deepEqual(list[0],list[1]);
+  };
+  await root.find('Prepara la relazione').onclick();
+  await resume(prepare);
+  await root.find('Mostra gli esempi').onclick();
+  await root.find('Pubblica la relazione e conferma la regola').onclick();
+  await resume(decide);
 });

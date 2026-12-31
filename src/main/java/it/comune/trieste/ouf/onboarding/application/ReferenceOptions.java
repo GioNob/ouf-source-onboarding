@@ -15,7 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 final class ReferenceOptions {
   private final JdbcClient db;
   private final Card card;
-  private final String owner;
+  final String owner;
   static final String INVALID="REFERENCE_CHOICE_INVALID", STALE="REFERENCE_CURSOR_STALE";
 
   ReferenceOptions(JdbcClient db,Card card,CsvHuman.Reviewer human) {
@@ -40,8 +40,8 @@ final class ReferenceOptions {
     option.put("precise",precise);
   }
 
-  private static String shortLabel(String value) {
-    return value.codePointCount(0,value.length())<=78?value:value.substring(0,value.offsetByCodePoints(0,77))+"…";
+  private static String shortLabel(String value,int limit) {
+    return value.codePointCount(0,value.length())<=limit?value:value.substring(0,value.offsetByCodePoints(0,limit-1))+"…";
   }
 
   private String fingerprint(JsonNode option) {
@@ -60,21 +60,23 @@ final class ReferenceOptions {
         """).param(UUID.randomUUID()).param(card.id()).param(rule).param(owner).param(card.version()).param(card.revision())
         .param(card.config()).param(fingerprint(option)).param(canonical(option)).query(UUID.class).single();
     var c=option.get("candidate");
-    String label=c.path("label").asText()+" · "+option.at("/offer/label").asText();
-    if("HUMAN_MAPPING".equals(c.path("evidence").asText()))
-      label="Questa colonna rimanda a un altro elenco · "+label;
-    if(label.codePointCount(0,label.length())>160) {
-      String relation=c.path("label").asText(),destination=option.at("/offer/label").asText();
-      label=shortLabel(relation)+" · "+shortLabel(destination);
-    }
+    String prefix="HUMAN_MAPPING".equals(c.path("evidence").asText())?"Questa colonna rimanda a un altro elenco · ":"";
+    int half=(157-prefix.length())/2;
+    String label=option.has("withdrawal")?"Revoca la regola":prefix+shortLabel(c.path("label").asText(),half)
+        +" · "+shortLabel(option.at("/offer/label").asText(),half);
     var result=JSON.createObjectNode().put("optionId",uuid.toString()).put("label",label)
         .put("direction",c.get("direction").asText()).put("requiresPublication",c.hasNonNull("draft"))
         .put("precise",option.get("precise").booleanValue());
+    result.set("ordinals",option.required("ordinals"));
     result.set("profiles",c.get("profileIds"));
     return result;
   }
 
   ObjectNode selected(JsonNode selector,boolean prepare) {
+    return selected(selector,prepare,false);
+  }
+
+  ObjectNode selected(JsonNode selector,boolean prepare,boolean resuming) {
     if(prepare) {
       fields(selector,"contract","commandKey","expectedVersion","revision","ruleId","optionId");
       id(selector.get("commandKey").textValue());
@@ -88,7 +90,7 @@ final class ReferenceOptions {
         where option_id=? and practice_id=? and rule_id=? and owner_hash=? and card_version=? and revision=? and configuration_hash=?
         """).param(id(selector.get("optionId").textValue())).param(card.id()).param(id(selector.get("ruleId").textValue()))
         .param(owner).param(card.version()).param(card.revision()).param(card.config()).query((r,i)->{
-          require(r.getBoolean(3),"REFERENCE_PREVIEW_EXPIRED");
+          require(resuming || r.getBoolean(3),"REFERENCE_PREVIEW_EXPIRED");
           var option=parseFile(r.getString(1));
           require(fingerprint(option).equals(r.getString(2)),CHANGED);
           return option;

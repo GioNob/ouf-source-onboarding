@@ -100,6 +100,10 @@ public final class CsvHuman {
     return result;
   }
 
+  public static boolean rateLimited(RuntimeException failure) {
+    return failure instanceof RowDelivery.Transient wait && wait.status==429;
+  }
+
   public static long retry(RuntimeException failure) {
     var cause=CsvComparisons.classified(failure);
     return cause instanceof CsvComparisons.Wait w?Math.clamp(w.delay.plusMillis(999).toSeconds(),5,86400):0;

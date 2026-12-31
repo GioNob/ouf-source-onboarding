@@ -50,72 +50,39 @@ final class ReferenceDelivery {
         new PrincipalContext.IdentityClaims(strings(doc.get("roles")),acr,Set.of(),null));
   }
 
-  record Claim(UUID event,UUID fence,String body,String hash,int attempts,boolean lookup,Instant began,int limit,int seconds) {}
-  void renew(CsvHuman.Reviewer human,UUID practice,UUID decision,byte[] raw) {
-    var grant=CsvHuman.selector("renew",raw);
-    human.active();
-    var card=practices.referenceCard(human.actor(),practice,false);
-    require(card.revision()==grant.path("revision").asInt(),ReferenceBindingV1.CONFLICT);
-    int changed=db.sql("""
-        with previous as (
-          select q.* from ouf_onboarding.csv_reference_delivery q
-          join ouf_onboarding.csv_reference_decision d using(decision_ref)
-          where d.practice_id=:p and d.decision_ref=:d and q.budget_state='PAUSED_EXHAUSTED'
-            and q.budget_version=:v and q.fence is null and q.incident_open and not d.needs_review
-            and d.binding::jsonb->>'configurationHash'=:cfg
-            and not exists(select from ouf_authorization.row_iam_revocation r
-              where r.tenant_id=d.tenant_id and r.source_id=d.source_id and r.closes)
-          for update of q
-        ), history as (
-          insert into ouf_onboarding.csv_reference_budget
-            (scope,version,actor_hash,reason,decision_ref,attempts,began,granted_attempts,granted_seconds)
-          select event_id::text,budget_version,:actor,:reason,:ref,attempts,created_at,:n,:seconds from previous
-          returning scope
-        )
-        update ouf_onboarding.csv_reference_delivery q set budget_state='ACTIVE',budget_version=budget_version+1,
-          max_attempts=:n,max_seconds=:seconds,attempts=0,created_at=clock_timestamp(),due=clock_timestamp(),
-          lookup_required=true,incident_open=true
-        from history where q.event_id::text=history.scope
-        """).param("p",practice).param("d",decision).param("v",grant.path("version").longValue())
-        .param("cfg",card.config()).param("actor",hash(proof(human.actor()))).param("reason",grant.path("reason").asText())
-        .param("ref",id(grant.path("decisionRef").asText())).param("n",grant.path("attempts").asInt())
-        .param("seconds",grant.path("seconds").asInt()).update();
-    require(changed==1,ReferenceBindingV1.CONFLICT);
-  }
+  record Claim(UUID event,UUID fence,String body,String hash,int attempts,boolean lookup) {}
 
   private Optional<Claim> reserve() {
-    db.sql("""
-        update ouf_onboarding.csv_reference_delivery set state='WAITING',budget_state='PAUSED_EXHAUSTED',due=null,fence=null,reason='REFERENCE_INSTALL_WAIT',incident_open=true
-        where due is not null and (created_at<=clock_timestamp()-max_seconds*interval '1 second' or attempts>=max_attempts and due<=clock_timestamp())
-        """).update();
     return db.sql("""
         with next as (
           select q.event_id,q.lookup_required from ouf_onboarding.csv_reference_delivery q
           join ouf_onboarding.csv_reference_decision d using(decision_ref)
-          where q.due<=clock_timestamp() and q.budget_state='ACTIVE' and q.attempts<q.max_attempts and q.created_at>clock_timestamp()-q.max_seconds*interval '1 second'
+          where q.due<=clock_timestamp()
             and not exists(select from ouf_onboarding.csv_reference_delivery f
               join ouf_onboarding.csv_reference_decision x using(decision_ref)
               where x.tenant_id=d.tenant_id and f.fence is not null and f.due>clock_timestamp())
           order by q.due,q.event_id limit 1 for update of q skip locked
         )
-        update ouf_onboarding.csv_reference_delivery q set fence=:f,attempts=attempts+1,state='WAITING',
+        update ouf_onboarding.csv_reference_delivery q set fence=:f,attempts=least(q.attempts::bigint+1,2147483647),state='WAITING',
           lookup_required=true,due=clock_timestamp()+interval '90 seconds'
         from next where next.event_id=q.event_id
-        returning q.event_id,q.fence,q.body,q.body_hash,q.attempts,next.lookup_required,q.created_at,q.max_attempts,q.max_seconds
+        returning q.event_id,q.fence,q.body,q.body_hash,q.attempts,next.lookup_required
         """).param("f",UUID.randomUUID()).query((r,i)->new Claim(r.getObject(1,UUID.class),r.getObject(2,UUID.class),
-            r.getString(3),r.getString(4),r.getInt(5),r.getBoolean(6),r.getTimestamp(7).toInstant(),r.getInt(8),r.getInt(9))).optional();
+            r.getString(3),r.getString(4),r.getInt(5),r.getBoolean(6))).optional();
   }
 
-  private CsvHuman.Reviewer authority(Claim claim,ObjectNode event) {
+  private record Authority(CsvHuman.Reviewer human,String keyId) {}
+
+  private Authority authority(Claim claim,ObjectNode event) {
     var b=event.required("binding");
-    var human=db.sql("""
-        select d.actor,d.client_id,d.binding,d.evidence_hash,d.decision_ref,d.choice,p.subject_id,p.issuer
+    var approved=db.sql("""
+        select d.actor,d.client_id,d.binding,d.evidence_hash,d.decision_ref,d.choice,p.subject_id,p.issuer,d.template_hash
         from ouf_onboarding.csv_reference_delivery q join ouf_onboarding.csv_reference_decision d using(decision_ref)
         join ouf_onboarding.csv_practice p using(practice_id,tenant_id,source_id)
         join ouf_onboarding.source s on s.source_id=p.source_id and s.status<>'DISABLED' and s.owner_ref=p.subject_id
         join ouf_onboarding.onboarding_version v on v.onboarding_version_id=p.practice_id and v.state in ('DRAFT','ACTIVE')
         join ouf_onboarding.csv_transition t on t.practice_id=p.practice_id and t.version=v.lock_version
-        where q.event_id=:e and q.fence=:f and q.due>clock_timestamp() and q.created_at>clock_timestamp()-q.max_seconds*interval '1 second'
+        where q.event_id=:e and q.fence=:f and q.due>clock_timestamp()
           and t.revision=:v and t.phase in ('IN_REVIEW','APPROVED') and not d.needs_review
           and exists(select from ouf_onboarding.csv_review review
             join ouf_onboarding.approval_challenge challenge using(challenge_id)
@@ -136,10 +103,11 @@ final class ReferenceDelivery {
           || !actor.issuer().equals(r.getString(8)) || !action.equals(event.get("action").asText())
           || !ReferenceReview.evidence(b,action,event.get("previewHash").asText(),ref).equals(r.getString(4)))
         throw new SecurityException();
-      return new CsvHuman.Reviewer(actor,r.getString(2),Instant.now().plusSeconds(30));
+      return new Authority(new CsvHuman.Reviewer(actor,r.getString(2),Instant.now().plusSeconds(30)),
+          "INSTALL".equals(action)?r.getString(9):null);
     }).optional().orElseThrow(SecurityException::new);
-    practices.referenceAuthority(human.actor(),b.get("sourceId").asText());
-    return human;
+    practices.referenceAuthority(approved.human().actor(),b.get("sourceId").asText());
+    return approved;
   }
 
   static ObjectNode lookup(ObjectNode event) {
@@ -174,10 +142,6 @@ final class ReferenceDelivery {
     return true;
   }
 
-  static boolean exhausted(int attempts,Instant began,Instant now,long delay) {
-    return attempts>=128 || !now.plusSeconds(delay).isBefore(began.plusSeconds(86400));
-  }
-
   private void deliver(Claim claim) {
     String state="WAITING",reason=null,receipt=null;
     boolean lookup=true;
@@ -190,7 +154,10 @@ final class ReferenceDelivery {
           RowControlGateway.REFERENCES,body,claim.lookup,()->{
             authority(claim,event);
             return true;
-          },claim.lookup?null:(bytes,client)->signer.reference(authority(claim,event),event,bytes,client,false));
+          },claim.lookup?null:(bytes,client)->{
+            var approved=authority(claim,event);
+            return signer.reference(approved.human(),event,bytes,client,false,approved.keyId());
+          });
       if(accepted(event,response,claim.lookup)) {
         receipt=canonical(response);
         state="DELIVERED";
@@ -204,22 +171,22 @@ final class ReferenceDelivery {
         reason="REFERENCE_INSTALL_WAIT";
       } else {
         state="NEEDS_REVIEW";
-        reason=failure instanceof SecurityException?"REFERENCE_AUTHORITY":"REFERENCE_EVENT_CONFLICT";
+        reason=failure instanceof SecurityException?"REFERENCE_AUTHORITY":switch(String.valueOf(failure.getMessage())) {
+          case "REFERENCE_TARGET_DENIED","REFERENCE_PREVIEW_CHANGED","REFERENCE_DEFINITION_INVALID","REFERENCE_COMPONENT_INVALID",
+               "REFERENCE_CHOICE_INVALID","REFERENCE_PROFILE_INVALID","REFERENCE_PRECISION_REQUIRED",
+               "REFERENCE_UNSTABLE_IDENTITY","REFERENCE_ARGUMENTS","REFERENCE_VERSION_CONFLICT" -> failure.getMessage();
+          default -> "REFERENCE_EVENT_CONFLICT";
+        };
         delay=null;
       }
     }
-    boolean stopped=delay!=null && (claim.attempts>=claim.limit ||
-        !Instant.now().plusSeconds(delay).isBefore(claim.began.plusSeconds(claim.seconds)));
-    if(stopped) {
-      reason="REFERENCE_INSTALL_WAIT";
-      delay=null;
-    }
     db.sql("""
         update ouf_onboarding.csv_reference_delivery set state=:s,reason=:r,receipt=:receipt,lookup_required=:lookup,
-          fence=null,budget_state=:budget,incident_open=(:incident or incident_open and :s<>'DELIVERED'),due=clock_timestamp()+cast(:delay as bigint)*interval '1 second'
-        where event_id=:e and fence=:f and due>clock_timestamp() and created_at>clock_timestamp()-max_seconds*interval '1 second'
+          fence=null,incident_open=(:s<>'DELIVERED' and (incident_open or :s='NEEDS_REVIEW' or attempts>=128
+            or created_at<=clock_timestamp()-interval '24 hours')),due=clock_timestamp()+cast(:delay as bigint)*interval '1 second'
+        where event_id=:e and fence=:f and due>clock_timestamp()
         """).param("s",state).param("r",reason).param("receipt",receipt).param("lookup",lookup).param("delay",delay)
-        .param("budget",stopped?"PAUSED_EXHAUSTED":"ACTIVE").param("incident",delay==null && receipt==null).param("e",claim.event).param("f",claim.fence).update();
+        .param("e",claim.event).param("f",claim.fence).update();
   }
 
   // The scheduler admits one worker only after database startup.

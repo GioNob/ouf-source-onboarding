@@ -1029,13 +1029,11 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
             .flatMap(v->Arrays.stream(v.split(","))).anyMatch(v->"no-store".equalsIgnoreCase(v.strip()));
         if(REFERENCE_ROUTES.contains(route.key.operation) && status!=200) {
           if(RowRetry.temporary(status) || status==202) throw new RowDelivery.Transient(RowRetry.hint(retry),status);
-          if(status==401 || status==403) throw new SecurityException();
-          throw new IllegalArgumentException(switch(status) {
-            case 409 -> "REFERENCE_VERSION_CONFLICT";
-            case 412 -> "REFERENCE_PREVIEW_CHANGED";
-            case 422 -> "REFERENCE_DEFINITION_INVALID";
-            default -> "REFERENCE_ARGUMENTS";
-          });
+          if(status==401) throw new SecurityException();
+          var problem=smallProblem(in);
+          if(status==403 && (problem==null || !"REFERENCE_TARGET_DENIED".equals(problem.path("code").textValue())))
+            throw new SecurityException();
+          throw referenceFailure(status,problem);
         }
         if(delegation!=null) {
           if(status==401 || status==403) throw new SecurityException();
@@ -1138,6 +1136,22 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     String reason=problem.path("reason").textValue();
     return problem.size()==2 && reason!=null && INSTALL_REASONS.contains(reason)
         ?new RowRetry.Definitive(INSTALL_HELD+":"+reason):null;
+  }
+
+  static IllegalArgumentException referenceFailure(int status,ObjectNode problem) {
+    String code=problem==null?"":problem.path("code").asText("");
+    int expected=switch(code) {
+      case "REFERENCE_TARGET_DENIED" -> 403;
+      case "REFERENCE_GROUP_NOT_FOUND" -> 404;
+      case "REFERENCE_CURSOR_STALE","REFERENCE_VERSION_CONFLICT","REFERENCE_EVENT_CONFLICT",
+           "REFERENCE_GROUP_CHANGED","IDEMPOTENCY_CONFLICT" -> 409;
+      case "REFERENCE_PREVIEW_EXPIRED","REFERENCE_LIST_EXPIRED" -> 410;
+      case "REFERENCE_PREVIEW_CHANGED" -> 412;
+      case "REFERENCE_CHOICE_INVALID","REFERENCE_COMPONENT_INVALID","REFERENCE_DEFINITION_INVALID",
+           "REFERENCE_PRECISION_REQUIRED","REFERENCE_UNSTABLE_IDENTITY","REFERENCE_PROFILE_INVALID" -> 422;
+      default -> -1;
+    };
+    return new IllegalArgumentException(expected==status?code:status==413?"ROW_SIZE":"REFERENCE_ARGUMENTS");
   }
 
   private static ObjectNode smallProblem(InputStream body) throws InterruptedException,ExecutionException,TimeoutException {

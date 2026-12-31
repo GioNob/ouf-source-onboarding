@@ -3688,16 +3688,19 @@ public class RowCsvPractice {
   }
 
   void referenceAuthority(PrincipalContext actor,String source) {
-    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null) throw new SecurityException();
-    authorize(actor,READ,source,"READ");
-    authorize(actor,PREPARE,source,"COMMAND");
+    referenceAccess(actor,source);
     authorize(actor,RowModelService.REVIEW,source,"COMMAND");
   }
 
+  private void referenceAccess(PrincipalContext actor,String source) {
+    if(actor.actorType()!=PrincipalContext.ActorType.HUMAN || actor.servicePrincipalId()!=null) throw new SecurityException();
+    authorize(actor,READ,source,"READ");
+    authorize(actor,PREPARE,source,"COMMAND");
+  }
+
   ReferenceReview.Card referenceCard(PrincipalContext actor,UUID id,boolean lock) {
-    var h=lock?head(actor.tenantId(),id,true):reviewer(actor,id);
-    h.owner(actor);
-    referenceAuthority(actor,h.sourceId());
+    var h=ownedReview(actor,id,lock);
+    referenceAccess(actor,h.sourceId());
     if(h.withdrawn() || h.challenge()==null || h.model()==null) throw staleCard();
     boolean published=h.phase()==Phase.APPROVED && "CONFIRMED".equals(h.challengeStatus())
         && CsvVersionDestinations.publishedReference(db,actor,id);
@@ -3712,13 +3715,18 @@ public class RowCsvPractice {
   }
 
   private Head reviewer(PrincipalContext actor,UUID id) {
+    var h=ownedReview(actor,id,false);
+    authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
+    return h;
+  }
+
+  private Head ownedReview(PrincipalContext actor,UUID id,boolean lock) {
     if (actor.actorType()!=PrincipalContext.ActorType.HUMAN) throw new SecurityException();
     db.sql("select asset_id from ouf_onboarding.csv_practice where practice_id=:p and tenant_id=:t and issuer=:i and subject_id=:s")
         .param("p",id).param("t",actor.tenantId()).param("i",actor.issuer()).param("s",actor.subjectId())
         .query(UUID.class).optional().ifPresent(asset->UploadedFileExpiry.requireAvailable(db,asset));
-    var h=head(actor.tenantId(),id,false);
+    var h=head(actor.tenantId(),id,lock);
     h.owner(actor);
-    authorize(actor,RowModelService.REVIEW,h.sourceId(),"COMMAND");
     return h;
   }
 

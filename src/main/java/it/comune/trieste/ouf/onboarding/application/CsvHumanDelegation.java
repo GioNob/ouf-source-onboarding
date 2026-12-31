@@ -44,6 +44,10 @@ final class CsvHumanDelegation implements Configured.Owner {
   }
 
   String reference(CsvHuman.Reviewer human,ObjectNode query,byte[] bytes,String workload,boolean preview) {
+    return reference(human,query,bytes,workload,preview,null);
+  }
+
+  String reference(CsvHuman.Reviewer human,ObjectNode query,byte[] bytes,String workload,boolean preview,String keyId) {
     if(preview) ReferenceBindingV1.keysRequest(query);
     require(java.util.Arrays.equals(bytes,query.toString().getBytes(StandardCharsets.UTF_8)),ReferenceBindingV1.BAD);
     var start=query.required("binding");
@@ -52,6 +56,10 @@ final class CsvHumanDelegation implements Configured.Owner {
     if(preview) binding.set("configurationHash",start.required("configurationHash"));
     else {
       binding.set("expectedVersion",start.required("expectedVersion"));
+      if("INSTALL".equals(query.path("action").textValue())) {
+        require(keyId!=null && keyId.matches("sha256:[a-f0-9]{64}"),ReferenceBindingV1.BAD);
+        binding.put("keyId",keyId);
+      } else require("REVOKE".equals(query.path("action").textValue()) && keyId==null,ReferenceBindingV1.BAD);
       for(String k:List.of("decisionRef","previewHash")) binding.set(k,query.required(k));
     }
     return sign(human,start,query,bytes,workload,"/api/internal/v1/udp/row-model/onboarding/references"+(preview?"/preview":""),
@@ -69,8 +77,8 @@ final class CsvHumanDelegation implements Configured.Owner {
     String scope=String.join(" ",new TreeSet<>(actor.scopes()));
     if(!actor.tenantId().equals(start.required("tenant").textValue()) || roles.size()>32 || scope.length()>8192
         || roles.stream().anyMatch(r->!it.comune.trieste.ouf.onboarding.authorization.BootstrapAdministrator.validRole(r))
-        || !actor.scopes().containsAll(Set.of(ManagedOnboardingReviewService.READ,ManagedOnboardingReviewService.PREPARE,
-            RowModelService.REVIEW))) throw new SecurityException();
+        || !actor.scopes().containsAll(Set.of(ManagedOnboardingReviewService.READ,ManagedOnboardingReviewService.PREPARE))
+        || (!path.endsWith("/references/preview") && !actor.scopes().contains(RowModelService.REVIEW))) throw new SecurityException();
     long now=Instant.now().getEpochSecond(), expiry=Math.min(now+30,human.expiresAt().getEpochSecond());
     if(expiry<=now) throw new SecurityException();
     try {

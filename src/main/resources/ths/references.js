@@ -37,7 +37,18 @@ globalThis.ReferenceReview=(()=>{
     add(parent,'br');
     return input;
   }
-  function review(root,item,data,auth,url,more) {
+  const manual='Questa colonna rimanda a un altro elenco';
+  const indicated=option=>option.label.startsWith(manual+' · ');
+  function review(root,item,data,auth,url,more,explicit=false) {
+    if(!explicit && item.options.length && item.options.every(indicated)) {
+      const row=add(root,'div');
+      add(row,'span',(item.question.startsWith('Colonna ')?item.question:'Colonna '+(item.ordinal+1))+' · ');
+      button(row,manual,()=>{
+        row.replaceChildren();
+        review(row,item,data,auth,url,more,true);
+      });
+      return;
+    }
     const decided=['DELIVERED','NOT_A_REFERENCE','REVOKED'].includes(item.state);
     const box=add(root,decided?'details':'section');
     box.className='meaning-column';
@@ -48,9 +59,22 @@ globalThis.ReferenceReview=(()=>{
       return;
     }
     const state=selection(), choices=add(box,'div'), editor=add(box,'div');
-    let selected, pending;
+    let selected, pending, retries=0, retryTimer;
+    function later(response,run) {
+      if(!globalThis.setTimeout) return;
+      if(retryTimer) clearTimeout(retryTimer);
+      const seconds=[5,15,60,300,900][Math.min(4,retries++)];
+      const hint=response?.headers?.get?.('Retry-After');
+      const minimum=Number(hint)*1000 || Date.parse(hint)-Date.now() || 0;
+      retryTimer=setTimeout(()=>{
+        if(box.isConnected && !ThsSession.denied) run();
+      },Math.max(minimum,seconds*(1000+Math.random()*200)));
+    }
     const reconcile=async()=>{
-      try { await ThsSession.read(url,{afterWrite:true,cache:'no-store',redirect:'error',reconcileAfter:'5'}); }
+      try {
+        const reply=await ThsSession.read(url,{afterWrite:true,cache:'no-store',redirect:'error',reconcileAfter:'5'});
+        return reply.ok && !ThsSession.denied;
+      }
       catch { /* The same command remains fenced until a verified read. */ }
     };
     const base=option=>({expectedVersion:data.expectedVersion,revision:data.revision,ruleId:item.ruleId,optionId:option.optionId});
@@ -67,7 +91,7 @@ globalThis.ReferenceReview=(()=>{
       add(settings,'legend','Come leggere i valori');
       const separator=field(settings,'Separatore tra più voci, per esempio ; (lascia vuoto per una sola voce)','');
       separator.maxLength=8;
-      separator.disabled=item.ordinals.length!==1;
+      separator.disabled=option.ordinals.length!==1;
       const skip=field(settings,'Valori da ignorare, uno per riga','','lines');
       const profile=add(add(settings,'label','Come confrontare le voci '),'select');
       for(const name of option.profiles) add(profile,'option',name).value=name;
@@ -78,22 +102,42 @@ globalThis.ReferenceReview=(()=>{
       const actions=add(editor,'div'), output=add(editor,'div');
       function clear() { output.replaceChildren(); note.textContent=''; return state.change(); }
       settings.oninput=clear;
-      const show=()=>button(actions,'Mostra gli esempi',preview);
+      const withdrawal=option.label==='Revoca la regola';
+      if(withdrawal) settings.hidden=true;
+      const show=()=>button(actions,withdrawal?'Controlla la revoca':'Mostra gli esempi',preview);
       if(option.requiresPublication) {
         note.textContent='Per usare questo collegamento serve una relazione nuova. Preparala per esaminarla prima di decidere.';
         const command={contract:'ReferencePrepareV1',commandKey:crypto.randomUUID(),...base(option)};
-        button(actions,'Prepara la relazione',async()=>{
+        const prepare=button(actions,'Prepara la relazione',async()=>{
           const serial=clear();
+          const resume=async()=>{
+            if(state.valid(serial) && await reconcile() && state.valid(serial)) await prepare.onclick();
+          };
           try {
             const response=await ThsSession.fetch(url+'/prepare',post(command));
+            if(!state.valid(serial) || ThsSession.denied) return;
+            if(response.status===202 || ThsSession.temporary(response.status)) {
+              note.textContent='Preparazione in corso. Puoi proseguire con il file.';
+              later(response,resume);
+              return;
+            }
             const reply=await response.json();
             if(!state.valid(serial) || ThsSession.denied) return;
-            if(response.status===202) { note.textContent='Preparazione in corso. Riprendi da questa scheda.'; return; }
+            if(response.status===422 && reply.code==='REFERENCE_CHOICE_INVALID') {
+              note.textContent='Manca la ricevuta della preparazione. Conferma se vuoi ripetere lo stesso invio.';
+              prepare.textContent='Conferma il nuovo invio';
+              command.commandKey=crypto.randomUUID();
+              return;
+            }
             if(!response.ok || reply.state!=='READY' || reply.optionId!==option.optionId) throw new Error();
             actions.replaceChildren();
             note.textContent='Relazione pronta. Controlla la scheda e gli esempi prima di confermare.';
             show();
-          } catch { await reconcile(); note.textContent='Preparazione sospesa. Riprova dalla stessa scheda.'; }
+          } catch(error) {
+            if(ThsSession.interrupted?.(error)) later(null,resume);
+            else await reconcile();
+            note.textContent='Preparazione sospesa. Puoi proseguire con il file.';
+          }
         });
       } else show();
       async function preview() {
@@ -117,6 +161,11 @@ globalThis.ReferenceReview=(()=>{
           if(globalThis.setTimeout) setTimeout(()=>{
             if(state.current()===result && !pending) { clear(); note.textContent='Anteprima scaduta. Ricalcola gli esempi.'; }
           },Math.max(0,Date.parse(result.expiresAt)-Date.now()));
+          if(withdrawal) {
+            note.textContent='La revoca interrompe i collegamenti della regola già adottata.';
+            button(output,'Revoca la regola',()=>decide(result,'REVOKE'));
+            return;
+          }
           add(output,'h4','Esempi dal tuo file');
           const examples=add(output,'ol');
           for(const row of result.examples) {
@@ -135,14 +184,13 @@ globalThis.ReferenceReview=(()=>{
           }
           note.textContent='Se confermi, la regola si applicherà a tutta la colonna e alle versioni compatibili. Il file originale resta invariato.';
           button(output,result.publication?'Pubblica la relazione e conferma la regola':'Conferma la regola',()=>decide(result,'CONFIRM'));
-          if(['DELIVERED','NEEDS_REVIEW'].includes(item.state))
-            button(output,'Revoca la regola',()=>decide(result,'REVOKE'));
-          else button(output,'Non è un collegamento',()=>decide(result,'NOT_A_REFERENCE'));
+          if(item.state!=='DELIVERED' && !item.options.some(o=>o.label==='Revoca la regola')) button(output,'Non è un collegamento',()=>decide(result,'NOT_A_REFERENCE'));
         } catch { if(state.valid(serial)) note.textContent='Anteprima sospesa. Riprova dalla stessa scheda.'; }
       }
       async function decide(result,decision,resume=false) {
-        if(state.current()!==result || pending && !resume) return;
-        if(Date.parse(result.expiresAt)<=Date.now()) { clear(); note.textContent='Anteprima scaduta. Riapri la pagina.'; return; }
+        if(state.current()!==result || pending && !resume || ThsSession.denied) return;
+        if(retryTimer) clearTimeout(retryTimer);
+        if(!resume && Date.parse(result.expiresAt)<=Date.now()) { clear(); note.textContent='Anteprima scaduta. Riapri la pagina.'; return; }
         pending??={commandKey:crypto.randomUUID(),expectedVersion:data.expectedVersion,revision:data.revision,
           ruleId:item.ruleId,previewHash:result.previewHash,decision};
         settings.disabled=true;
@@ -150,9 +198,13 @@ globalThis.ReferenceReview=(()=>{
         output.replaceChildren();
         actions.replaceChildren();
         note.textContent='Sto verificando e registrando la tua scelta.';
+        let waiting;
         try {
           const response=await ThsSession.fetch(url+'/decide',post(pending));
-          if(response.status===202 || ThsSession.temporary(response.status)) throw new Error();
+          if(response.status===202 || ThsSession.temporary(response.status)) {
+            waiting=response;
+            throw new Error();
+          }
           if(!response.ok) {
             note.textContent='La scelta richiede una nuova verifica. Riapri la scheda prima di decidere.';
             return;
@@ -163,24 +215,34 @@ globalThis.ReferenceReview=(()=>{
           note.textContent=receipt.state==='NOT_A_REFERENCE'?'Scelta salvata. Questa colonna non creerà collegamenti.':
             receipt.state==='REVOKED'?'Revoca registrata. Il sistema la sta consegnando.':
             'Regola confermata. Il sistema la consegnerà e verificherà le voci sui dati pubblicati.';
-        } catch {
-          await reconcile();
-          if(ThsSession.denied) return;
+        } catch(error) {
+          const verified=await reconcile();
+          if(ThsSession.denied || state.current()!==result) return;
+          if(verified && (waiting || ThsSession.interrupted?.(error))) later(waiting,()=>decide(result,decision,true));
           note.textContent='Risposta in attesa. Riprendi la verifica della stessa scelta.';
           button(actions,'Verifica la scelta',()=>decide(result,decision,true));
         }
       }
     }
     function alternatives(list) {
+      const hidden=list.filter(indicated);
+      if(!explicit && hidden.length) {
+        const open=button(choices,manual,()=>{
+          open.hidden=true;
+          explicit=true;
+          alternatives(hidden);
+        });
+      }
       for(const option of list) {
+        if(!explicit && indicated(option)) continue;
         const label=add(choices,'label');
         const radio=add(label,'input');
         radio.type='radio';
         radio.name='reference-'+item.ruleId;
-        add(label,'span',option.label+' · '+(option.direction==='OUTBOUND'?'da questo elenco':'verso questo elenco'));
+        add(label,'span',(indicated(option)?option.label.slice(manual.length+3):option.label)+' · '+(option.direction==='OUTBOUND'?'da questo elenco':'verso questo elenco'));
         add(choices,'br');
         radio.onchange=()=>{ if(radio.checked && selected!==option) choose(option); };
-        if(item.options.length===1 && !item.nextCursor && !selected && !option.label.startsWith("Questa colonna rimanda")) { radio.checked=true; choose(option); }
+        if(item.options.length===1 && !item.nextCursor && !selected && !indicated(option)) { radio.checked=true; choose(option); }
       }
     }
     alternatives(item.options);
@@ -213,7 +275,12 @@ globalThis.ReferenceReview=(()=>{
     const standalone=!!auth.lists;
     const turn=(key,text)=>{if(standalone) ThsSession.turn(key,text,()=>items.querySelector('input,button'));};
     async function read(cursor) {
-      const reply=await ThsSession.read(url+(cursor?'?cursor='+encodeURIComponent(cursor):''),{cache:'no-store',redirect:'error'});
+      const reply=await ThsSession.read(url+(cursor?'?cursor='+encodeURIComponent(cursor):''),{
+        accessScope:standalone?undefined:panel,cache:'no-store',redirect:'error',
+        onPause:()=>{note.textContent='Ricerca in attesa. Puoi proseguire con il file.';}});
+      if(!standalone && reply.status===403 && card.challenge_id) {
+        await ThsSession.read('api/'+encodeURIComponent(card.challenge_id),{cache:'no-store',redirect:'error'});
+      }
       if(!reply.ok) throw new Error();
       const data=await reply.json();
       if(ThsSession.denied || data.contract!=='ReferenceQuestionsV1' || data.practiceRef!==card.onboarding_version_id ||
@@ -230,7 +297,7 @@ globalThis.ReferenceReview=(()=>{
         const data=await read(cursor);
         if(data.state==='WAITING' || !data.items.length && data.state==='NEEDS_REVIEW') {
           note.textContent='Controllo sospeso. Puoi proseguire con il file.';
-          if(data.state==='WAITING' && globalThis.setTimeout && attempt<128) {
+          if(data.state==='WAITING' && globalThis.setTimeout) {
             const delay=[5,15,60,300,900][Math.min(4,attempt++)];
             timer=setTimeout(()=>{if(panel.isConnected && !ThsSession.denied) load(cursor);},delay*1000);
             turn('checking',note.textContent);
@@ -238,7 +305,8 @@ globalThis.ReferenceReview=(()=>{
           button(items,'Riprendi il controllo',()=>load(cursor));
           return;
         }
-        note.textContent=data.items.length?'Scegli che cosa indicano i valori, poi controlla gli esempi. Puoi anche escludere la colonna.':
+        const manualOnly=data.items.length && data.items.every(item=>item.options.length && item.options.every(indicated));
+        note.textContent=manualOnly?'Se vuoi, indica una colonna che rimanda a un altro elenco.':data.items.length?'Scegli che cosa indicano i valori, poi controlla gli esempi. Puoi anche escludere la colonna.':
           'Al momento non ci sono colonne da collegare. Puoi continuare con il file.';
         attempt=0;
         turn(data.items.length?'choices':'done',note.textContent);

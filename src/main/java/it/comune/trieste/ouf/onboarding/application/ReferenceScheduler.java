@@ -70,6 +70,10 @@ final class ReferenceScheduler {
       if(count<200) db.sql("delete from ouf_onboarding.csv_reference_wake where generation=?").param(wake.generation).update();
     });
     db.sql("""
+        delete from ouf_onboarding.csv_reference_scan where (scope,position) in
+          (select scope,position from ouf_onboarding.csv_reference_scan where expires_at<=clock_timestamp() limit 200)
+        """).update();
+    db.sql("""
         delete from ouf_onboarding.csv_reference_cursor where token in
           (select token from ouf_onboarding.csv_reference_cursor where expires_at<=clock_timestamp() limit 200)
         """).update();

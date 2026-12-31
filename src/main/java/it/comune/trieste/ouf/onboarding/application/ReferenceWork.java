@@ -1,13 +1,8 @@
 package it.comune.trieste.ouf.onboarding.application;
 
 import static it.comune.trieste.ouf.onboarding.application.RowJson.*;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
-import java.time.*;
 import static it.comune.trieste.ouf.onboarding.application.ReferenceBindingV1.*;
-import static it.comune.trieste.ouf.onboarding.application.CsvHuman.fields;
-import static it.comune.trieste.ouf.onboarding.application.CsvHuman.id;
 import it.comune.trieste.ouf.onboarding.application.ReferenceReview.Card;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -26,46 +21,8 @@ final class ReferenceWork {
     this.operation=operation;
   }
 
-  static ArrayNode exhausted(JdbcClient db,Card card) {
-    var items=JSON.createArrayNode();
-    db.sql("""
-        select operation,version from ouf_onboarding.csv_reference_work
-        where practice_id=:p and state='PAUSED_EXHAUSTED'
-        union all
-        select d.decision_ref::text,q.budget_version from ouf_onboarding.csv_reference_delivery q
-        join ouf_onboarding.csv_reference_decision d using(decision_ref)
-        where d.practice_id=:p and q.budget_state='PAUSED_EXHAUSTED' and d.binding::jsonb->>'configurationHash'=:cfg
-        """).param("p",card.id()).param("cfg",card.config()).query((r,i)->items.addObject()
-        .put("operation",r.getString(1)).put("version",r.getLong(2)).put("revision",card.revision())).list();
-    return items;
-  }
-
-  void renew(CsvHuman.Reviewer human,ObjectNode grant) {
-    human.active();
-    require(card.revision()==grant.path("revision").intValue(),CONFLICT);
-    int changed=db.sql("""
-        with previous as (
-          select * from ouf_onboarding.csv_reference_work where practice_id=:p and operation=:o
-            and version=:v and state='PAUSED_EXHAUSTED' and fence is null for update
-        ), history as (
-          insert into ouf_onboarding.csv_reference_budget
-            (scope,version,actor_hash,reason,decision_ref,attempts,began,granted_attempts,granted_seconds)
-          select concat(practice_id,'/',operation),version,:actor,:reason,:ref,attempts,began,:n,:seconds from previous
-          returning scope
-        )
-        update ouf_onboarding.csv_reference_work w set state='WAITING',version=version+1,attempts=0,
-          max_attempts=:n,max_seconds=:seconds,began=clock_timestamp(),due=clock_timestamp()
-        from history where concat(w.practice_id,'/',w.operation)=history.scope
-        """).param("p",card.id()).param("o",operation).param("v",grant.path("version").longValue())
-        .param("actor",hash(ReferenceDelivery.proof(human.actor()))).param("reason",grant.path("reason").asText())
-        .param("ref",id(grant.path("decisionRef").asText())).param("n",grant.path("attempts").asInt())
-        .param("seconds",grant.path("seconds").asInt()).update();
-    require(changed==1,CONFLICT);
-  }
-
   private static final String VALID="""
-      practice_id=:p and operation=:o and fence=:f and due>clock_timestamp() and
-      began+max_seconds*interval '1 second'>clock_timestamp()
+      practice_id=:p and operation=:o and fence=:f and due>clock_timestamp()
       """;
 
   private JdbcClient.StatementSpec sql(String sql) {
@@ -85,12 +42,6 @@ final class ReferenceWork {
   }
 
   void reserve() {
-    db.sql("""
-        update ouf_onboarding.csv_reference_work set state='PAUSED_EXHAUSTED',fence=null,due=null
-        where practice_id=? and operation=? and state in ('RUNNING','WAITING')
-          and (began+max_seconds*interval '1 second'<=clock_timestamp()
-            or attempts>=max_attempts and due<=clock_timestamp())
-        """).param(card.id()).param(operation).update();
     attempts=sql("""
         insert into ouf_onboarding.csv_reference_work as w
           (practice_id,tenant_id,source_id,operation,state,attempts,due,fence)
@@ -102,16 +53,15 @@ final class ReferenceWork {
             where busy.tenant_id=:t and busy.state='RUNNING' and busy.due>clock_timestamp())<2
         on conflict(practice_id,operation) do update set state='RUNNING',version=w.version+1,
           began=case when w.state='DONE' then excluded.began else w.began end,
-          attempts=case when w.state='DONE' then 1 else w.attempts+1 end,
+          attempts=case when w.state='DONE' then 1 else least(w.attempts::bigint+1,2147483647) end,
           due=excluded.due,fence=excluded.fence
         where w.state='DONE' or w.state in ('WAITING','RUNNING') and w.due<=clock_timestamp()
-          and w.attempts<w.max_attempts and w.began+w.max_seconds*interval '1 second'>clock_timestamp()
         returning attempts
         """).param("t",card.tenant()).param("s",card.source()).query(Integer.class).optional().orElse(0);
     if(attempts==0) {
       boolean paused=db.sql("""
           select exists(select from ouf_onboarding.csv_reference_work where practice_id=? and operation=?
-            and state in ('PAUSED_EXHAUSTED','BLOCKED'))
+            and state='BLOCKED')
           """).param(card.id()).param(operation).query(Boolean.class).single();
       if(paused) throw new IllegalArgumentException(CONFLICT);
       int wait=db.sql("""
@@ -131,7 +81,14 @@ final class ReferenceWork {
     return attempts<=4?RowRetry.seconds(attempts-1):900+java.util.concurrent.ThreadLocalRandom.current().nextLong(181);
   }
 
+  static final class MorePages extends RuntimeException {}
+
   long failed(RuntimeException failure) {
+    if(failure instanceof MorePages) {
+      // A completed block is progress. It must not count as a dependency failure.
+      done();
+      return 5;
+    }
     long minimum=failure instanceof RowCsvTermCommands.Refusal r
         ? r.delay==null?0:Math.max(1,r.delay.toSeconds()):CsvHuman.retry(failure);
     if(minimum==0) {
@@ -140,12 +97,10 @@ final class ReferenceWork {
       return 0;
     }
     long delay=Math.max(minimum,backoff(attempts));
+    if(failure instanceof RowDelivery.Transient wait) delay=Math.max(delay,wait.retryAfter);
     sql("""
         update ouf_onboarding.csv_reference_work set dependency=:dep,fence=null,
-          state=case when attempts>=max_attempts or clock_timestamp()+:delay*interval '1 second'>=began+max_seconds*interval '1 second'
-            then 'PAUSED_EXHAUSTED' else 'WAITING' end,
-          due=case when attempts<max_attempts and clock_timestamp()+:delay*interval '1 second'<began+max_seconds*interval '1 second'
-            then clock_timestamp()+:delay*interval '1 second' end
+          state='WAITING',due=clock_timestamp()+:delay*interval '1 second'
         where
         """+VALID).param("dep",dependency).param("delay",delay).update();
     return delay;
