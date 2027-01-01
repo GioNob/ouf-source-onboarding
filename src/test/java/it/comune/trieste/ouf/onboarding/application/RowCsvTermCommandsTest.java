@@ -268,6 +268,11 @@ class RowCsvTermCommandsTest {
       reply.withObject("/terms/1").put("revisionId",id());
       return reply;
     }));
+    // Just published: the release that the practices read includes it a few seconds later. Wait, never refuse.
+    var early=assertThrows(RowDelivery.Transient.class,()->RowCsvPractice.pinTargets(targets,context.domain(),original,release,req->
+        req.get("terms").size()==1 && context.domain().equals(req.at("/terms/0").asText())?resolve.apply(req)
+            :JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE)));
+    assertNotNull(RowCsvPractice.dependencyDelay(early));
     assertThrows(IllegalArgumentException.class,()->RowCsvPractice.checkTargets(targets,proposed,catalog,context.domain()));
     ((ObjectNode)offers.get(1)).putArray("options").addObject().withObject("/leaf/target")
         .put("node","record").put("propertyIri","urn:test:posti");

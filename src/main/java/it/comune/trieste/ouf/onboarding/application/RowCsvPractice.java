@@ -4344,6 +4344,8 @@ public class RowCsvPractice {
     for(var col:targets.get("columns")) ids.add(col.required("semanticId").asText());
     var refs=CsvMeaningCatalog.lookup(List.copyOf(ids),release,resolve);
     require(original.required(domain).equals(refs.path(domain)),RowCsvTermPlan.CONTEXT);
+    // These terms have just been read as published. The release that the practices use is rebuilt right after.
+    for(var col:targets.get("columns")) if(!refs.has(col.get("semanticId").asText())) throw new RowDelivery.Transient(0);
     for(var col:targets.get("columns")) require(("PROPERTY:"+col.get("revisionId").asText())
         .equals(refs.path(col.get("semanticId").asText()).asText()),RowCsvTermPlan.INVALID);
     // Only the generation-checked lookup proves membership, including carried-over revisions.
