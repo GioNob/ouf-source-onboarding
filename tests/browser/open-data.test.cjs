@@ -157,6 +157,19 @@ test('un 409 conserva anche le spunte che richiedono decisioni sulle singole rig
   assert.equal(p.box('prima').checked,true);
   assert.match(p.text(),/bozza è cambiata.*file.*non è cambiato/i);
 });
+test('il conteggio pubblico avvisa solo per la regola sulla colonna riservata',async()=>{
+  const entries={a:'Prima',b:'Seconda'};
+  const p=start({...view,form:{...view.form,columns:[col('privata',{open:false,entries}),col('aperta',{entries})]}});
+  await wait();
+  const radio=p.box('A volte una persona');
+  radio.checked=true; radio.onchange();
+  const which=p.items().find(n=>n.tag==='select');
+  which.value='0'; which.onchange();
+  assert.match(p.text(),/numero delle righe escluse sarà pubblico.*intuire il valore/);
+  which.value='1'; which.onchange();
+  assert.doesNotMatch(p.text(),/numero delle righe escluse sarà pubblico/);
+});
+
 test('nessuna risposta iniziale, riservate, persone, intestazioni e posizioni',async()=>{
   const p=start(view);
   await wait();
@@ -608,8 +621,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
   same(page,'8248d0928436678a0db7d627d9bfcc4eb726ae2e130d6443155ad4c8bf5f038c',
     'dc3dd585270197fd1a7d658e0678e3f8766afe404055353b3498f571612df92a');
   const previous=raw('open-data.js').toString('utf8').replace(/^  \/\/ BEGIN OBJECT URL.*?^  \/\/ END OBJECT URL\r?\n/gms,'');
-  same(Buffer.from(previous),'8085ba9e2578e4e2176370e5c444e0818e12fec5c77af105279d0567da411f69',
-    'adf8e6aa6e836b1325092f900c2a840a200d9df6dfc066730c4df974f431a265');
+  same(Buffer.from(previous),'df991d0a4e904f787813db302f7efaab1e252af916ee6d1835499d3b68ef5ccd',
+    '5022ac3a552f3b1e306aa9379b4f4b0674f7a8d0020d432db73923828b7303d6');
   const separator=Buffer.from('\n;\n');
   assert.deepEqual(asset('published-data.js'),Buffer.concat([transport,separator,session,separator,page]));
   same(asset('published-data.css'),'bbaa19573ec77f7a0b8e8c860ebb9b37159c0dcf47c4b1f520db5f8ef89fbfe0',

@@ -421,6 +421,8 @@ function internetNotice(parent,kind,count) {
       const list=lists[which.value];
       if (!list) return;
       add(values,'p','Quali voci lasci fuori? Le righe con un valore vuoto o sconosciuto aspettano la tua decisione.');
+      if (!list.open || list.personal)
+        add(values,'p','Il numero delle righe escluse sarà pubblico. Se le righe sono poche, chi lo legge può intuire il valore della colonna riservata.','notice').setAttribute('role','status');
       exclude=Object.entries(list.entries).map(([id,label])=>[id,check(values,label,same(saved.criterion,list) && saved.out?.includes(id))]);
     }
     entries();

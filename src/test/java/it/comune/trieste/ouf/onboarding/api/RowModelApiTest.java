@@ -172,8 +172,8 @@ class RowModelApiTest {
   @Test void previousThsBytesWhenObjectAddressesAreOff() throws Exception {
     var bytes=ThsAssets.openData("js",false);
     var digest=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
-    assertThat(digest).isIn("8085ba9e2578e4e2176370e5c444e0818e12fec5c77af105279d0567da411f69",
-        "adf8e6aa6e836b1325092f900c2a840a200d9df6dfc066730c4df974f431a265");
+    assertThat(digest).isIn("df991d0a4e904f787813db302f7efaab1e252af916ee6d1835499d3b68ef5ccd",
+        "5022ac3a552f3b1e306aa9379b4f4b0674f7a8d0020d432db73923828b7303d6");
     assertThat(ThsAssets.openData("js",true)).isEqualTo(ThsAssets.read("open-data.js")).isNotEqualTo(bytes);
   }
 

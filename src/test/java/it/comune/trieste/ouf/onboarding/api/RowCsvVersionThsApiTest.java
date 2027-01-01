@@ -25,7 +25,7 @@ class RowCsvVersionThsApiTest {
     assertFalse(previous.contains("csvStandalone"));
     var off=previous.substring(new String(ThsAssets.read("session.js"),charset).length()+3)
         .replace("\r\n","\n").getBytes(charset);
-    assertEquals("269f241d55a44673fc9b93130ce0af78015b086e821678c37e1891167a3772ba",
+    assertEquals("d04cba6937e684cf6c3b9082a27117ee69988e1eee4a0094ea871d9ff5e85af9",
         HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(off)));
   }
 
