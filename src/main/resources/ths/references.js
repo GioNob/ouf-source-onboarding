@@ -356,7 +356,7 @@ globalThis.ReferenceReview=(()=>{
         }
         const manualOnly=data.items.length && data.items.every(item=>item.options.length && item.options.every(indicated));
         note.textContent=manualOnly?'Se vuoi, indica una colonna che rimanda a un altro elenco.':data.items.length?'Scegli che cosa indicano i valori, poi controlla gli esempi. Puoi anche escludere la colonna.':
-          'Al momento non ci sono colonne da collegare. Puoi continuare con il file.';
+          'Non ho trovato elenchi in cui la colonna che distingue le righe sia pubblica e abbia lo stesso significato di una colonna di questo file. Puoi continuare con il file.';
         turn(data.items.length?'choices':'done',note.textContent);
         for(const item of data.items) review(items,item,data,auth,url,read);
         if(data.nextCursor) button(items,'Altre domande',()=>load(data.nextCursor));

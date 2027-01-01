@@ -260,6 +260,42 @@ test('Il rifiuto della ricerca è locale e la pratica viene ricontrollata',async
   assert.equal(calls[1].opts.accessScope,undefined);
 });
 
+const noLinks='Non ho trovato elenchi in cui la colonna che distingue le righe sia pubblica e abbia lo stesso significato di una colonna di questo file. Puoi continuare con il file.';
+function searchReferences(data) {
+  const root=new Element('main'),turns=[];
+  const context={document,ThsSession:{read:async()=>response(data),turn:(key,text)=>turns.push([key,text])}};
+  vm.runInNewContext(code('references'),context);
+  const loaded=context.ReferenceReview.mount(root,{lists:[],card:{onboarding_version_id:data.practiceRef}});
+  return {root,turns,loaded};
+}
+
+test('La ricerca conclusa senza proposte spiega una sola volta come collegare gli elenchi',async()=>{
+  const {root,turns,loaded}=searchReferences({...fixture('ReferenceQuestionsV1'),items:[]});
+  await loaded;
+  assert.equal(root.all().filter(n=>n.textContent===noLinks).length,1);
+  assert.deepEqual(turns,[['done',noLinks]]);
+});
+
+test('Durante la ricerca e in attesa del servizio non si annuncia un esito vuoto',async()=>{
+  const {root,turns,loaded}=searchReferences({...fixture('ReferenceQuestionsV1'),state:'WAITING',items:[]});
+  assert.ok(root.find('Cerco le colonne che rimandano ad altri elenchi.'));
+  assert.equal(root.find(noLinks),undefined);
+  await loaded;
+  assert.ok(root.find('Riprendi il controllo'));
+  assert.equal(root.find(noLinks),undefined);
+  assert.ok(turns.every(([,text])=>text!==noLinks));
+});
+
+test('Una proposta per una sola delle colonne basta per mostrare le scelte senza avviso',async()=>{
+  const data=fixture('ReferenceQuestionsV1');
+  const {root,turns,loaded}=searchReferences(data);
+  await loaded;
+  assert.ok(root.find(data.items[0].question));
+  assert.equal(root.find(noLinks),undefined);
+  assert.equal(turns[0][0],'choices');
+  assert.ok(turns.every(([,text])=>text!==noLinks));
+});
+
 test('Anche oltre 128 attese la ricerca riparte',async()=>{
   const data=fixture('ReferenceQuestionsV1'),root=new Element('main');
   let timer,reads=0;
