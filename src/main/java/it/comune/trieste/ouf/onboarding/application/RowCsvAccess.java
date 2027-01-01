@@ -206,7 +206,12 @@ public final class RowCsvAccess {
         dateSignal=true;
         continue;
       }
-      if (RowCsvSignals.DATE_SHAPE.matcher(plain).matches()) dateSignal=true;
+      if (plain.length()>=7 && RowCsvSignals.isPhone(plain)) return "Possibile numero di telefono.";
+      // A date with its time can have the digits of a phone: it asks for the same review as a date.
+      if (plain.length()>=7 && RowCsvSignals.PHONE.matcher(plain).find()) {
+        dateSignal=true;
+        continue;
+      }
       if (value.length()<=128 && NAME.matcher(value).matches()) names++;
     }
     if (names>0) return NAMES+". Valori diversi con questa forma: "+names+" su "+total+".";

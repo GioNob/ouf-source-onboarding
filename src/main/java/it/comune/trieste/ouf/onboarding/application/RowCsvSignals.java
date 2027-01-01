@@ -9,7 +9,7 @@ final class RowCsvSignals {
   private RowCsvSignals() {}
 
   private static final Pattern TAX=Pattern.compile("(?<![A-Z0-9])[A-Z]{3} ?[A-Z]{3} ?[0-9LMNPQRSTUV]{2} ?[ABCDEHLMPRST] ?[0-9LMNPQRSTUV]{2} ?[A-Z] ?[0-9LMNPQRSTUV]{3} ?[A-Z](?![A-Z0-9])",Pattern.CASE_INSENSITIVE);
-  private static final Pattern CONTACT_NUMBER=Pattern.compile("(?<![\\p{L}\\d])(?:(?:\\+39|0039)[ .-]{0,3})?(?:\\(?0\\)?\\d{1,4}|3\\d{2})\\)?[ ./-]{0,3}\\d(?:[ .-]?\\d){4,9}(?![\\p{L}\\d])");
+  static final Pattern PHONE=Pattern.compile("(?<![\\p{L}\\d])(?:(?:\\+39|0039)[ .-]{0,3})?(?:\\(?0\\)?\\d{1,4}|3\\d{2})\\)?[ ./-]{0,3}\\d(?:[ .-]?\\d){4,9}(?![\\p{L}\\d])");
   private static final Pattern BLANK=Pattern.compile("[\\s\\p{Z}\u0085]"),INVISIBLE=Pattern.compile("\\p{Cf}");
   private static final Pattern START=Pattern.compile("(?i)(?<![a-z0-9])[a-z]{2}\\d{2}");
   private static final int[] ODD={1,0,5,7,9,13,15,17,19,21,1,0,5,7,9,13,15,17,19,21,2,4,18,20,11,3,6,8,12,14,16,10,22,25,24,23};
@@ -29,10 +29,15 @@ final class RowCsvSignals {
     return false;
   }
 
+  // A whole cell written as a date is not a phone, even when that day does not exist in the calendar.
   // Either part may be the month: some sources write it first.
-  static final Pattern DATE_SHAPE=Pattern.compile(
+  private static final Pattern DATE_SHAPE=Pattern.compile(
       "(?:[12]\\d{3}([.-])\\d{2}\\1\\d{2}|(?:0?[1-9]|[12]\\d|3[01])([./-])(?:0?[1-9]|[12]\\d|3[01])\\2[12]\\d{3})"
       +"(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:[.,]\\d{1,9})?)? ?(?:Z|[+-]\\d{2}:?\\d{2})?)?");
+
+  static boolean isPhone(String s){
+    return !DATE_SHAPE.matcher(s).matches() && PHONE.matcher(s).find();
+  }
 
   private static boolean validTax(String text){
     String code=text.replace(" ","").toUpperCase(Locale.ROOT);
@@ -89,7 +94,7 @@ final class RowCsvSignals {
     String[] words=out.append(text,from,text.length()).toString().split(" ");
     for(int i=0;i<words.length;i++) if(email(words[i])) words[i]=mask;
     text=TAX.matcher(String.join(" ",words)).replaceAll(mask);
-    text=CONTACT_NUMBER.matcher(text).replaceAll(mask);
+    text=PHONE.matcher(text).replaceAll(mask);
     text=RowCsvAccess.NAME.matcher(text).replaceAll(mask);
     if(text.length()<=500)return text;
     int end=Character.isHighSurrogate(text.charAt(499))?499:500;
