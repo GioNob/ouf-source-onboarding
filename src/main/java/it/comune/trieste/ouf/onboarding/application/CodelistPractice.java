@@ -178,6 +178,13 @@ final class CodelistPractice {
 
   static void reset(ObjectNode basis) { reset(basis,null); }
 
+  /** What the person chose, before Semantic verifies the lists. The proof of a list names its revision, so it always changes. */
+  static ObjectNode unverified(ObjectNode basis,JsonNode saved) {
+    var copy=basis.deepCopy();
+    if (saved!=null) reset(copy,saved);
+    return copy;
+  }
+
   // The v2 rule may omit offered inputs, so only the saved intent can be replayed.
   static void reset(ObjectNode basis,JsonNode saved) {
     var maps=(ArrayNode)basis.at("/plan/valueMaps");

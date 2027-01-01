@@ -2398,6 +2398,8 @@ public class RowCsvPractice {
 
   private Map<String,Object> waitForDependency(SourceApiRecovery.Assessment work,RuntimeException error,boolean catalog) {
     // D-155: nobody is asked to restart these verifications, whatever the dependency answered.
+    // Repeated without a person, so the log is the only place that can say why it does not end.
+    LOG.warn("CSV_VERIFICATION_WAITS cause={}",RowRetry.trace(error));
     var delay=error instanceof CatalogChanged?Duration.ZERO:Objects.requireNonNullElse(retryDelay(error),Duration.ZERO);
     recovery.settle(work,delay,"ACCESS".equals(RowRetry.reason(error))?"SOURCE_ADMISSION_DENIED":readerCause(error,catalog),false);
     return result(head(work.tenant(),work.practice(),false));
@@ -3965,13 +3967,17 @@ public class RowCsvPractice {
       var base=versions.base(owner(h),destination);
       var decision=UUID.randomUUID();
       var changes=CsvVersionAuthority.changes(base.model(),h.model(),b.get("pairs"),decision);
-      var next=RowDraft.successor(h.model());
-      var proof=b.deepCopy().put("baseHash",hash(base.model())).put("modelHash",hash(h.model())).put("nextHash",hash(next));
+      var saved=savedProposals(h);
+      var renamed=RowDraft.successor(h.model());
+      // The worker verifies the lists of a chosen meaning again, and accepts only their proposals.
+      var next=h.meaning()==null?renamed:CodelistPractice.unverified(renamed,saved);
+      var proof=b.deepCopy().put("baseHash",hash(base.model())).put("modelHash",hash(h.model()))
+          .put("nextHash",hash(CodelistPractice.unverified(renamed,saved)));
       proof.set("destination",destination);
       proof.set("changes",changes);
       if(h.phase()==Phase.IN_REVIEW) invalidateSelection(h,configuration(h),epoch);
       saveRevision(h,key,digest,next,h.digest(),h.warnings(),h.pinVersion(),h.readerRevision(),hash(next),
-          savedProposals(h),h.meaning()==null?null:h.meaning().revision(RowDraft.successor(h.meaning().basis())));
+          saved,h.meaning()==null?null:h.meaning().revision(RowDraft.successor(h.meaning().basis())));
       db.sql("""
           insert into ouf_onboarding.csv_rename_decision(practice_id,revision,tenant_id,issuer,subject_id,
               decision_ref,command_key,request_hash,evidence) values(:p,:r,:t,:i,:s,:d,:k,:hash,:evidence)

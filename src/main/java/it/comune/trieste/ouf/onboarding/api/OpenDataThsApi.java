@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.onboarding.application.OpenData;
 import it.comune.trieste.ouf.onboarding.application.RowCsvPractice;
+import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.*;
@@ -175,7 +176,7 @@ final class OpenDataThsApi {
       .cacheControl(CacheControl.noStore()).body(Map.of("code",f.code())); }
   @ExceptionHandler(IllegalArgumentException.class) ResponseEntity<?> invalid(IllegalArgumentException failure) {
     // The person can only read that the request is not valid. Whoever assists them needs the check that refused it.
-    LOG.warn("OPEN_DATA_REFUSED cause={}",RowAuthorityApi.trace(failure));
+    LOG.warn("OPEN_DATA_REFUSED cause={}",RowRetry.trace(failure));
     return error(422,"OPEN_DATA_INVALID");
   }
   @ExceptionHandler(SecurityException.class) ResponseEntity<?> denied() { return error(403,"THS_ACCESS_DENIED"); }

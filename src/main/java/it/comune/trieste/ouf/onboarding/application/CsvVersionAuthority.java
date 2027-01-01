@@ -63,13 +63,17 @@ final class CsvVersionAuthority implements CsvComparisons.Authority {
 
   @Override public JsonNode correspondences(CsvComparisons.Key key,CsvIdentityPlan.Base base,JsonNode model) {
     return db.sql("""
-        select d.evidence,d.decision_ref from ouf_onboarding.csv_rename_decision d
+        select d.evidence,d.decision_ref,n.codelist_proposals from ouf_onboarding.csv_rename_decision d
           join ouf_onboarding.csv_practice p using(practice_id,tenant_id,issuer,subject_id)
+          join ouf_onboarding.csv_revision n on n.practice_id=d.practice_id and n.revision=d.revision
           where d.practice_id=:p and d.revision=:r and p.source_id=:s and p.tenant_id=:t
         """).param("p",key.practice()).param("r",key.revision()).param("s",base.start().get("sourceId").asText())
         .param("t",base.start().get("tenant").asText()).query((r,i)->{
           var e=parseFile(r.getString(1));
-          require(matches(e,base) && hash(RowDraft.basis(model)).equals(e.path("nextHash").asText()),"CSV_DRIFT");
+          var lists=r.getString(3)==null?null:parseFile(r.getString(3));
+          // The decision precedes the verification of the lists: compare what the person chose.
+          require(matches(e,base) && hash(CodelistPractice.unverified(RowDraft.basis(model),lists))
+              .equals(e.path("nextHash").asText()),"CSV_DRIFT");
           var changes=changes(base.model(),model,e.required("pairs"),r.getObject(2,UUID.class));
           require(changes.equals(e.get("changes")),"CSV_RENAME");
           return (JsonNode)changes;

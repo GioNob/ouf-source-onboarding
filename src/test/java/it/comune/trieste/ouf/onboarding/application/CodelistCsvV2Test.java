@@ -548,6 +548,15 @@ class CodelistCsvV2Test {
     assertThrows(IllegalArgumentException.class,()->RowCsvGrant.verifyOriginal(pair,facts,request,check,events));
     ((ObjectNode)proofs.get(0)).remove("extensions");
     assertThrows(IllegalArgumentException.class,()->RowLotCommands.install(UUID.randomUUID(),archive,check.get("asset")));
+    // A confirmed rename starts from the verified model: the lists go back to what the person chose, then pass again.
+    var renamed=RowDraft.successor(basis);
+    assertEquals("CODELIST_VERSION_UNSUPPORTED",assertThrows(IllegalArgumentException.class,
+        ()->CodelistPractice.verifyCsv(renamed.deepCopy(),pin,columns,semantic,()->{},null)).getMessage());
+    var chosen=CodelistPractice.unverified(renamed,saved);
+    var again=chosen.deepCopy();
+    assertEquals(1,CodelistPractice.verifyCsv(again,pin,columns,semantic,()->{},null).size());
+    assertNotEquals(hash(renamed),hash(again));
+    assertEquals(hash(chosen),hash(CodelistPractice.unverified(again,saved)));
     CodelistPractice.reset(basis,saved);
     assertEquals(original,leaf.get("codelist"));
   }
