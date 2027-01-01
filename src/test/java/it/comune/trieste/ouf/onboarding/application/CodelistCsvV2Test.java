@@ -553,6 +553,7 @@ class CodelistCsvV2Test {
     assertEquals("CODELIST_VERSION_UNSUPPORTED",assertThrows(IllegalArgumentException.class,
         ()->CodelistPractice.verifyCsv(renamed.deepCopy(),pin,columns,semantic,()->{},null)).getMessage());
     var chosen=CodelistPractice.unverified(renamed,saved);
+    assertEquals(chosen,CodelistPractice.unverified(chosen,saved));
     var again=chosen.deepCopy();
     assertEquals(1,CodelistPractice.verifyCsv(again,pin,columns,semantic,()->{},null).size());
     assertNotEquals(hash(renamed),hash(again));

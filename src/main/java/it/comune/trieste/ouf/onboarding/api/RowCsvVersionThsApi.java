@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.*;
 @ConditionalOnProperty(name={"ouf.authorization.ths.enabled","ouf.onboarding.row-model.enabled",
     "ouf.onboarding.row-model.v2-enabled","ouf.onboarding.row-model.csv-version-enabled"},havingValue="true")
 public class RowCsvVersionThsApi {
+  private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(RowCsvVersionThsApi.class);
   static final String REVIEWER="ouf.csvReviewer";
   private final CsvDestinationSelection selections;
   private final RowCsvPractice practices;
@@ -99,6 +100,7 @@ public class RowCsvVersionThsApi {
           code="CSV_AUTHORITY";
           yield 403;
         }
+        LOG.warn("CSV_VERSION_REFUSED cause={}",RowRetry.trace(failure));
         code="ROW_ARGUMENTS";
         yield 400;
       }

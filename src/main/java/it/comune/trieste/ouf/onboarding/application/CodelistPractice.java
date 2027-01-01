@@ -181,7 +181,11 @@ final class CodelistPractice {
   /** What the person chose, before Semantic verifies the lists. The proof of a list names its revision, so it always changes. */
   static ObjectNode unverified(ObjectNode basis,JsonNode saved) {
     var copy=basis.deepCopy();
-    if (saved!=null) reset(copy,saved);
+    // A model that already holds the proposals is returned as it is: the decision is checked before and after.
+    for (var leaf:copy.at("/plan/leaves")) if (saved!=null && CodelistCsvV2.published(leaf.at("/codelist/contract").textValue())) {
+      reset(copy,saved);
+      break;
+    }
     return copy;
   }
 
