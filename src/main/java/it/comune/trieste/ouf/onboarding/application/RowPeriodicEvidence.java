@@ -381,7 +381,7 @@ final class RowPeriodicEvidence {
         """).param("t",key.tenant()).param("s",key.source())
         .param("ref",text(grant.get("scope"),"bundleRef")).param("pub",uuid(text(grant,"publicationId")))
         .query((r,n)->RowPeriodicControl.denial(grant,producer,RowDelivery.ingestionControl(r),
-            r.getString("onboarding_version_id"),Instant.now())).optional();
+            r.getString("onboarding_version_id"),registry.revocationTime())).optional();
     return veto;
   }
 

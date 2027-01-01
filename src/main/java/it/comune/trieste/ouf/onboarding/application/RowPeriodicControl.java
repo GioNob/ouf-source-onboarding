@@ -5,6 +5,7 @@ import static it.comune.trieste.ouf.onboarding.application.RowPeriodicGrant.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.comune.trieste.ouf.onboarding.authorization.RowAuthority.RevocationTime;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -144,11 +145,12 @@ final class RowPeriodicControl {
   }
 
   // Only for a known original grant and a new authenticated negative head. A gap does not suppress a veto.
-  static ObjectNode denial(JsonNode grant,Producer producer,ObjectNode veto,String versionId,Instant now) {
+  static ObjectNode denial(JsonNode grant,Producer producer,ObjectNode veto,String versionId,RevocationTime time) {
     var entry=project(veto,producer,grant.required("scope"),versionId);
     var prior=head(grant,producer);
-    check(entry.get("revoked").booleanValue() && !instant(entry,"effectiveAt").isAfter(now)
+    check(entry.get("revoked").booleanValue()
         && counter(entry,"sequence",1)>counter(prior,"sequence",1) && counter(entry,"version",1)>counter(prior,"version",1));
+    time.decisionAt(instant(entry,"effectiveAt"));
     return response(grant,completeHash(grant),producer,entry,false);
   }
 }

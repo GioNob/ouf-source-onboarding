@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
+import it.comune.trieste.ouf.onboarding.authorization.RowAuthority.RevocationTime;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -114,14 +115,22 @@ class RowPeriodicGrantTest {
     var deny=obj(c8,"deny");
     var veto=wire(deny,AUTHORIZATION,mappingPins(deny.get("scope"))).put("eventId","10000000-0000-4000-8000-000000000009")
         .put("allowed",false).put("freshUntil",deny.get("effectiveAt").textValue());
-    assertEquals(canonical(deny),canonical(RowPeriodicControl.denial(grant,AUTHORIZATION,veto,VERSION,NOW)));
+    var time=new RevocationTime(NOW,2000);
+    assertEquals(canonical(deny),canonical(RowPeriodicControl.denial(grant,AUTHORIZATION,veto,VERSION,time)));
+    var at=Instant.parse(veto.get("effectiveAt").asText());
+    assertEquals(canonical(deny),canonical(RowPeriodicControl.denial(grant,AUTHORIZATION,veto,VERSION,
+        new RevocationTime(at.minusMillis(1),2000))));
+    assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->
+        RowPeriodicControl.denial(grant,AUTHORIZATION,veto,VERSION,new RevocationTime(at.minusSeconds(6),2000)));
+    assertThrows(IllegalArgumentException.class,()->RowPeriodicControl.verifyYes(grant,AUTHORIZATION,
+        RowPeriodicControl.yes(grant,AUTHORIZATION),Instant.EPOCH));
     var skipped=veto.deepCopy().put("sequence",3);
-    var gap=RowPeriodicControl.denial(grant,AUTHORIZATION,skipped,VERSION,NOW);
+    var gap=RowPeriodicControl.denial(grant,AUTHORIZATION,skipped,VERSION,time);
     assertFalse(gap.get("allowed").booleanValue());
     assertEquals(3L,gap.get("sequence").longValue());
     assertEquals(deny.get("grantHash"),gap.get("grantHash"));
     assertThrows(IllegalArgumentException.class,() ->
-        RowPeriodicControl.denial(grant,ONBOARDING,veto,VERSION,NOW));
+        RowPeriodicControl.denial(grant,ONBOARDING,veto,VERSION,time));
   }
 
   @Test void preflightRequiresFourTrueFlagsExactFieldsAndCommonExpiryBeforeInstall() {
