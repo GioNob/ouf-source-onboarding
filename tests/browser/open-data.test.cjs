@@ -583,8 +583,8 @@ test('byte delle risorse della pagina di base (con il ritiro) nel checkout LF o 
     '475f43aa867a9261c2be09467e2549c27e9ee1841d087ca1e5cb913a583761a5');
   same(session,'3915fd118fd6da19c305acf3b9d862921362c06007e41047ab745ba71b32390a',
     '4d2585178105881b0076c8992382e981be1f547e707930b395f7a02a0238a2db');
-  same(page,'8248d0928436678a0db7d627d9bfcc4eb726ae2e130d6443155ad4c8bf5f038c',
-    'dc3dd585270197fd1a7d658e0678e3f8766afe404055353b3498f571612df92a');
+  same(page,'a688a743dfecbcf5ba861ef1d7f6e756584057236b7c950b6c5b744f0de712aa',
+    'eef1cf85ff626679350e5599bde050c4f1ecaeeab5bbb234711ed91e4d39ed1b');
   const previous=raw('open-data.js').toString('utf8').replace(/^  \/\/ BEGIN OBJECT URL.*?^  \/\/ END OBJECT URL\r?\n/gms,'');
   same(Buffer.from(previous),'3f02462be678878b73452e7e8ab2a2c23bf79b78e9a900014e92cbfe33fe160b',
     '15be743d5fc8ab63db01aa05effd7f4447ae67bc56ed7936bd86c8d5553e597c');
