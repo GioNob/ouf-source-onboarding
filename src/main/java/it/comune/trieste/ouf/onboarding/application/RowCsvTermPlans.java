@@ -445,7 +445,15 @@ public final class RowCsvTermPlans {
     p.remove(List.of("busyUntil","confirmedRetry"));
     if(p.has("reason") && !"WAITING".equals(p.path("reason").asText())) p.remove("alertOpen");
     if(enqueue==null) p.remove("meaningTargets");
-    save(actor,c,p,enqueue);
+    try { save(actor,c,p,enqueue); }
+    catch(RowDelivery.Transient moved) {
+      // Nothing was saved. The published terms are already verified: only their release is read again.
+      p.set("verifiedTargets",p.remove("meaningTargets"));
+      now=Instant.now();
+      beginAttempt(p,now);
+      pause(p,now,Duration.ofSeconds(moved.retryAfter));
+      save(actor,c,p,null);
+    }
     return view(p,r);
   }
 }

@@ -35,7 +35,9 @@ class RowCsvTermPlansTest {
     when(csv.termContext(eq(actor),eq(challenge),anyBoolean())).thenReturn(context);
     when(csv.termPermission(eq(actor),anyString(),anyString())).thenReturn(true);
     doAnswer(call->{
-      call.<Consumer<TransactionStatus>>getArgument(0).accept(mock(TransactionStatus.class));
+      var before=journal;
+      try { call.<Consumer<TransactionStatus>>getArgument(0).accept(mock(TransactionStatus.class)); }
+      catch(RuntimeException failure) { journal=before; throw failure; }
       return null;
     }).when(tx).executeWithoutResult(any());
     var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
@@ -175,6 +177,25 @@ class RowCsvTermPlansTest {
         new RowCsvTermCommands.Refusal("WAITING",Duration.ofHours(4))).thenReturn(mock(Runnable.class));
     assertEquals("WAITING",advance(path.server.gateway).path("reason").asText());
     assertTrue(journal.has("verifiedTargets"));
+    journal.put("retryAt",Instant.EPOCH.toString());
+    assertTrue(advance(path.server.gateway).path("awaitingCsv").asBoolean());
+    assertFalse(journal.has("verifiedTargets"));
+  }
+
+  @Test void catalogRebuiltAtTheHandoffIsAWait() throws Exception {
+    var path=new RowCsvTermVectorTest();
+    path.ready();
+    path.choose("APPROVED");
+    path.step(RowCsvTermVectorTest.OPEN,"decision-APPROVED","card-DECIDED-APPROVED");
+    seed(path.p);
+    path.server.queue.add("published-3");
+    var enqueue=mock(Runnable.class);
+    doThrow(new RowDelivery.Transient(0)).doNothing().when(enqueue).run();
+    when(csv.requestTargets(eq(actor),eq(context),any())).thenReturn(enqueue);
+    var waiting=advance(path.server.gateway);
+    assertEquals("WAITING",waiting.path("reason").asText());
+    assertEquals("REFRESHING",waiting.path("state").asText());
+    assertTrue(journal.has("verifiedTargets") && !journal.has("meaningTargets") && !journal.has("busyUntil"));
     journal.put("retryAt",Instant.EPOCH.toString());
     assertTrue(advance(path.server.gateway).path("awaitingCsv").asBoolean());
     assertFalse(journal.has("verifiedTargets"));

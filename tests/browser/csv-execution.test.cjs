@@ -3278,7 +3278,7 @@ test('Discovery · attesa esplicita, rilettura e stessa conferma deduplicata',as
   assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
   const calls=ui.calls.filter(c=>c.path.includes('discovery'));
   assert.ok(calls[2].path.endsWith('?after=0'));
-  assert.ok(live(ui,'Ricerca programmata.'));
+  assert.ok(live(ui,'Ricerca programmata. Tieni aperta la chat, oppure torna lì e chiedi di proseguire.'));
 });
 
 test('Discovery · conferma persa e 204, stessa chiave anche senza ricevuta di attesa',async()=>{
@@ -3295,6 +3295,6 @@ test('Discovery · conferma persa e 204, stessa chiave anche senza ricevuta di a
     await ui.tick();
     assert.equal(posts(ui).length,2,String(status));
     assert.equal(posts(ui)[0].options.body,posts(ui)[1].options.body);
-    assert.ok(live(ui,'Ricerca programmata.'));
+    assert.ok(live(ui,'Ricerca programmata. Tieni aperta la chat, oppure torna lì e chiedi di proseguire.'));
   }
 });

@@ -273,6 +273,14 @@ class RowCsvTermCommandsTest {
         req.get("terms").size()==1 && context.domain().equals(req.at("/terms/0").asText())?resolve.apply(req)
             :JSON.createObjectNode().put("code",RowSemantic.TERM_NOT_IN_RELEASE)));
     assertNotNull(RowCsvPractice.dependencyDelay(early));
+    // The release changed between the two reads: the same refusal is a wait. With the release unchanged it stays a refusal.
+    var rebuilt=new RowSemantic.Release(catalog,JSON.valueToTree("generation-C"));
+    var refused=new IllegalStateException("refused");
+    var found=new java.util.ArrayDeque<>(java.util.List.of(release,rebuilt));
+    assertNotNull(RowCsvPractice.dependencyDelay(assertThrows(RowDelivery.Transient.class,
+        ()->RowCsvPractice.steady(found::remove,seen->{ throw refused; }))));
+    assertSame(refused,assertThrows(IllegalStateException.class,()->RowCsvPractice.steady(()->release,seen->{ throw refused; })));
+    assertSame(release,RowCsvPractice.steady(()->release,seen->assertSame(release,seen)));
     assertThrows(IllegalArgumentException.class,()->RowCsvPractice.checkTargets(targets,proposed,catalog,context.domain()));
     ((ObjectNode)offers.get(1)).putArray("options").addObject().withObject("/leaf/target")
         .put("node","record").put("propertyIri","urn:test:posti");

@@ -4270,13 +4270,14 @@ public class RowCsvPractice {
 
   private Runnable requestTargets(Head h,TermContext context,ObjectNode targets) {
     var epoch=catalogEpoch(h.tenant(),false);
-    var release=catalog(h);
-    pinTargets(targets,context.domain(),h.meaning().references(),release,
-        query->semantic.terms(h.tenant(),query));
+    var release=steady(()->catalog(h),found->pinTargets(targets,context.domain(),h.meaning().references(),found,
+        query->semantic.terms(h.tenant(),query)));
     return ()->{
       var current=lock(h);
       require(current.version()==context.version() && current.phase()==Phase.IN_REVIEW
-          && current.challenge().equals(context.challenge()) && catalogEpoch(h.tenant(),true)==epoch,RowCsvTermPlan.CONTEXT);
+          && current.challenge().equals(context.challenge()),RowCsvTermPlan.CONTEXT);
+      // The notice of the release just rebuilt is not a change of the practice. Read again.
+      if(catalogEpoch(h.tenant(),true)!=epoch) throw new RowDelivery.Transient(0);
       if(db.sql("""
           update ouf_onboarding.approval_challenge set status='INVALIDATED'
           where challenge_id=:c and onboarding_version_id=:p and config_revision=:v
@@ -4341,6 +4342,18 @@ public class RowCsvPractice {
       }
       RowCsvTermPlans.persist(db,work.practice(),p,false);
     }
+  }
+
+  /** A publication rebuilds the release within seconds. A read refused across that change is a wait, not a verdict. */
+  static RowSemantic.Release steady(Supplier<RowSemantic.Release> current,java.util.function.Consumer<RowSemantic.Release> read) {
+    var release=current.get();
+    try { read.accept(release); }
+    catch(RowDelivery.Transient wait) { throw wait; }
+    catch(RuntimeException refused) {
+      if(!release.equals(current.get())) throw new RowDelivery.Transient(0);
+      throw refused;
+    }
+    return release;
   }
 
   static void pinTargets(ObjectNode targets,String domain,JsonNode original,RowSemantic.Release release,
