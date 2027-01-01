@@ -143,6 +143,30 @@ class RowCustodyRouteTest {
     assertThatThrownBy(()->gateway.rehearsalProfile(TENANT,"csv-1")).isInstanceOf(DomainFailure.class);
   }
 
+  // The Gateway serves the doubts only on its private host and only to the certificate of Onboarding.
+  @Test void doubtsOfAPersonUseTheCertifiedChannelOfTheRules() throws Exception {
+    var gateway=gateway(routes->{});
+    var request=java.net.http.HttpRequest.newBuilder().header("Authorization","Bearer persona")
+        .POST(java.net.http.HttpRequest.BodyPublishers.noBody());
+    ReflectionTestUtils.setField(gateway,"references",true);
+    assertThatThrownBy(()->gateway.doubts(TENANT,false,request,null)).isInstanceOf(SecurityException.class);
+    var client=mock(java.net.http.HttpClient.class);
+    var key=new RowControlGateway.Key(TENANT,"$CSV","ONBOARDING","UDP",RowControlGateway.REFERENCES);
+    var base=java.net.URI.create("https://privato.invalid:8443/api/internal/v1/udp/row-model/onboarding/references");
+    @SuppressWarnings("unchecked") var routes=(Map<RowControlGateway.Key,RowControlGateway.Route>)installed(gateway,"routes");
+    routes.put(key,new RowControlGateway.Route(base,null,null,null,"",client,key,"client","scope"));
+    var sent=org.mockito.ArgumentCaptor.forClass(java.net.http.HttpRequest.class);
+    for(boolean write:List.of(false,true)) new ReferenceDoubtsChannel(gateway).send(TENANT,write,request,null);
+    verify(client,times(2)).send(sent.capture(),any());
+    assertThat(sent.getAllValues()).extracting(r->r.uri().toString()).containsExactly(
+        "https://privato.invalid:8443/api/udp/v1/governance/references/doubts/read",
+        "https://privato.invalid:8443/api/udp/v1/governance/references/doubts/decide");
+    assertThat(sent.getValue().headers().allValues("Authorization")).containsExactly("Bearer persona");
+    assertThatThrownBy(()->gateway.doubts("altro-ente",false,request,null)).isInstanceOf(SecurityException.class);
+    ReflectionTestUtils.setField(gateway,"references",false);
+    assertThatThrownBy(()->gateway.doubts(TENANT,false,request,null)).isInstanceOf(SecurityException.class);
+  }
+
   @Test void disabledRouteIsIgnoredEvenIfTheOptionalProfileRemains() throws Exception {
     var before=gateway(routes->{}).rehearsalProfile(TENANT,"csv-1");
     var off=gateway(routes->routes.add(((com.fasterxml.jackson.databind.node.ObjectNode)routes.get(0)).deepCopy().put("operation","OPEN_DATA")));

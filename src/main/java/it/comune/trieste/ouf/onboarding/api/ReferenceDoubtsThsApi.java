@@ -9,8 +9,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 
-import java.net.*;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.*;
@@ -18,7 +16,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientService;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.beans.factory.annotation.Value;
 import static it.comune.trieste.ouf.onboarding.api.ReferenceThsApi.*;
 
 @RestController
@@ -28,14 +25,12 @@ import static it.comune.trieste.ouf.onboarding.api.ReferenceThsApi.*;
 class ReferenceDoubtsThsApi {
   private final OAuth2AuthorizedClientService clients;
   private final ReferenceDoubts doubts;
-  private final URI owner;
-  private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
-      .followRedirects(HttpClient.Redirect.NEVER).build();
+  private final ReferenceDoubtsChannel owner;
 
-  ReferenceDoubtsThsApi(OAuth2AuthorizedClientService clients,JdbcClient db,@Value("${ouf.workflow.ths.gateway-base-url}") String gateway) {
+  ReferenceDoubtsThsApi(OAuth2AuthorizedClientService clients,JdbcClient db,ReferenceDoubtsChannel owner) {
     this.clients=clients;
     this.doubts=new ReferenceDoubts(db);
-    owner=WorkflowThsApi.gatewayOrigin(gateway).resolve("/api/udp/v1/governance/references/doubts/");
+    this.owner=owner;
   }
 
   @GetMapping("/") ResponseEntity<byte[]> html(HttpServletRequest request) throws IOException {
@@ -80,12 +75,12 @@ class ReferenceDoubtsThsApi {
         || !actor.scopes().containsAll(Set.of("reference.doubt.read","urban.object.read","urban.relationship.read"))
         || write && !actor.scopes().contains("reference.doubt.decide")) throw new SecurityException();
     var seen=write?doubts.shown(actor,data):null;
-    var post=HttpRequest.newBuilder(owner.resolve(write?"decide":"read")).timeout(OwnerWindow.udpRead())
+    var post=HttpRequest.newBuilder().timeout(OwnerWindow.udpRead())
         .header("Content-Type","application/json").header("Accept","application/json")
-        .header("Authorization","Bearer "+token).POST(HttpRequest.BodyPublishers.ofString(data.toString())).build();
+        .header("Authorization","Bearer "+token).POST(HttpRequest.BodyPublishers.ofString(data.toString()));
     try {
       var bytes=new ByteArrayOutputStream();
-      var reply=http.send(post,info->HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk->chunk.ifPresent(part->{
+      var reply=owner.send(actor.tenantId(),write,post,info->HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk->chunk.ifPresent(part->{
         if(info.statusCode()!=200 && info.statusCode()!=202) return;
         if(part.length>(1<<20)-bytes.size()) throw new IllegalStateException();
         bytes.writeBytes(part);
