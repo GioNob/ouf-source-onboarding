@@ -84,6 +84,16 @@ final class RowControlGateway implements RowDelivery.Channel, CsvExecutionRule.C
     return send(route,lookup?route.lookup:route.post,null,body,lookup?4096:1<<20,1<<20,valid,delegation);
   }
 
+  static final String DOUBTS="/api/udp/v1/governance/references/doubts/";
+
+  /** The doubts of a person use the private origin and the certificate of the rules. The bearer stays the person's. */
+  <T> HttpResponse<T> doubts(String tenant,boolean write,HttpRequest.Builder request,HttpResponse.BodyHandler<T> body)
+      throws IOException,InterruptedException {
+    var route=routes().get(new Key(tenant,"$CSV","ONBOARDING","UDP",REFERENCES));
+    if(!references || route==null) throw new SecurityException();
+    return route.http.send(request.uri(route.post.resolve(DOUBTS+(write?"decide":"read"))).build(),body);
+  }
+
   /** The answer of UDP, also when it closes the comparison. A refusal keeps the code of the contract. */
   ObjectNode version(String tenant,String source,String operation,ObjectNode body) {
     if("differences".equals(operation)) throw new SecurityException();
