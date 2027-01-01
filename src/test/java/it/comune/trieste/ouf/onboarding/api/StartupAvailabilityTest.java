@@ -27,7 +27,7 @@ class StartupAvailabilityTest {
 
   @Test void periodicJobsCanRunWhileAnotherJobWaits() throws Exception {
     var startup=new StartupAvailability(null,null,null,null,mock(org.springframework.beans.factory.ObjectProvider.class),clock);
-    var scheduler=startup.taskScheduler(new org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder());
+    var scheduler=startup.taskScheduler(new org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder(),2);
     scheduler.initialize();
     var release=new java.util.concurrent.CountDownLatch(1);
     try {
