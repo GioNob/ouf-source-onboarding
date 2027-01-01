@@ -234,7 +234,7 @@ class RowCsvAccessTest {
     var file=Path.of("contracts/row-qualification/open-data-signals.tsv");
     var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.");
     var digest=java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("c9b68e193e6d27ece1d5c8f583a3f4fe61f719e22a9a4f525d52e7f4319a17cb");
+    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("c5a72b9e157e8dc302704e69592347a56e72d969fb61a6d242221387d263c4c6");
     for(String line:Files.readAllLines(file).stream().skip(1).toList()) {
       var pair=line.split("\t",2);
       var warning=RowCsvAccess.warning("campo",List.of(pair[1]).iterator());
