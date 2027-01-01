@@ -1238,7 +1238,7 @@ public class RowCsvPractice {
       rowTotals(current).ifPresent(t->out.set("rowOutcome",t.decision(current).summary));
       if (publishedData && visible(current)!=null) {
         out.put("publishedDataUrl",publishedDataUrl(current));
-        CodelistChatProjection.workflow(visibility(current)).properties().forEach(e->out.set(e.getKey(),e.getValue()));
+        out.setAll(CodelistChatProjection.publishedRow(visibility(current)));
       }
       return out;
     });

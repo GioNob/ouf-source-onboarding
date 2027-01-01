@@ -160,6 +160,14 @@ public final class CodelistChatProjection {
     return out;
   }
 
+  /** Only the visibility read for ROW_MODEL carries the current OpenDataWire summary. */
+  static ObjectNode publishedRow(Map<String,Object> visibility) {
+    var out=workflow(visibility);
+    if (visibility.get("openData") instanceof ObjectNode summary)
+      out.set("openData",select(summary,"status","reviewUrl","url","rows","toDecide","excludedByPerson","excludedByRule"));
+    return out;
+  }
+
   /** The same envelope for a command, a stored receipt and a later review read. */
   public static ObjectNode workflow(Map<?,?> body) {
     JsonNode input=JSON.valueToTree(body);

@@ -13,6 +13,26 @@ class VocabularyOutcomeTest {
     }
   }
 
+  @Test void unknownPendingIsAbsentAndKnownZeroIsFalse() throws Exception {
+    var plain=HeldRowsTest.outcome("C3");
+    LotOutcome.validate(plain,RowV2ContractTest.fixture("esempi/bundle-attesa"));
+    assertThat(plain.has("pendingSummary")).isFalse();
+    var card=new LinkedHashMap<String,Object>();
+    RowCsvExecution.describe(card,"VISIBLE",plain.at("/lot/scope"),plain);
+    var load=CodelistChatProjection.workflow(card).required("loadOutcome");
+    assertThat(load.has("hasPending")).isFalse();
+    assertThat(load.size()).isEqualTo(7);
+    for(var key:List.of("hasExcluded","hasAnomalies","hasUnreadable","hasBlocks"))
+      assertThat(load.path(key).isBoolean()).isTrue();
+    for(var key:List.of("anomalyOrdinals","unreadableOrdinals","pendingOrdinals"))
+      assertThat(load.path(key).isArray()).isTrue();
+
+    var known=fixture("outcome");
+    LotOutcome.validate(known,fixture("mapping"));
+    RowCsvExecution.describe(card,"VISIBLE",known.at("/lot/scope"),known);
+    assertThat(CodelistChatProjection.workflow(card).at("/loadOutcome/hasPending")).isEqualTo(BooleanNode.FALSE);
+  }
+
   @Test void voc22() throws Exception {
     var event=fixture("outcome");
     RowSchema.outcome(event);
