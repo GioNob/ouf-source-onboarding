@@ -64,6 +64,27 @@ test('permission notice precedes the form, source values never become hidden req
   assert.ok(!JSON.stringify(calls).includes('Nome 1'));
 });
 
+test('codici uguali ai nomi avvisano senza impedire il salvataggio',async()=>{
+  const {col,calls}=await page();
+  col.find('Proponi un elenco').onclick();
+  const fields=col.all().filter(e=>e.tag==='input');
+  const warning=()=>col.all().some(e=>e.textContent.includes('Se il codice è uguale al nome'));
+  ['Sport','Discipline','Salto alto',' salto  ALTO ','Corsa',''].forEach((v,i)=>fields[i].value=v);
+  fields[3].oninput?.();
+  assert.equal(warning(),false);
+  fields[5].value='Corsa';
+  fields[5].oninput?.();
+  assert.equal(warning(),true);
+  fields[4].value='Corsa veloce';
+  fields[4].oninput();
+  assert.equal(warning(),false);
+  fields[4].value='Corsa';
+  fields[4].oninput();
+  col.find('Aggiungi alla proposta').onclick();
+  await tick();
+  assert.equal(calls.length,1);
+});
+
 test('integer and unit stay in one editable proposal',async()=>{
   const {col,calls}=await page();
   col.find('Proponi un numero con unità').onclick();
@@ -151,6 +172,7 @@ test('waiting and recovery are visible without revealing any pending draft',asyn
   ]) {
     const {root,calls}=await page({override:{state:'PREPARING',canEdit:false,...override}});
     assert.ok(root.all().some(e=>e.textContent.includes(words)),words);
+    assert.equal(root.all().some(e=>e.textContent.includes('Tieni aperta la chat')),!!override.awaitingCsv);
     assert.equal(calls.length,0);
   }
 });

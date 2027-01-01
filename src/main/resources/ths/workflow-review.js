@@ -1345,6 +1345,7 @@
       boolean:'Sì o no'})[term.datatype?.split('#').pop()] || '';
     return [type,term.unit?.label && 'Unità '+term.unit.label].filter(Boolean).join(' · ');
   }
+  const csvWait='Sto ricontrollando le colonne. Le scelte si riapriranno qui. Tieni aperta la chat. Se l’hai chiusa, riaprila e chiedi di riprendere questa pratica.';
   const listWarning='I nomi che confermi diventeranno parte del catalogo comune. Controlla che non contengano nomi di persone o altre informazioni riservate.';
   const incompleteList='Servono da 1 a 50 voci complete, senza abbreviazioni. Cerca un elenco esistente oppure scegli «Non usare questa colonna».';
   const termProblem=reason=>({
@@ -1488,7 +1489,7 @@
         return;
       }
       if (plan.awaitingCsv && state!=='DONE') {
-        help.textContent='Il motore sta ricontrollando le colonne. Riaprirò qui le scelte aggiornate. Il file resta riservato.';
+        help.textContent=csvWait+' Il file resta riservato.';
         return later(ThsSession.pollDelay?.('terms:'+id,5000) ?? 5000,()=>request());
       }
       ThsSession.pollDelay?.('terms:'+id,null);
@@ -1653,6 +1654,17 @@
             entries.push([field(editor,'Nome pubblico della voce '+(i+1),before?.label ?? value,90),
               field(editor,'Codice facoltativo della voce '+(i+1),before?.notation,256)]);
           });
+          const hint=element('p','',editor);
+          hint.setAttribute('role','status');
+          const normalized=value=>value.normalize('NFKC').toUpperCase().replace(/\s+/gu,'');
+          function checkCodes() {
+            const matches=entries.length && entries.every(([name,code])=>
+              code.value.trim() && normalized(code.value)===normalized(name.value));
+            const text=matches?'Se il codice è uguale al nome, lascialo vuoto: così ouf ti chiede conferma quando un valore è quasi uguale.':'';
+            if (hint.textContent!==text) hint.textContent=text;
+          }
+          for (const [name,code] of entries) name.oninput=code.oninput=checkCodes;
+          checkCodes();
         }
         element('p','Salvo la proposta per questa colonna. Potrai rivederla prima di inviarla.',editor);
         const error=element('p','',editor);
@@ -4313,7 +4325,7 @@
       if (plan.reason && !['WAITING','LOGIN_REQUIRED'].includes(plan.reason)) return status(termProblem(plan.reason),true);
       if (plan.reason==='LOGIN_REQUIRED' && error.retriedLogin) return status(termProblem(plan.reason),true);
       if (plan.reason==='LOGIN_REQUIRED') error.retriedLogin=true;
-      status(plan.awaitingCsv?'Sto ricontrollando le colonne. Le scelte si riapriranno qui.':
+      status(plan.awaitingCsv?csvWait:
         'Riprendo la verifica della decisione salvata. Puoi chiudere questa pagina.');
       const due=Date.parse(plan.busyUntil || plan.retryAt) || 0;
       const pending=ThsSession.pollDelay?.('terms:'+id,plan.awaitingCsv?5000:null);
