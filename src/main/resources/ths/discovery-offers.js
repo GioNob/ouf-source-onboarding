@@ -6,7 +6,7 @@ const CsvDiscovery = (() => {
     WAIT_CLASSIFICATION:'Verifica della colonna in corso.',
     WAIT_HUMAN:'Scegli il significato da cercare.',
     LOCAL_ONLY:'Ricerca limitata al catalogo locale.',
-    QUEUED:'Ricerca programmata.',
+    QUEUED:'Ricerca programmata. Tieni aperta la chat, oppure torna lì e chiedi di proseguire.',
     SEARCHING:'Ricerca in corso.',
     RETRY_WAIT:'Catalogo temporaneamente indisponibile. La ricerca riprenderà automaticamente.',
     PARTIAL:'Risultati parziali. Attendo gli altri cataloghi.',
