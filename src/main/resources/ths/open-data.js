@@ -23,10 +23,10 @@ function internetNotice(parent,kind,count) {
   const warning = 'Questa riga potrà uscire su internet.';
   const reasons = {
     TAX_CODE:'Possibile codice fiscale', IBAN:'Possibile conto bancario', EMAIL:'Possibile indirizzo di posta elettronica',
-    PHONE:'Possibile numero di telefono', PLATE:'Possibile targa', NAME_SHAPE:'Possibile nome e cognome',
+    PLATE:'Possibile targa', NAME_SHAPE:'Possibile nome e cognome',
     NEW_VALUE:'Manca una voce conosciuta dell’elenco ufficiale', HEADER:'Il nome della colonna suggerisce un dato personale',
     LOCATION:'Può essere la casa di qualcuno?',
-    FORMULA:'Aperto con un foglio elettronico, questo testo può diventare una formula. Va bene così?'
+    FORMULA:'Aperto con un foglio elettronico, questo testo può diventare una formula.'
   };
   const labels = {PREPARE:'Bozza richiesta', PREPARE_DONE:'Richiesta ricevuta', APPROVE:'Pubblicazione richiesta',
     APPROVE_DONE:'Pubblicazione confermata', REJECT:'Bozza rifiutata', STOP:'Rimozione richiesta',
@@ -136,7 +136,7 @@ function internetNotice(parent,kind,count) {
   }
   function problem(error) {
     return error===409?'La bozza è cambiata. Il file già su internet non è cambiato.':
-      error===422?'Controlla la risposta sulle persone, il motivo, i segnali e i nomi delle colonne.':
+      error===422?'Controlla la risposta sulle persone, il motivo, la posizione e i nomi delle colonne.':
       error===403?'Non puoi modificare questa pubblicazione.':
       error===413?'La scelta è troppo grande. Riduci il numero di righe da decidere.':
       error===400?'Richiesta rifiutata. Ricarica la pagina. I dati già registrati sono salvi. Prima di ricaricare, annota le modifiche non salvate.':
@@ -381,7 +381,15 @@ function internetNotice(parent,kind,count) {
     }
   }
 
-  function choices(seen=new Map(),rows=page.input?.rows || [],acceptedSignals=page.input?.accepted || [],local) {
+  function warnings(signals=[]) {
+    return signals.slice().sort((a,b)=>(b.signal==='TAX_CODE')-(a.signal==='TAX_CODE'));
+  }
+  function warningText(s,c) {
+    const count=Number.isInteger(s.rows)?' · '+s.rows+(s.rows===1?' riga':' righe'):'';
+    return (reasons[s.signal] || 'Da verificare')+count+
+      (!c?.open || c.personal?' · Colonna riservata, non esce.':'');
+  }
+  function choices(seen=new Map(),rows=page.input?.rows || [],local) {
     clearTimeout(timer);
     errors?.replaceChildren();
     if (page.cardHash && !page.state.published && !page.publishing)
@@ -429,7 +437,7 @@ function internetNotice(parent,kind,count) {
     which.onchange=entries;
     const rest=add(form,'div');
     const columns=group(rest,'Quali colonne vuoi far uscire?');
-    add(columns,'p','Le colonne riservate non escono. Anche un segnale in una colonna riservata può fermare una riga.');
+    add(columns,'p','Le colonne riservate non escono. Gli avvisi non escludono le righe.');
     const checks=[], accepts=[];
     const headers=new Set(['id',...(saved.columns || []).map(c=>c.header)]);
   // BEGIN OBJECT URL
@@ -443,54 +451,33 @@ function internetNotice(parent,kind,count) {
       add(row,'small','1. Chi lavora in ouf e ha il permesso. 2. Le persone autorizzate, anche attraverso il chatbot. 3. Tutti, su internet. Se includi la colonna e confermi la pubblicazione, chiunque potrà scaricarla. Ciò che è già uscito non torna indietro.');
       const available=c.open && !c.personal;
       const local=c.iri==='urn:ouf:csv:local-key:v1';
-      const flags=new Set(signals.filter(s=>same(s,c)).map(s=>s.signal));
-      if (available && c.warning) flags.add('HEADER');
-      if (available && c.location) flags.add('LOCATION');
       const previous=saved.columns?.find(s=>same(s,c));
       const title=caption(c);
-      const box=check(row,title,available && !flags.size && (!!previous || !saved.columns && !missing(c) && !c.previousWarning));
+      const box=check(row,title,available && (!!previous || !saved.columns && !missing(c)));
       if (missing(c)) add(row,'small','Ora pubblica, non ancora nel file su internet');
-      if (available && c.previousWarning && !flags.size)
-        add(row,'small','Al caricamento alcuni valori hanno richiesto una verifica. Controlla la colonna prima di sceglierla.');
       box.disabled=!available;
       if (!c.open && !local) opening(row,c);
       if (c.personal) add(row,'small','Riguarda una persona. Non può uscire.');
-      const overridable=[];
-      for (const signal of flags) {
-        add(row,'small',reasons[signal] || 'Segnale da verificare');
-        if (signal==='TAX_CODE' || signal==='NEW_VALUE') {
-          add(row,'small','Decidi una riga alla volta nell’anteprima. Le altre restano fuori.');
-          continue;
-        }
-        overridable.push(signal);
-      }
-      let accept;
-      if (overridable.length) {
-        const confirmed=overridable.filter(signal=>acceptedSignals.some(a=>same(a,c) && a.signal===signal));
-        const accepted=confirmed.length===overridable.length;
-        if (confirmed.length && !accepted)
-          add(row,'small','Ci sono altri avvisi da controllare. Conferma insieme tutti i motivi indicati.');
-        const prompt=local?'È un numero di pratica o di inventario, non un dato di una persona?':'Ho guardato: non è un dato di una persona.';
-        const label=prompt+' Anche i valori nuovi di questa colonna '+(available?'usciranno':'non fermeranno le righe')+' senza che te lo chieda.';
-        accept=check(row,label,accepted);
-        accept.setAttribute('aria-label',label+' '+title+' · '+overridable.map(s=>reasons[s] || s).join(' · '));
-        for (const signal of overridable) accepts.push({c,signal,accept});
-      }
+      const alerts=signals.filter(s=>same(s,c));
+      for (const s of warnings(alerts)) add(row,'small',warningText(s,c));
+      if (c.warning) add(row,'small',warningText({signal:'HEADER'},c));
+      else if (c.previousWarning && !alerts.length) add(row,'small','Al caricamento alcuni valori hanno richiesto una verifica.');
       if (!available) return;
-      let removed=false;
-      const updateBox=(confirmed=false)=>{
-        box.disabled=!!accept && !accept.checked;
+      let accept,removed=false;
+      if (c.location) {
+        add(row,'small',reasons.LOCATION);
+        accept=check(row,'Ho guardato: non è un dato di una persona.',saved.accepted?.some(a=>same(a,c) && a.signal==='LOCATION') || false);
+        accept.setAttribute('aria-label','Ho guardato: non è un dato di una persona. · '+title);
+        accepts.push({c,accept});
+        box.disabled=!accept.checked;
         if (box.disabled) box.checked=false;
-        else if (!removed && (previous || confirmed) && !flags.has('TAX_CODE') && !flags.has('NEW_VALUE')) box.checked=true;
-      };
-      updateBox();
-      if (localHeaders && previous && !box.disabled) box.checked=true;
+      }
       const header=edit(row,'Nome nel file',previous?.header ?? localHeaders?.find(h=>same(h,c))?.header ?? suggestHeader(c.field,headers),63);
       header.setAttribute('aria-label','Nome nel file \u00b7 '+title);
       header.pattern='[a-z][a-z0-9_]{0,62}';
       const toggle=()=>{header.disabled=!box.checked; header.parentNode.hidden=!box.checked;};
       box.onchange=()=>{removed=!box.checked; toggle();};
-      if (accept) accept.onchange=()=>{updateBox(true); toggle();};
+      if (accept) accept.onchange=()=>{box.disabled=!accept.checked; box.checked=accept.checked && !removed; toggle();};
       toggle();
       checks.push({c,box,header});
     });
@@ -613,9 +600,7 @@ function internetNotice(parent,kind,count) {
         input.out=exclude.filter(([,b])=>b.checked).map(([id])=>id).sort();
       }
       input.columns=checks.filter(x=>x.box.checked).map(x=>({...key(x.c),header:x.header.value}));
-      input.accepted=accepts.filter(x=>x.accept.checked &&
-        (x.signal!=='FORMULA' || input.columns.some(col=>same(col,x.c))))
-        .map(x=>({...key(x.c),signal:x.signal}));
+      input.accepted=accepts.filter(x=>x.accept.checked).map(x=>({...key(x.c),signal:'LOCATION'}));
       input.rows=rows.filter(row=>retained.get(row.id)?.checked!==false);
       return input;
     }
@@ -678,7 +663,19 @@ function internetNotice(parent,kind,count) {
     }
   // END OBJECT URL
     for (const c of r.columns) add(summary,'p',c.header+' · '+label(c));
-    for (const s of d.signals) add(summary,'p',label(s)+' · '+(reasons[s.signal] || 'Da verificare')+' · '+s.rows);
+    const alerts=warnings(d.signals.filter(s=>s.signal!=='NEW_VALUE'));
+    for (const c of f.columns) if (c.warning) alerts.push({...c,signal:'HEADER',rows:d.rows+d.notIncluded});
+    if (alerts.length) {
+      add(summary,'h3','Avvisi');
+      add(summary,'p','I conteggi riguardano tutta la tabella, anche le righe escluse. Nel file puoi scegliere «Lascia fuori» per ogni riga.');
+      for (const s of alerts) {
+        const c=f.columns.find(c=>same(c,s));
+        const text=label(s)+' · '+warningText(s,c);
+        const line=add(summary,'p',text);
+        const show=button(line,'Vedi le righe nel file',()=>preview('FILE',null,new Set(),0,true,s));
+        show.setAttribute('aria-label','Vedi le righe nel file · '+text);
+      }
+    }
     for (const c of d.unique) add(summary,'p',label(c)+' · Righe con un valore unico · '+c.rows);
     add(summary,'p','Celle non riconosciute che escono vuote · '+d.unread.reduce((n,c)=>n+c.rows,0));
     for (const c of d.unread) add(summary,'p',label(c)+' · '+c.rows);
@@ -687,7 +684,7 @@ function internetNotice(parent,kind,count) {
     if (page.removed?.length) add(summary,'p','Esclusioni tolte nella bozza · '+page.removed.length+'. Queste righe potranno uscire su internet.','notice');
     decision(summary,'Cambia',()=>{
       version++;
-      choices(seen,[...decisions.values()],accepted);
+      choices(seen,[...decisions.values()]);
     });
     decision(summary,'Rifiuta la bozza',()=>command('decide',{cardHash:page.cardHash,decision:'REJECT'}));
     if (input.rows?.length) {
@@ -701,9 +698,8 @@ function internetNotice(parent,kind,count) {
     progress.setAttribute('role','status');
     const confirmArea=add(body,'div');
     let viewed=false,viewedOut=page.state.waiting?.code!=='EXCLUDED_ROWS_UNKNOWN',dirty=!!local?.dirty,position,version=0;
-    const accepted=[...(local?.input.accepted || input.accepted || [])];
     reviewCurrent=true;
-    reviewChoices=()=>({seen,dirty,position,input:{...input,accepted,rows:[...decisions.values()]}});
+    reviewChoices=()=>({seen,dirty,position,input:{...input,rows:[...decisions.values()]}});
     reviewChoices.suspend=()=>{
       ++version;
       if (position) position.pending=true;
@@ -724,7 +720,7 @@ function internetNotice(parent,kind,count) {
       if (reviewCurrent) message(pending && !dirty ? partialWarning+' '+(emptyHeld || !viewedOut || !viewed?next:'Apri «Righe da decidere».')+' '+state : state+' '+next);
       if (dirty) {
         add(confirmArea,'p','Prepara una nuova bozza per vedere le righe scelte.');
-        decision(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,accepted,rows:[...decisions.values()]}));
+        decision(confirmArea,'Aggiorna la bozza',()=>sendRule({...input,rows:[...decisions.values()]}));
       } else if (d.rows>0 && viewed && viewedOut && page.ready) {
         add(confirmArea,'p','Puoi approvare fino al '+date(page.expires)+'.');
         add(confirmArea,'p',notice,'notice');
@@ -769,6 +765,7 @@ function internetNotice(parent,kind,count) {
         const name=row.values.filter(x=>x!=null && x!=='').join(' · ').slice(0,160) || 'senza valori visibili';
         const choice=decisions.get(row.id);
         const manual=choice && (!choice.publish || choice.valueHash===row.valueHash);
+        for (const s of warnings(row.signals)) add(cell,'small',label(s)+' · '+warningText(s,f.columns.find(c=>same(c,s))));
         if (!held) {
           const out=part==='OUT';
           if (manual && choice.publish!==out) {
@@ -805,7 +802,6 @@ function internetNotice(parent,kind,count) {
           }
           continue;
         }
-        for (const s of row.signals) add(cell,'small',label(s)+' · '+(reasons[s.signal] || 'Da verificare'));
         const pick=select(cell,'Riga '+name,{YES:'Sì',NO:'No'},manual?choice.publish?'YES':'NO':'');
         pick.onchange=()=>{
           seen.set(row.id,name);
@@ -816,18 +812,18 @@ function internetNotice(parent,kind,count) {
         };
         controls.push(pick);
       }
-      if (held && !rows.some(row=>row.signals.some(s=>s.signal==='TAX_CODE'))) {
+      if (held) {
         for (const [value,text] of [['YES','Tutte sì'],['NO','Tutte no']])
           decision(parent,text,()=>controls.forEach(p=>{p.value=value;p.onchange();}));
       }
     }
-    async function preview(part,cursor=null,positions=new Set(),skipped=0,fromStart=cursor===null) {
+    async function preview(part,cursor=null,positions=new Set(),skipped=0,fromStart=cursor===null,filter) {
       const v=++version;
       const turn=generation;
-      position={part,cursor,positions:new Set(positions),skipped,fromStart,pending:true};
+      position={part,cursor,positions:new Set(positions),skipped,fromStart,filter,pending:true};
       if (!cursor) stage.replaceChildren();
       stage.inert=true;
-      progress.textContent=skipped?'Pagina vuota. Continuo a leggere la bozza…':'Sto leggendo la bozza…';
+      progress.textContent=filter?'Cerco le righe con questo avviso…':skipped?'Pagina vuota. Continuo a leggere la bozza…':'Sto leggendo la bozza…';
       try {
         const current=()=>v===version && turn===generation && !closed;
         const data=await request('preview',{cardHash:page.cardHash,draftHash:d.draftHash,part,cursor},false,false,{
@@ -842,48 +838,29 @@ function internetNotice(parent,kind,count) {
   // END OBJECT URL
         if (data.draftHash!==d.draftHash || (data.nextCursor && positions.has(data.nextCursor))) throw 409;
         if (data.nextCursor) positions.add(data.nextCursor);
-        if (!data.items.length && data.nextCursor && skipped<8) {
-          return preview(part,data.nextCursor,positions,skipped+1,fromStart);
+        const rows=filter && filter.signal!=='HEADER'
+          ? data.items.filter(row=>row.signals.some(s=>same(s,filter) && s.signal===filter.signal))
+          : data.items;
+        if (!rows.length && data.nextCursor && skipped<8) {
+          return preview(part,data.nextCursor,positions,skipped+1,fromStart,filter);
         }
         progress.textContent='';
         stage.inert=false;
         stage.replaceChildren();
-        if (skipped) add(stage,'p','Lettura continuata dopo una pagina vuota.');
+        if (skipped && !filter) add(stage,'p','Lettura continuata dopo una pagina vuota.');
         errors?.replaceChildren();
         add(stage,'h3',({FILE:'Il file che uscirà',HELD:'Righe da decidere',OUT:'Righe escluse dalla regola o dalla tua scelta'})[part]);
-        if (!data.items.length) add(stage,'p',data.nextCursor
+        if (filter) {
+          stage.tabIndex=-1;
+          add(stage,'p',label(filter)+' · '+reasons[filter.signal]);
+          stage.focus();
+        }
+        if (!rows.length) add(stage,'p',data.nextCursor
           ? 'Nessuna riga visibile in questa pagina. Continua con la pagina successiva.'
-          : cursor ? 'Nessun’altra riga visibile.' : 'Nessuna riga.');
+          : filter ? 'Nessun’altra riga con questo avviso nel file.' : cursor ? 'Nessun’altra riga visibile.' : 'Nessuna riga.');
         else if (part==='HELD') {
           add(stage,'p',validity+' I pulsanti di gruppo valgono per questa pagina.');
-          const groups=new Map();
-          for (const item of data.items) {
-            const name=item.signals.map(s=>reasons[s.signal]).sort().join(' · ');
-            if (!groups.has(name)) groups.set(name,[]);
-            groups.get(name).push(item);
-          }
-          const shown=new Set();
-          for (const [name,rows] of groups) {
-            add(stage,'h4',name);
-            for (const s of rows.flatMap(row=>row.signals)) {
-              if (s.signal!=='NAME_SHAPE') continue;
-              const matches=a=>same(a,s) && a.signal===s.signal;
-              const column=f.columns.find(c=>same(c,s));
-              if (!column || shown.has(column) || !page.signals?.some(matches)) continue;
-              shown.add(column);
-              const box=group(stage,'Colonna «'+label(s)+'»');
-              const accept=check(box,'Questa colonna contiene nomi di luoghi o di cose, non di persone',accepted.some(matches));
-              add(box,'p','Vale per tutta la colonna, anche per i valori nuovi. Gli altri avvisi restano da controllare.');
-              accept.onchange=()=>{
-                const index=accepted.findIndex(matches);
-                if (accept.checked && index<0) accepted.push({...key(s),signal:s.signal});
-                if (!accept.checked && index>=0) accepted.splice(index,1);
-                dirty=true;
-                confirmFile();
-              };
-            }
-            table(stage,data,rows,part);
-          }
+          table(stage,data,data.items,part);
         } else if (part==='OUT') {
           const missing=data.items.filter(row=>row.valueHash===null);
           const current=data.items.filter(row=>row.valueHash!==null);
@@ -895,13 +872,13 @@ function internetNotice(parent,kind,count) {
             if (missing.length) add(stage,'h4','Escluse in questo caricamento');
             table(stage,data,current,part);
           }
-        } else table(stage,data,data.items,part);
+        } else table(stage,data,rows,part);
         if (part==='OUT' && !input.rows?.length) add(stage,'p',validity);
         if (data.nextCursor) {
           progress.textContent='Anteprima incompleta. Ci sono altre righe da verificare.';
-          button(stage,'Pagina successiva',()=>preview(part,data.nextCursor,positions,0,fromStart));
+          button(stage,'Pagina successiva',()=>preview(part,data.nextCursor,positions,0,fromStart,filter));
         }
-        if (part==='FILE' && fromStart && (data.items.length || !data.nextCursor)) viewed=true;
+        if (!filter && part==='FILE' && fromStart && (data.items.length || !data.nextCursor)) viewed=true;
         if (part==='OUT' && fromStart && (data.items.length || !data.nextCursor)) viewedOut=true;
         confirmFile();
       } catch (e) {
@@ -912,7 +889,7 @@ function internetNotice(parent,kind,count) {
         confirmArea.replaceChildren();
         viewed=false;
         confirmFile();
-        failure(e,()=>preview(part,cursor,positions,skipped,fromStart),()=>choices(seen,[...decisions.values()],accepted));
+        failure(e,()=>preview(part,cursor,positions,skipped,fromStart,filter),()=>choices(seen,[...decisions.values()]));
       }
     }
     for (const [part,name] of [['FILE','Vedi il file'],['HELD','Righe da decidere'],['OUT','Righe escluse']]) {
@@ -921,8 +898,8 @@ function internetNotice(parent,kind,count) {
     }
     confirmFile();
     if (local?.position) {
-      const {part,cursor,positions,skipped,fromStart}=local.position;
-      preview(part,cursor,positions,skipped,fromStart);
+      const {part,cursor,positions,skipped,fromStart,filter}=local.position;
+      preview(part,cursor,positions,skipped,fromStart,filter);
     }
     else preview(emptyHeld?'HELD':'FILE');
   }
@@ -1004,11 +981,11 @@ function internetNotice(parent,kind,count) {
     }
     polls=0;
     ThsSession.pollDelay?.('internet:'+slot,null);
-    message(page.result==='REFUSED'?'La richiesta non è stata applicata. Il file già su internet non è cambiato. Rivedi le scelte.':
+    message(page.result==='REFUSED'?'La richiesta non è stata applicata. Il file già su internet non è cambiato. Rivedi le scelte e prepara una nuova bozza.':
       behind || (active?(publicFile?'Il file è su internet.':'Il file è in aggiornamento.'):
       state.status==='STOPPED'?'Il file è stato tolto da internet.':'Il file non è ancora su internet. Prepara la bozza, poi approvala con «Pubblica su internet».'));
     if (!page.form) return guide('done');
-    if (local) return choices(local.seen,local.input.rows,local.input.accepted,local);
+    if (local) return choices(local.seen,local.input.rows,local);
     if (page.form.person || editing) return choices();
     if (page.cardHash) return report();
     if (state.draft?.status==='REFUSED') add(body,'p',explanation(state.draft.code,state.draft.notIncluded,true),'notice');

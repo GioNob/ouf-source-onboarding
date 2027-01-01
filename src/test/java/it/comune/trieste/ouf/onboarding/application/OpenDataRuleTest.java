@@ -78,7 +78,7 @@ class OpenDataRuleTest {
     return reply;
   }
   OpenDataRule form() { return new OpenDataRule(new VisibilityPlan(model,empty),visible,families(),empty); }
-  ObjectNode build() { return form().build(input,empty,empty); }
+  ObjectNode build() { return form().build(input,empty); }
   @Test void aRestrictedColumnCanJoinTheFileOnlyAfterItsOpening() {
     model.withObject("/source").put("mode","CSV");
     model.withArray("/plan/groups").addObject().put("action","INCLUDE").putArray("key");
@@ -91,24 +91,14 @@ class OpenDataRuleTest {
     visible.set("open",plan.target(List.of("urn:item","urn:reserved")));
     assertEquals("extra",build().at("/columns/1/header").asText());
   }
-  @Test void headerStaysInAnswersForTheSameColumnOnlyAndNeverGoesToUdp() {
+  @Test void headerIsOnlyAWarning() {
     var column=key.deepCopy().put("iri","urn:cognome");
     input.putArray("columns").add(column.deepCopy().put("header","a"));
+    assertTrue(build().required("accepted").isEmpty());
+    input.withArray("accepted").add(column.put("signal","HEADER"));
     rejects();
-    var header=column.deepCopy().put("signal","HEADER");
-    input.putArray("accepted").add(header.deepCopy().put("node","linked"));
-    rejects();
-    input.putArray("accepted").add(header);
-    var rule=build();
-    assertTrue(rule.required("accepted").isEmpty());
-    var journal=JSON.createObjectNode();
-    journal.set("input",input);
-    journal.set("rule",rule);
-    var saved=OpenDataRows.answers(journal);
-    assertTrue(OpenDataRule.accepted(saved,column,"HEADER"));
-    assertFalse(OpenDataRule.accepted(saved,key,"HEADER"));
-    assertEquals(rule,form().build(saved,empty,empty));
   }
+
   void rejects() { assertThrows(IllegalArgumentException.class,this::build); }
 
   @Test void completeProofRequiredIncludingLinkedClass() {
@@ -141,7 +131,7 @@ class OpenDataRuleTest {
     input.put("answer","THINGS").put("reason"," ");
     rejects();
     input.put("reason","Motivo");
-    for(String id:List.of("urn:reserved","urn:cognome",OpenDataRule.LOCAL)) {
+    for(String id:List.of("urn:reserved",OpenDataRule.LOCAL)) {
       ((ObjectNode)input.at("/columns/0")).put("iri",id);
       rejects();
     }
@@ -173,14 +163,14 @@ class OpenDataRuleTest {
     assertFalse(old.form.has("objectUrl"));
     assertTrue(active.form.path("objectUrl").asBoolean());
     input.withObject("/columns/0").put("header","object_url");
-    old.build(input,empty,empty);
-    var error=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->active.build(input,empty,empty));
+    old.build(input,empty);
+    var error=assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->active.build(input,empty));
     assertEquals("OPEN_DATA_RESERVED_HEADER",error.code());
     input.withObject("/columns/0").put("header","test");
-    active.build(input,empty,empty);
+    active.build(input,empty);
     group.putArray("key");
     var numbered=new OpenDataRule(plan,visible,new OpenDataFamilies(model,enabled,release,this::familyReply),empty);
-    assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->numbered.build(input,empty,empty));
+    assertThrows(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class,()->numbered.build(input,empty));
   }
 
   @Test void categoriesAreOptional() {
@@ -228,8 +218,7 @@ class OpenDataRuleTest {
     var proof=JSON.createObjectNode();
     for(var row:input.get("rows")) proof.set(row.get("id").asText(),row.get("valueHash"));
     var families=new OpenDataFamilies(model,settings,release,this::familyReply);
-    var signals=input.get("accepted");
-    var rule=new OpenDataRule(new VisibilityPlan(model,empty),visible,families,signals).build(input,signals,proof);
+    var rule=new OpenDataRule(new VisibilityPlan(model,empty),visible,families,empty).build(input,proof);
     var event=OpenDataWire.event(VisibilityWire.uuid(expected.get("eventId")),expected.get("tenant").asText(),
         expected.get("sourceId").asText(),example.at("/ack/state"),1,"PREPARE",rule,null,
         VisibilityWire.uuid(expected.get("decisionRef")),java.time.Instant.parse(expected.get("effectiveAt").asText()));
@@ -247,53 +236,51 @@ class OpenDataRuleTest {
       evidence.put(id,digest);
       input.withArray("rows").addObject().put("id",id).put("valueHash",digest).put("publish",true);
     }
-    var rule=form().build(input,signals,evidence);
+    var rule=form().build(input,evidence);
     assertTrue(rule.required("accepted").isEmpty());
-    assertTrue(OpenDataRule.ready(rule,draft));
+    assertTrue(OpenDataRule.ready(draft));
     draft.put("toDecide",1).put("rows",59);
-    assertTrue(OpenDataRule.ready(rule,draft));
+    assertTrue(OpenDataRule.ready(draft));
     draft.put("rows",0);
-    assertFalse(OpenDataRule.ready(rule,draft));
+    assertFalse(OpenDataRule.ready(draft));
   }
 
   @Test void onlyCompleteNonemptyDraftsCanBeApproved() {
-    var rule=build();
     var draft=JSON.createObjectNode().put("status","READY").put("rows",1);
-    assertFalse(OpenDataRule.ready(rule,draft));
+    assertFalse(OpenDataRule.ready(draft));
     var signals=draft.putArray("signals");
     for(String code:List.of("TAX_CODE","NEW_VALUE")) signals.add(key.deepCopy().put("signal",code));
-    assertTrue(OpenDataRule.ready(rule,draft));
+    assertTrue(OpenDataRule.ready(draft));
     for(String status:List.of("COMPUTING","REFUSED"))
-      assertFalse(OpenDataRule.ready(rule,draft.put("status",status)));
+      assertFalse(OpenDataRule.ready(draft.put("status",status)));
     draft.put("status","READY");
-    for(int rows:List.of(0,-1)) assertFalse(OpenDataRule.ready(rule,draft.put("rows",rows)));
+    for(int rows:List.of(0,-1)) assertFalse(OpenDataRule.ready(draft.put("rows",rows)));
     draft.remove("rows");
-    assertFalse(OpenDataRule.ready(rule,draft));
+    assertFalse(OpenDataRule.ready(draft));
   }
 
-  @Test void locationRequiredFormulaOptionalAndTaxCannotBeAccepted() {
+  @Test void onlyLocationCanBeAccepted() {
     roots.put("urn:item","urn:address");
     rejects();
     input.withArray("accepted").add(key.deepCopy().put("signal","LOCATION"));
-    var rule=build();
+    assertEquals(input.get("accepted"),build().get("accepted"));
     var draft=JSON.createObjectNode().put("status","READY").put("rows",1);
     draft.putArray("signals").add(key.deepCopy().put("signal","FORMULA"));
-    assertTrue(OpenDataRule.ready(rule,draft));
-    input.withArray("accepted").add(key.deepCopy().put("signal","FORMULA"));
-    var approved=form().build(input,draft.get("signals"),empty);
-    assertTrue(OpenDataRule.ready(approved,draft));
-    input.putArray("accepted").add(key.deepCopy().put("signal","TAX_CODE"));
-    assertThrows(IllegalArgumentException.class,()->form().build(input,draft.get("signals"),empty));
+    assertTrue(OpenDataRule.ready(draft));
+    for(String code:List.of("FORMULA","TAX_CODE","EMAIL","IBAN","NAME_SHAPE","PLATE","NEW_VALUE")) {
+      input.withArray("accepted").add(key.deepCopy().put("signal",code));
+      rejects();
+      input.withArray("accepted").remove(1);
+    }
   }
 
   @Test void reservedSignalDoesNotExpandColumnsAndRowsNeedPreviewEvidence() {
-    var signal=key.deepCopy().put("iri",OpenDataRule.LOCAL).put("signal","PHONE");
+    var signal=key.deepCopy().put("iri",OpenDataRule.LOCAL).put("signal","EMAIL");
     var signals=JSON.createArrayNode().add(signal);
-    input.withArray("accepted").add(signal);
-    var rule=form().build(input,signals,empty);
+    var rule=new OpenDataRule(new VisibilityPlan(model,empty),visible,families(),signals).build(input,empty);
     assertEquals(1,rule.get("columns").size());
     assertEquals("urn:item",rule.at("/columns/0/iri").asText());
     input.withArray("rows").addObject().put("id",UUID.randomUUID().toString()).put("valueHash","sha256:"+"a".repeat(64)).put("publish",true);
-    assertThrows(IllegalArgumentException.class,()->form().build(input,signals,empty));
+    assertThrows(IllegalArgumentException.class,()->form().build(input,empty));
   }
 }

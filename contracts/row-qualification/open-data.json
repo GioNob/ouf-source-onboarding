@@ -55,23 +55,7 @@
               }
             ]
           },
-          "accepted": [
-            {
-              "node": "record",
-              "iri": "https://w3id.org/italia/onto/l0/name",
-              "signal": "PHONE"
-            },
-            {
-              "node": "record",
-              "iri": "https://w3id.org/italia/onto/l0/name",
-              "signal": "FORMULA"
-            },
-            {
-              "node": "record",
-              "iri": "urn:ouf:csv:local-key:v1",
-              "signal": "PHONE"
-            }
-          ],
+          "accepted": [],
           "rows": [
             {
               "id": "00000000-0000-4000-8000-000000000501",
@@ -84,17 +68,17 @@
         "decisionRef": "00000000-0000-4000-8000-000000000101",
         "effectiveAt": "2027-01-02T00:01:00Z"
       },
-      "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+      "bodyHash": "sha256:67fd82b2f1f9a5447b70f8f24c802827b232cf0d794dc8884397521ba310b332",
       "lookup": {
         "eventId": "00000000-0000-4000-8000-000000000001",
-        "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+        "bodyHash": "sha256:67fd82b2f1f9a5447b70f8f24c802827b232cf0d794dc8884397521ba310b332",
         "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
         "sourceId": "csv-esempio",
         "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
       },
       "ack": {
         "eventId": "00000000-0000-4000-8000-000000000001",
-        "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+        "bodyHash": "sha256:67fd82b2f1f9a5447b70f8f24c802827b232cf0d794dc8884397521ba310b332",
         "receiptRef": "00000000-0000-4000-8000-000000000201",
         "duplicate": false,
         "applied": true,
@@ -124,7 +108,7 @@
       },
       "replay": {
         "eventId": "00000000-0000-4000-8000-000000000001",
-        "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+        "bodyHash": "sha256:67fd82b2f1f9a5447b70f8f24c802827b232cf0d794dc8884397521ba310b332",
         "receiptRef": "00000000-0000-4000-8000-000000000201",
         "duplicate": true,
         "applied": true,
@@ -231,23 +215,7 @@
                 }
               ]
             },
-            "accepted": [
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "PHONE"
-              },
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "FORMULA"
-              },
-              {
-                "node": "record",
-                "iri": "urn:ouf:csv:local-key:v1",
-                "signal": "PHONE"
-              }
-            ],
+            "accepted": [],
             "rows": [
               {
                 "id": "00000000-0000-4000-8000-000000000501",
@@ -322,23 +290,7 @@
                 }
               ]
             },
-            "accepted": [
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "PHONE"
-              },
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "FORMULA"
-              },
-              {
-                "node": "record",
-                "iri": "urn:ouf:csv:local-key:v1",
-                "signal": "PHONE"
-              }
-            ],
+            "accepted": [],
             "rows": [
               {
                 "id": "00000000-0000-4000-8000-000000000501",
@@ -424,7 +376,7 @@
                 "node": "record",
                 "iri": "https://w3id.org/italia/onto/l0/name",
                 "open": true,
-                "signal": "PHONE",
+                "signal": "EMAIL",
                 "rows": 1
               },
               {
@@ -438,7 +390,7 @@
                 "node": "record",
                 "iri": "urn:ouf:csv:local-key:v1",
                 "open": false,
-                "signal": "PHONE",
+                "signal": "EMAIL",
                 "rows": 42
               }
             ],
@@ -550,23 +502,7 @@
                 }
               ]
             },
-            "accepted": [
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "PHONE"
-              },
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "FORMULA"
-              },
-              {
-                "node": "record",
-                "iri": "urn:ouf:csv:local-key:v1",
-                "signal": "PHONE"
-              }
-            ],
+            "accepted": [],
             "rows": [
               {
                 "id": "00000000-0000-4000-8000-000000000501",
@@ -634,23 +570,7 @@
                 }
               ]
             },
-            "accepted": [
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "PHONE"
-              },
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "FORMULA"
-              },
-              {
-                "node": "record",
-                "iri": "urn:ouf:csv:local-key:v1",
-                "signal": "PHONE"
-              }
-            ],
+            "accepted": [],
             "rows": [
               {
                 "id": "00000000-0000-4000-8000-000000000501",
@@ -743,23 +663,7 @@
                 }
               ]
             },
-            "accepted": [
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "PHONE"
-              },
-              {
-                "node": "record",
-                "iri": "https://w3id.org/italia/onto/l0/name",
-                "signal": "FORMULA"
-              },
-              {
-                "node": "record",
-                "iri": "urn:ouf:csv:local-key:v1",
-                "signal": "PHONE"
-              }
-            ],
+            "accepted": [],
             "rows": [
               {
                 "id": "00000000-0000-4000-8000-000000000501",
@@ -823,23 +727,7 @@
           }
         ]
       },
-      "accepted": [
-        {
-          "node": "record",
-          "iri": "https://w3id.org/italia/onto/l0/name",
-          "signal": "PHONE"
-        },
-        {
-          "node": "record",
-          "iri": "https://w3id.org/italia/onto/l0/name",
-          "signal": "FORMULA"
-        },
-        {
-          "node": "record",
-          "iri": "urn:ouf:csv:local-key:v1",
-          "signal": "PHONE"
-        }
-      ],
+      "accepted": [],
       "rows": [
         {
           "id": "00000000-0000-4000-8000-000000000501",

@@ -46,7 +46,7 @@ public final class OpenData {
   }
 
   static boolean prepared(JsonNode j) {
-    return j.has("prepared") && j.has("draftHash") && !j.has("flight")
+    return j.has("prepared") && OpenDataRule.current(j) && j.has("draftHash") && !j.has("flight")
         && "READY".equals(j.at("/state/draft/status").asText())
         && j.get("draftHash").equals(j.at("/state/draft/draftHash"))
         && Instant.now().isBefore(Instant.parse(j.required("expires").asText()));
@@ -85,7 +85,7 @@ public final class OpenData {
     if(j.has("paused")) out.put("waiting",true);
     if(j.has("reason")) out.set("reason",j.get("reason"));
     if(j.has("verifying") || j.has("paused") || out.path("pending").asBoolean()) return out;
-    if(j.has("prepared") && "COMPUTING".equals(j.at("/state/draft/status").asText())) return out.put("pending",true);
+    if(j.has("prepared") && OpenDataRule.current(j) && "COMPUTING".equals(j.at("/state/draft/status").asText())) return out.put("pending",true);
     // Keep removal available during a Semantic outage or a visibility change.
     try {
       var plan=visibility.plan(p);
@@ -101,7 +101,7 @@ public final class OpenData {
         out.set("input",j.required("input"));
         if(j.has("removed")) out.set("removed",j.get("removed"));
         out.put("cardHash",card(j)).put("expires",j.get("expires").asText())
-            .put("ready",OpenDataRule.ready(j.get("rule"),j.at("/state/draft")));
+            .put("ready",OpenDataRule.ready(j.at("/state/draft")));
       } else if(j.has("prepared") && !"REFUSED".equals(j.at("/state/draft/status").asText()))
         out.put("result","REFUSED");
       owner(actor,practice,false);
@@ -194,7 +194,7 @@ public final class OpenData {
           var removed=body.has("removed")?body.get("removed"):JSON.createArrayNode();
           if(checked!=null) fresh(prepared(j) && checked.card().equals(card(j)));
           var proofs=checked==null?j:checked.restore(j);
-          var rule=form.build(input,j.path("signals"),OpenDataRows.proof(proofs,input,removed));
+          var rule=form.build(input,OpenDataRows.proof(proofs,input,removed));
           if(terms!=null) OpenDataRule.bindTerms(rule,plan.model,terms);
           OpenDataRows.remember(j,rule);
           if("UNKNOWN".equals(input.path("territorial").asText()) || "UNKNOWN".equals(input.path("hvd").asText()))
@@ -207,7 +207,7 @@ public final class OpenData {
           j.set("input",input);
           j.set("rule",rule);
           j.set("visibilityHash",visible.get("stateHash"));
-          j.put("generation",families.generation);
+          j.put("generation",families.generation).put("ruleVersion",OpenDataRule.VERSION);
           j.put("prepareId",id.toString()).put("expires",now.plus(ReviewCardLifetime.checked(lifetime)).toString());
           j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,Math.addExact(state.path("number").asLong(),1),
               "PREPARE",rule,null,id,now));
@@ -223,10 +223,10 @@ public final class OpenData {
             var input=j.required("input");
             var proof=OpenDataRows.proof(j,input,j.required("removed"));
             var rebuilt=new OpenDataRule(plan,visible,families,j.path("signals"))
-                .build(input,j.path("signals"),proof);
+                .build(input,proof);
             if(terms!=null) OpenDataRule.bindTerms(rebuilt,plan.model,terms);
             if(delivery.config.objectUrlEnabled()) OpenDataObjects.current(rebuilt.equals(j.get("rule")));
-            fresh(rebuilt.equals(j.get("rule")) && OpenDataRule.ready(rebuilt,state.path("draft")));
+            fresh(rebuilt.equals(j.get("rule")) && OpenDataRule.ready(state.path("draft")));
             j.set("flight",event(UUID.randomUUID(),delivery.tenant,p.source(),state,state.at("/draft/number").asLong(),
                 "APPROVE",null,j.get("draftHash").asText(),id,now));
           } else forget(j);

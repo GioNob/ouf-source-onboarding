@@ -39,7 +39,7 @@ class OpenDataWireTest {
       OpenDataRows.view(j,"FILE",page==0,items);
     }
     assertEquals(1000,j.required("FILE").size());
-    j.put("prepared",true).put("expires",Instant.now().plusSeconds(600).toString());
+    j.put("prepared",true).put("ruleVersion",OpenDataRule.VERSION).put("expires",Instant.now().plusSeconds(600).toString());
     j.withObject("/state/draft").put("status","READY");
     j.set("draftHash",j.requiredAt("/state/draft/draftHash"));
     var missing=OpenDataRows.missing(j,input);
@@ -147,7 +147,7 @@ class OpenDataWireTest {
     var none=JSON.createArrayNode();
     assertThrows(IllegalArgumentException.class,()->OpenDataRows.proof(j,f.input,none));
     row.put("publish",false);
-    var rule=f.form().build(f.input,f.empty,OpenDataRows.proof(j,f.input,none));
+    var rule=f.form().build(f.input,OpenDataRows.proof(j,f.input,none));
     OpenDataRows.remember(j,rule);
     var saved=JSON.createObjectNode();
     saved.set("exclusions",j.required("exclusions"));
@@ -257,7 +257,7 @@ class OpenDataWireTest {
   }
 
   @Test void allGatewayExamples() {
-    assertEquals("sha256:232f5979800cea0eae60c03e1847582c2de94af7f7f32ade826504b8636c6e17",hash(fixture));
+    assertEquals("sha256:298de0b3a0d6627fd2466c4d5f0e984cad8dffdd05cc6cbae23b27e8b8a239ae",hash(fixture));
     for(var example:fixture.required("cases")) {
       var body=example.required("body");
       var id=uuid(body.get("eventId"));
@@ -308,11 +308,26 @@ class OpenDataWireTest {
     }
   }
 
+  @Test void latePreparationFromAnOlderRuleMustBeRepeated() {
+    ObjectNode state=fixture.at("/cases/0/ack/state").deepCopy();
+    var j=JSON.createObjectNode();
+    j.set("state",state);
+    j.set("flight",fixture.at("/cases/0/body"));
+    OpenDataPhase.PREPARE.receive(j,state,true,"tenant","source",Instant.now());
+    assertEquals("REFUSED",j.path("result").asText());
+    assertFalse(j.has("prepared") || j.has("flight"));
+  }
+
   @Test void expiredOrChangedDraftCannotBeConfirmed() {
-    var j=JSON.createObjectNode().put("prepared",true).put("expires",Instant.now().plusSeconds(600).toString());
+    var j=JSON.createObjectNode().put("prepared",true).put("ruleVersion",OpenDataRule.VERSION).put("expires",Instant.now().plusSeconds(600).toString());
     j.set("state",fixture.at("/cases/2/ack/state"));
     j.set("draftHash",j.at("/state/draft/draftHash"));
     assertTrue(OpenData.prepared(j));
+    j.remove("ruleVersion");
+    j.putObject("input").putArray("accepted").addObject().put("signal","HEADER");
+    assertFalse(OpenData.prepared(j));
+    assertTrue(OpenDataRows.answers(j).required("accepted").isEmpty());
+    j.put("ruleVersion",OpenDataRule.VERSION);
     assertFalse(OpenData.prepared(j.deepCopy().put("draftHash","other")));
     assertFalse(OpenData.prepared(j.deepCopy().put("expires",Instant.now().minusSeconds(1).toString())));
   }

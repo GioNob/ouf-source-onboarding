@@ -104,6 +104,8 @@ final class OpenDataRows {
 
   static ObjectNode answers(ObjectNode j) {
     ObjectNode input=j.path("input").isObject()?j.get("input").deepCopy():JSON.createObjectNode();
+    // A previous draft may contain confirmations that are no longer valid.
+    if(input.has("accepted")) input.withArray("accepted").removeIf(a->!"LOCATION".equals(a.path("signal").asText()));
     var rows=input.putArray("rows");
     var excluded=j.path("exclusions");
     for(var row:j.at("/input/rows")) if(row.path("publish").asBoolean() && !excluded.has(row.path("id").asText()))

@@ -10,7 +10,7 @@ import java.util.*;
 final class OpenDataRule {
   static final String INVALID="OPEN_DATA_INVALID";
   static final String LOCAL="urn:ouf:csv:local-key:v1";
-  static final Set<String> ACCEPTABLE=Set.of("LOCATION","FORMULA","IBAN","EMAIL","PHONE","PLATE","NAME_SHAPE");
+  static final String VERSION="D-252";
   private final OpenDataFamilies families;
   private final OpenDataSettings config;
   final ObjectNode form=JSON.createObjectNode();
@@ -105,7 +105,7 @@ final class OpenDataRule {
     return result;
   }
 
-  ObjectNode build(JsonNode input,JsonNode signals,JsonNode evidence) {
+  ObjectNode build(JsonNode input,JsonNode evidence) {
     require(!families.person && input.isObject(),INVALID);
     if(config.objectUrlEnabled()) {
       OpenDataObjects.current(form.path("stableIdentity").asBoolean());
@@ -144,19 +144,14 @@ final class OpenDataRule {
     } else require("THINGS".equals(answer) && !families.organization,INVALID);
 
     var accepts=result.putArray("accepted");
-    var checked=new HashSet<Key>();
-    for(var a:array(input,"accepted",8192)) {
-      require(a.size()==3,INVALID);
+    for(var a:array(input,"accepted",1024)) {
+      require(a.size()==3 && "LOCATION".equals(a.path("signal").asText()),INVALID);
       var key=new Key(a);
-      String signal=text(a,"signal",32);
-      if("HEADER".equals(signal)) { checked.add(key); continue; }
-      require(ACCEPTABLE.contains(signal),INVALID);
-      boolean seen=false;
-      for(var s:signals) if(key.equals(new Key(s)) && signal.equals(s.path("signal").asText())) seen=true;
-      if("LOCATION".equals(signal)) for(var c:form.get("columns"))
-        if(key.equals(new Key(c)) && c.path("location").asBoolean()) seen=true;
-      require(seen,INVALID);
-      accepts.add(key.json().put("signal",signal));
+      boolean location=false;
+      for(var c:form.get("columns"))
+        if(key.equals(new Key(c)) && c.path("location").asBoolean()) location=true;
+      require(location,INVALID);
+      accepts.add(key.json().put("signal","LOCATION"));
     }
     var selected=new LinkedHashMap<Key,String>();
     for(var c:array(input,"columns",1024)) {
@@ -171,7 +166,6 @@ final class OpenDataRule {
       String header=selected.remove(key);
       if(header==null) continue;
       require(c.path("open").asBoolean() && !c.path("personal").asBoolean() && !LOCAL.equals(key.iri)
-          && (!c.path("warning").asBoolean() || checked.contains(key))
           && (!c.path("location").asBoolean() || accepted(result,c,"LOCATION"))
           && headers.add(header),INVALID);
       if(c.has("entries")) require(headers.add(header+"_uri") && headers.add(header+"_fino_al"),INVALID);
@@ -183,11 +177,6 @@ final class OpenDataRule {
       for(var c:form.get("columns")) if(c.path("describesRow").asBoolean())
         for(var included:columns) if(new Key(c).equals(new Key(included))) described=true;
       require(described,INVALID);
-    }
-    for(var a:accepts) if("FORMULA".equals(a.get("signal").asText())) {
-      boolean included=false;
-      for(var c:columns) if(new Key(a).equals(new Key(c))) included=true;
-      require(included,INVALID);
     }
     var rows=result.putArray("rows");
     var ids=new HashSet<UUID>();
@@ -242,7 +231,11 @@ final class OpenDataRule {
     require(size(rule)<=262144,INVALID);
   }
 
-  static boolean ready(JsonNode rule,JsonNode draft) {
+  static boolean current(JsonNode journal) {
+    return VERSION.equals(journal.path("ruleVersion").textValue());
+  }
+
+  static boolean ready(JsonNode draft) {
     // UDP counts signals before filtering. Only FILE rows contribute to rows,
     // including individual approvals whose valueHash still matches.
     var rows=draft.path("rows");

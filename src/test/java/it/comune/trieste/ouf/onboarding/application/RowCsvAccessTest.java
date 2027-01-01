@@ -217,11 +217,11 @@ class RowCsvAccessTest {
 
   @Test void datesKeepReviewWithoutFalsePhoneLabels() {
     assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","n.d.").iterator())).doesNotContain("telefono");
-    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","3331234567").iterator())).contains("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","3331234567").iterator())).contains("date");
     var dates=List.of("2024-02-29","31/12/2025","01-01-2026");
     assertThat(RowCsvAccess.warning("campo",dates.iterator())).isNotBlank().doesNotContain("telefono");
     assertThat(RowCsvAccess.warning("telefono",dates.iterator())).contains("intestazione");
-    assertThat(RowCsvAccess.warning("data_apertura",List.of("2024-02-29","3331234567").iterator())).contains("telefono");
+    assertThat(RowCsvAccess.warning("data_apertura",List.of("2024-02-29","3331234567").iterator())).contains("date");
     // Dates that do not exist, dates with their time, or next to a text, are not phones. They still ask for a review.
     for (String other:List.of("testo","2025-02-29","31/02/2021","01/03/2026 10:15+01:00","01-03-2026 10:15:30","2026-03-12T10:15:30.123Z"))
       assertThat(RowCsvAccess.warning("data_installazione",List.of("2024-02-29",other,"").iterator()))
@@ -232,10 +232,9 @@ class RowCsvAccessTest {
 
   @Test void udpSignalsInText() throws Exception {
     var file=Path.of("contracts/row-qualification/open-data-signals.tsv");
-    var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.",
-        "PHONE","Possibile numero di telefono.");
+    var labels=Map.of("TAX_CODE","Possibile codice fiscale.","IBAN","Possibile IBAN.");
     var digest=java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("90c4a76ddca81cfbad4f107aaa636348dd8ba64376334338d72f5b821e8ee373");
+    assertThat(HexFormat.of().formatHex(digest)).isEqualTo("f2506ddbf749ff15ca9c397b678c04f43ac5d06d437a5be284b3004c6d328fab");
     for(String line:Files.readAllLines(file).stream().skip(1).toList()) {
       var pair=line.split("\t",2);
       var warning=RowCsvAccess.warning("campo",List.of(pair[1]).iterator());
@@ -249,7 +248,7 @@ class RowCsvAccessTest {
   }
 
   @Test void signalsNeverReturnValues() {
-    for (String value:List.of("utente@example.invalid","RSSMRA80A01H501U","IT60X0542811101000000123456","Mario Rossi","+39 333 1234567"))
+    for (String value:List.of("utente@example.invalid","RSSMRA80A01H501U","IT60X0542811101000000123456","Mario Rossi"))
       assertThat(RowCsvAccess.warning("campo",List.of(value).iterator())).isNotBlank().doesNotContain(value);
     assertThat(RowCsvAccess.warning("codiceFiscale",Collections.emptyIterator())).isNotBlank();
     assertThat(RowCsvAccess.warning("titolo",List.of("Luce","Ombra").iterator())).isNull();
@@ -260,14 +259,14 @@ class RowCsvAccessTest {
         .isEqualTo("Possibile nome e cognome. Valori diversi con questa forma: 2 su 3.");
     // A stronger signal is never hidden by the first name found.
     assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","utente@example.invalid").iterator())).contains("posta");
-    assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","3331234567").iterator())).contains("telefono");
+    assertThat(RowCsvAccess.warning("campo",List.of("Mario Rossi","3331234567").iterator())).contains("nome e cognome");
     assertThat(RowCsvAccess.warning("campo",List.of("2024-02-29","Mario Rossi").iterator())).contains("nome e cognome");
   }
 
   // Only a closed official list can tell that a value is not a person, and only for the values it recognizes.
   @Test void valuesRecognizedByAnOfficialListNeedNoNameSignal() {
     var warnings=JSON.createObjectNode().put("a","Possibile nome e cognome. Valori diversi con questa forma: 40 su 100.")
-        .put("b","Possibile nome e cognome.").put("c","Possibile numero di telefono.").put("d","L’intestazione suggerisce un dato personale.");
+        .put("b","Possibile nome e cognome.").put("c","Possibile IBAN.").put("d","L’intestazione suggerisce un dato personale.");
     var before=warnings.deepCopy();
     for (String known:List.of("matched","positive")) {
       var all=JSON.createArrayNode();

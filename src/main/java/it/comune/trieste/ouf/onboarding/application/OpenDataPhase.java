@@ -81,7 +81,7 @@ enum OpenDataPhase {
       }
       case PREPARE -> {
         j.remove("flight");
-        if(applied && same(before,peer)) j.put("prepared",true).put("result","PREPARE");
+        if(applied && same(before,peer) && OpenDataRule.current(j)) j.put("prepared",true).put("result","PREPARE");
         else {
           forget(j);
           j.put("result","REFUSED");
@@ -96,7 +96,7 @@ enum OpenDataPhase {
     }
     if(j.has("prepared")) {
       var draft=peer.path("draft");
-      if(!same(before,peer) || !draft.isObject() || draft.path("number").asLong()!=peer.path("number").asLong()+1
+      if(!OpenDataRule.current(j) || !same(before,peer) || !draft.isObject() || draft.path("number").asLong()!=peer.path("number").asLong()+1
           || !before.path("bundleRef").equals(peer.get("bundleRef"))
           || !now.isBefore(Instant.parse(j.get("expires").asText()))
           || j.has("draftHash") && !j.get("draftHash").equals(draft.get("draftHash"))) {

@@ -11,11 +11,13 @@ test('Cambia su 60 righe con sessione, visibilità e orologio finto',async()=>{
     const errors=[],requests=[];
     page.on('pageerror',e=>errors.push(e.message));
     const column={node:'record',iri:'urn:nome',field:'nome',warning:true,open:true};
-    const draft={status:'READY',draftHash:'draft',rows:60,toDecide:0,notIncluded:0,signals:[],unique:[],unread:[]};
+    const signals=['EMAIL','IBAN','PLATE','NAME_SHAPE','FORMULA','TAX_CODE'].map(signal=>({node:column.node,iri:column.iri,signal}));
+    const draft={status:'READY',draftHash:'draft',rows:60,toDecide:0,notIncluded:0,
+      signals:signals.map(s=>({...s,rows:1})),unique:[],unread:[]};
     const view={name:'Luoghi',history:[],state:{status:'OFF',draft},cardHash:'card',ready:true,
       form:{columns:[column],themes:{},offices:{},frequencies:{},categories:{}},
-      rule:{title:'Luoghi',columns:[],person:{reason:'Parchi'}},input:{answer:'THINGS',reason:'Parchi',
-        accepted:[{...column,signal:'HEADER'}],columns:[{...column,header:'nome'}]}};
+      rule:{title:'Luoghi',columns:[{...column,header:'nome'}],person:{reason:'Parchi'}},input:{answer:'THINGS',reason:'Parchi',
+        accepted:[],columns:[{...column,header:'nome'}]}};
     const html=asset('published-data.html').toString().replace('data-enabled="false"','data-enabled="true"')
       .replace('<section id="visibility"',asset('open-data.html')+'<section id="visibility"');
     let fail=false;
@@ -29,14 +31,22 @@ test('Cambia su 60 righe con sessione, visibilità e orologio finto',async()=>{
         body:asset('published-data.css')+'\n'+asset('open-data.css')});
       if(path==='/api/rows') return route.fulfill({status:404});
       if(path==='/api/visibility') return route.fulfill({json:{history:[],fields:{},selected:[],links:{},state:{open:{links:[],columns:[]}}}});
-      if(path==='/api/open-data/preview') return route.fulfill({json:{draftHash:'draft',items:[]}});
+      if(path==='/api/open-data/preview') return route.fulfill({json:{draftHash:'draft',header:['id','nome'],
+        items:[{id:'uno',values:['Parco'],signals,valueHash:'hash'}]}});
       if(path==='/api/open-data' && !fail) return route.fulfill({json:view,headers:{'X-OUF-Review-Actor':'a'.repeat(64)}});
       return route.abort();
     });
     await page.goto('https://ths.test/?practice=00000000-0000-4000-8000-000000000001');
     page.setDefaultTimeout(4000);
     const area=page.locator('#open-data');
-    await area.getByText('Nessuna riga.').waitFor();
+    await area.getByRole('button',{name:'Pubblica su internet'}).waitFor();
+    const links=area.getByRole('button',{name:/Vedi le righe nel file/});
+    assert.equal(await links.count(),7);
+    assert.match(await links.first().getAttribute('aria-label'),/codice fiscale · 1 riga/);
+    await links.first().click();
+    await area.getByText('nome · Possibile codice fiscale',{exact:true}).first().waitFor();
+    await area.getByRole('button',{name:/Lascia fuori.*Parco/}).click();
+    await area.getByRole('button',{name:'Aggiorna la bozza'}).waitFor();
     await page.locator('#visibility-body').getByText('Controlla le modifiche').waitFor();
     await area.getByText('Cambia',{exact:true}).click();
     const field=area.getByLabel('Perché puoi pubblicare queste righe?');
@@ -47,7 +57,8 @@ test('Cambia su 60 righe con sessione, visibilità e orologio finto',async()=>{
     await page.clock.runFor(254000);
     assert.equal(requests.length,count);
     assert.ok(await original.isVisible());
-    assert.ok(await area.getByRole('checkbox',{name:/Ho guardato/}).isChecked());
+    assert.ok(await area.getByRole('checkbox',{name:'nome',exact:true}).isChecked());
+    assert.equal(await area.getByRole('checkbox',{name:/Ho guardato/}).count(),0);
     fail=true;
     await area.getByText('Aggiorna lo stato').click();
     await area.getByRole('button',{name:'Riprova'}).waitFor();
@@ -151,10 +162,8 @@ test('proposte, nomi accessibili e rimozione prima della pubblicazione',async t=
       await page.getByRole('checkbox',{name:title,exact:true}).waitFor();
       await page.getByRole('textbox',{name:'Nome nel file · '+title,exact:true}).waitFor();
       for(const field of ['Zona','Note']) {
-        const accept=page.getByRole('checkbox',{name:new RegExp('Ho guardato.*'+field)});
-        assert.equal(await accept.count(),1);
-        await accept.check();
-        await page.getByRole('checkbox',{name:field,exact:true}).check();
+        assert.equal(await page.getByRole('checkbox',{name:/Ho guardato/}).count(),0);
+        assert.ok(await page.getByRole('checkbox',{name:field,exact:true}).isChecked());
         assert.equal(await page.getByRole('textbox',{name:new RegExp('Nome nel file.*'+field)}).count(),1);
       }
     });
