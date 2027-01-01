@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import it.comune.trieste.ouf.onboarding.domain.DomainFailure;
 import java.nio.file.*;
@@ -34,6 +35,26 @@ class RowCsvVersionTest {
 
   private static void same(JsonNode expected,JsonNode actual) {
     assertTrue(Arrays.equals(canonical(expected).getBytes(UTF_8),canonical(actual).getBytes(UTF_8)));
+  }
+
+  @Test void promotionCanLookUpAnExpiredComparison() throws Exception {
+    var x=example("01-new");
+    var key=CsvComparisons.Key.of(x.get("start"));
+    var now=java.time.Instant.parse(x.at("/opened/expiresAt").asText()).plusSeconds(1);
+    var log=JSON.createObjectNode().put("state","READY").put("op","lookup").put("expiresAt",x.at("/opened/expiresAt").asText());
+    log.set("result",x.get("result"));
+    var job=new CsvComparisonProtocol((ObjectNode)x.get("start"),null,log);
+    var entry=new CsvComparisonStore.Entry(key,job,1,null,null,null);
+    var tx=new org.springframework.transaction.support.TransactionTemplate(mock(org.springframework.transaction.PlatformTransactionManager.class));
+    var comparisons=new CsvComparisons(null,tx,(a,b,c)->null,(a,b)->{},()->now);
+    var store=spy(new CsvComparisonStore(null,tx));
+    doReturn(true).when(store).exists(key);
+    doReturn(entry).when(store).read(eq(key),anyBoolean());
+    doNothing().when(store).write(entry,now,null,null);
+    org.springframework.test.util.ReflectionTestUtils.setField(comparisons,"store",store);
+    new CsvVersions(comparisons,null).promoted(key.practice(),key.revision());
+    verify(store).write(entry,now,null,null);
+    assertTrue(job.expired(now));
   }
 
   @Test void contractBytesFromFilesAndPreviousDecisions() throws Exception {

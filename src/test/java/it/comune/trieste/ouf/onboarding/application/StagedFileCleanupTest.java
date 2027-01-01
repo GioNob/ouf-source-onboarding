@@ -385,6 +385,23 @@ class StagedFileCleanupTest extends RowCsvPracticeFixture {
     state(p,"WAITING","NEEDED");
   }
 
+  @Test void pendingAnomaliesKeepTheOriginalAfterTheSafetyTime() throws Exception {
+    var p=confirmed();
+    tx.executeWithoutResult(status->{
+      db.sql("set local session_replication_role=replica").update();
+      db.sql("""
+          insert into ouf_onboarding.row_lot_outcome(lot_key,bundle_ref,lot_id,outcome_hash,receipt_id,artifact)
+          select 'sha256:'||repeat('1',64),'fixture',gen_random_uuid(),'sha256:'||repeat('2',64),receipt_id,
+            '{"anomalies":[{"code":"FORMAT","count":1}]}'
+          from ouf_onboarding.csv_execution where practice_id=?
+          """).param(p.scope.practiceRef()).update();
+    });
+    later(p);
+    worker(p).step();
+    state(p,"WAITING","NEEDED");
+    kept(p);
+  }
+
   @Test void aReadingInProgressKeepsTheFile() throws Exception {
     var p=confirmed();
     var job=UUID.randomUUID();

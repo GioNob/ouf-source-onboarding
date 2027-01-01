@@ -135,8 +135,11 @@ final class CsvVersionDestinations {
         select exists(select from ouf_onboarding.csv_execution x
           join ouf_onboarding.csv_practice p using(practice_id)
           where p.tenant_id=:t and p.source_id=:s and
-            (x.phase in ('EXECUTING','PROMOTING') or x.observed_head is not null and x.visible_head is null))
-        """).param("t",owner.tenant()).param("s",source).query(Boolean.class).single())
+            (x.phase in ('EXECUTING','PROMOTING') and
+              (x.incident is null or x.incident not in ('BASE_CHANGED','SUPERSEDED',:rejected))
+              or x.observed_head is not null and x.visible_head is null))
+        """).param("t",owner.tenant()).param("s",source)
+        .param("rejected",RowCsvExecution.OUTCOME_ERRORS.keySet()).query(Boolean.class).single())
       throw new DomainFailure(HttpStatus.SERVICE_UNAVAILABLE,"CSV_PROMOTION_PENDING","CSV_PROMOTION_PENDING");
     return db.sql("select p.practice_id,b.bundle_ref "+OWNED+" and p.source_id=:s")
         .param("t",owner.tenant()).param("i",owner.issuer()).param("u",owner.subject()).param("s",source)

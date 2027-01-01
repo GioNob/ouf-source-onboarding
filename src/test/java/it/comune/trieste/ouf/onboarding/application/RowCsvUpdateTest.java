@@ -652,6 +652,24 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
         .param("p",p.scope.practiceRef()).query(String.class).single()).isEqualTo(next);
   }
 
+  @Test void technicalRenewalKeepsTheServiceDeadline() throws Exception {
+    var p=file("M1;Uno","M2;Due");
+    assertThat(compared(p)).containsEntry("state","IN_REVIEW");
+    approve(p,null);
+    p.publish();
+    new Load(p,1,null).policy();
+    doThrow(new SourceApiFetchPort.Failure("SOURCE_UNAVAILABLE",java.time.Duration.ofHours(24),null,null,null,503))
+        .when(p.transport).csvCall(eq(p.tenant),eq(p.id),eq("ONBOARDING"),eq("INGESTION_RUNTIME"),eq("PREFLIGHT"),any(),any());
+    p.execution().resume();
+    assertThat(db.sql("""
+        update ouf_onboarding.csv_execution set started_at=now()-interval '13 hours',next_at=next_at-interval '13 hours'
+        where practice_id=? and next_at>now()+interval '23 hours'
+        """).param(p.scope.practiceRef()).update()).isOne();
+    p.execution().resume();
+    assertThat(db.sql("select phase='APPROVED' and next_at>now()+interval '10 hours' from ouf_onboarding.csv_execution where practice_id=?")
+        .param(p.scope.practiceRef()).query(Boolean.class).single()).isTrue();
+  }
+
   @Test void refusalOfANewListLeavesNoActivePublication() throws Exception {
     var p=file("M1;Uno","M2;Due");
     assertThat(compared(p)).containsEntry("state","IN_REVIEW");
@@ -719,6 +737,19 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
     assertThat(message).contains(effect,"ouf","Ricarica","amministratore","non riprenderà").doesNotContain("UDP_LOT_INVALID");
     assertThat(read.at("/next/userMessage").asText()).isEqualTo(message);
     assertThat(card(p).at("/progress/message").asText()).isEqualTo(message);
+  }
+
+  @Test void rejectedOutcomeDoesNotHoldTheNextUpdate() throws Exception {
+    var first=published("M1;Uno","M2;Due");
+    update(first.id);
+    var failed=file("M1;Uno","M2;Tre");
+    assertThat(compared(failed)).containsEntry("state","IN_REVIEW");
+    approve(failed,null);
+    failed.publish();
+    var load=new Load(failed,2,loads.get(first));
+    load.executing();
+    failed.execution().rejectOutcome(load.lot,"OUTCOME_ROWS");
+    assertThat(destinations.latest(new CsvVersions.Owner(owner,"issuer","author"),first.id)).isPresent();
   }
 
   @Test void theFirstOfTwoFilesForTheSameVersionWins() throws Exception {
@@ -1021,7 +1052,7 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       next("INSTALLING");
     }
 
-    void untilOutcome() {
+    RowExchange executing() {
       installing();
       next("INSTALLED");
       var request=request();
@@ -1045,6 +1076,11 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
       assertThat(exchange.resolve(service("worker-i",RowExchange.READ),bundle).get("scope")).isEqualTo(lot.get("scope"));
       assertThat(exchange.evidence(service("worker-i",RowExchange.EVIDENCE),bundle).get("attestations")).hasSize(2);
       outcome=loaded();
+      return exchange;
+    }
+
+    void untilOutcome() {
+      var exchange=executing();
       assertThat(tx.<RowExchange.Receipt>execute(status->
           exchange.receive(service("worker-i",RowExchange.WRITE),outcome)).duplicate()).isFalse();
       phase("PROMOTING");

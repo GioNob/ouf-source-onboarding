@@ -5762,6 +5762,7 @@ class RowCsvPersistenceTest {
     assertThatThrownBy(()->service.post(colleague,null,"decide",VisibilityTest.bytes(decide))).isInstanceOf(SecurityException.class);
     var close=command.deepCopy().put("commandId",UUID.randomUUID().toString()).put("baseHash",VisibilityWire.EMPTY);
     close.putArray("openColumns");
+    close.set("closing",initial.at("/open/columns"));
     var barrier=new CyclicBarrier(2);
     try(var pool=Executors.newFixedThreadPool(2)) {
       Callable<ObjectNode> action=()->{
@@ -6003,8 +6004,12 @@ class RowCsvPersistenceTest {
   }
 
   private String choose(PrincipalContext actor,String... columns) {
-    return ask(actor,"visibility",body->body.set("openColumns",JSON.valueToTree(new TreeSet<>(List.of(columns)))))
-        .get("result").textValue();
+    return ask(actor,"visibility",body->{
+      var closing=journal().selected();
+      closing.removeAll(List.of(columns));
+      body.set("closing",JSON.valueToTree(closing));
+      body.set("openColumns",JSON.valueToTree(new TreeSet<>(List.of(columns))));
+    }).get("result").textValue();
   }
 
   private void openWithCard(String... columns) {

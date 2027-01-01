@@ -128,7 +128,7 @@ class ReferenceLifecycleTest {
     assertThrows(IllegalArgumentException.class,()->preparation.submitted(card,c.deepCopy().put("decision","REVOKE"),"owner"));
   }
 
-  @ParameterizedTest @ValueSource(strings={"IN_REVIEW","PROMOTING","REJECTED","WITHDRAWN","EXHAUSTED"})
+  @ParameterizedTest @ValueSource(strings={"IN_REVIEW","PROMOTING","REJECTED","WITHDRAWN","BLOCKED"})
   void d9DraftMustNotReachTransport(String phase) throws Exception {
     var row=mock(ResultSet.class);
     when(row.getString(1)).thenReturn(phase);
@@ -139,7 +139,7 @@ class ReferenceLifecycleTest {
     ReflectionTestUtils.invokeMethod(new ReferenceDelivery(db,gateway,null,csv),"deliver",claim);
     verifyNoInteractions(gateway);
     verify(write).update();
-    if(Set.of("REJECTED","WITHDRAWN").contains(phase))
+    if(Set.of("REJECTED","WITHDRAWN","BLOCKED").contains(phase))
       verify(write).param(startsWith("Pratica "));
   }
 

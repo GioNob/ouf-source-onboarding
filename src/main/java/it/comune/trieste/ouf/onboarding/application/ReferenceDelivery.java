@@ -57,7 +57,7 @@ final class ReferenceDelivery {
         with next as (
           select q.event_id,q.lookup_required from ouf_onboarding.csv_reference_delivery q
           join ouf_onboarding.csv_reference_decision d using(decision_ref)
-          where q.due<=clock_timestamp()
+          where (q.due<=clock_timestamp() or q.due is null and q.state='WAITING' and q.incident_open)
             and not exists(select from ouf_onboarding.csv_reference_delivery f
               join ouf_onboarding.csv_reference_decision x using(decision_ref)
               where x.tenant_id=d.tenant_id and f.fence is not null and f.due>clock_timestamp())
@@ -72,7 +72,7 @@ final class ReferenceDelivery {
   }
 
   enum Publication {
-    IN_REVIEW, PROMOTING, VISIBLE, REJECTED, WITHDRAWN, REPLACED, CHANGED, EXHAUSTED
+    IN_REVIEW, PROMOTING, VISIBLE, REJECTED, WITHDRAWN, REPLACED, CHANGED, BLOCKED
   }
 
   private Publication publication(Claim claim,ObjectNode event) {
@@ -80,6 +80,7 @@ final class ReferenceDelivery {
     return db.sql("""
         select case
           when t.phase='REJECTED' then 'REJECTED'
+          when x.phase='BLOCKED' then 'BLOCKED'
           when v.state='REVOKED' or s.status='DISABLED' or ouf_onboarding.row_withdrawal_head(p.tenant_id,p.source_id)<>0
             or exists(select from ouf_onboarding.csv_visibility z where z.tenant_id=p.tenant_id
               and z.source_id=p.source_id and z.journal->'state'->>'withdrawn'='true')
@@ -93,7 +94,6 @@ final class ReferenceDelivery {
                 and (t.phase='IN_REVIEW' and a.status in ('CREATED','EXPIRED')
                   or t.phase='APPROVED' and a.status='CONFIRMED' and (x.practice_id is null or rv.challenge_id=x.challenge_id)))
             then 'CHANGED'
-          when q.attempts>=128 or q.started_at<=clock_timestamp()-interval '24 hours' then 'EXHAUSTED'
           when t.phase='IN_REVIEW' then 'IN_REVIEW'
           when exists(select 1
         """+VisibilityStore.PUBLICATION+" where p.practice_id=:practice "+VisibilityStore.ACTIVE+"""
@@ -119,8 +119,7 @@ final class ReferenceDelivery {
         return db.sql("""
             update ouf_onboarding.csv_reference_delivery set started_at=coalesce(started_at,clock_timestamp()),
               attempts=attempts+1,lookup_required=true
-            where event_id=? and fence=? and due>clock_timestamp() and attempts<128
-              and (started_at is null or started_at>clock_timestamp()-interval '24 hours')
+            where event_id=? and fence=? and due>clock_timestamp()
             """).param(claim.event).param(claim.fence).update()==1;
       }
       case IN_REVIEW, PROMOTING -> db.sql("""
@@ -128,13 +127,10 @@ final class ReferenceDelivery {
             due=clock_timestamp()+interval '15 seconds',fence=null
           where event_id=? and fence=? and due>clock_timestamp()
           """).param(claim.event).param(claim.fence).update();
-      case EXHAUSTED -> db.sql("""
-          update ouf_onboarding.csv_reference_delivery set state='WAITING',incident_open=true,due=null,fence=null
-          where event_id=? and fence=? and due>clock_timestamp()
-          """).param(claim.event).param(claim.fence).update();
-      case REJECTED, WITHDRAWN, REPLACED, CHANGED -> {
+      case REJECTED, WITHDRAWN, REPLACED, CHANGED, BLOCKED -> {
         String reason=switch(publication) {
           case REJECTED -> "Pratica rifiutata";
+          case BLOCKED -> "Pratica bloccata";
           case WITHDRAWN -> "Pratica ritirata o autorizzazione revocata";
           case REPLACED -> "Pratica sostituita";
           default -> "Revisione della pratica cambiata";
@@ -274,8 +270,8 @@ final class ReferenceDelivery {
         update ouf_onboarding.csv_reference_delivery set state=:s,reason=:r,receipt=:receipt,lookup_required=:lookup,
           fence=null,incident_open=(:s<>'DELIVERED' and (incident_open or :s='NEEDS_REVIEW' or attempts>=128
             or started_at is not null and started_at<=clock_timestamp()-interval '24 hours')),
-          due=case when attempts<128 and (started_at is null or started_at>clock_timestamp()-interval '24 hours')
-            then clock_timestamp()+cast(:delay as bigint)*interval '1 second' end
+          due=clock_timestamp()+(case when :r='REFERENCE_INSTALL_WAIT' and started_at<=clock_timestamp()-interval '24 hours'
+            then greatest(900,cast(:delay as bigint)) else cast(:delay as bigint) end)*interval '1 second'
         where event_id=:e and fence=:f and due>clock_timestamp()
         """).param("s",state).param("r",reason).param("receipt",receipt).param("lookup",lookup).param("delay",delay)
         .param("e",claim.event).param("f",claim.fence).update();

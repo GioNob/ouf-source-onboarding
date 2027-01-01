@@ -14,6 +14,21 @@ class RowRenewalTest {
   private final AuthorizationPolicyRegistry registry=mock(AuthorizationPolicyRegistry.class);
   private final UUID prior=UUID.randomUUID();
 
+  @Test void sourceLockHasALocalDeadline() {
+    var db=mock(JdbcClient.class);
+    var statement=mock(JdbcClient.StatementSpec.class,RETURNS_SELF);
+    when(db.sql(anyString())).thenReturn(statement);
+    when(statement.query(String.class)).thenReturn(mock(JdbcClient.MappedQuerySpec.class));
+    when(registry.lockCsvSource(any())).thenThrow(new IllegalStateException("busy"));
+    var cycle=new RowCsvRenewal(db,null,Optional.empty(),registry);
+    org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+        ()->ReflectionTestUtils.invokeMethod(cycle,"examine",prior));
+    var order=inOrder(db,statement,registry);
+    order.verify(db).sql(startsWith("set local lock_timeout"));
+    order.verify(statement).update();
+    order.verify(registry).lockCsvSource(any());
+  }
+
   @Test void tenMinutesReplaceTwentyThreeHoursImmediately() throws Exception {
     examine(82800,Optional.of(Instant.now().plusSeconds(600)));
     verify(registry).renewCsvRead(eq(prior),eq("s"),eq("r"),any(),any());

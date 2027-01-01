@@ -104,6 +104,7 @@ final class RowCsvRenewal {
   private record Publication(String source,String ref,Instant next,int failures,String bundle,Long version) {}
 
   private void examine(UUID practice) {
+    db.sql("set local lock_timeout='2s'").update();
     // The same order as dispatch and revocation: policy, source, then the execution.
     var policy=registry.lockCsvSource(db.sql("select source_id from ouf_onboarding.csv_practice where practice_id=:p")
         .param("p",practice).query(String.class).single());

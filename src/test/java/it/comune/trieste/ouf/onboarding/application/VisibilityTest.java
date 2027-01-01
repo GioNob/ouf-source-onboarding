@@ -183,6 +183,25 @@ class VisibilityTest {
     assertEquals(opened.get("open"),next.current().get("open"));
   }
 
+  @Test void anOldPageCannotCloseANewColumn() throws Exception {
+    var m=machine(opened);
+    m.current().set("open",open(List.of("urn:a","urn:b"),Set.of()));
+    var body=JSON.createObjectNode().put("commandId",decision.toString()).put("practice",decision.toString())
+        .put("baseNumber",0).put("baseHash",EMPTY);
+    body.putArray("openColumns");
+    body.putArray("closing").add("urn:a");
+    var service=new RowVisibility(null,null,null,60);
+    org.springframework.test.util.ReflectionTestUtils.setField(service,"store",org.mockito.Mockito.mock(VisibilityStore.class));
+    var p=new RowVisibility.Publication(decision,source,"ref","issuer","author","name",false,true,true);
+    var actor=org.mockito.Mockito.mock(it.comune.trieste.ouf.authorization.PrincipalContext.class);
+    var plan=new VisibilityPlan((ObjectNode)RowCsvVersionTest.example("01-new").at("/review/model"),null);
+    var error=assertThrows(DomainFailure.class,()->org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+        service,"change",actor,"name",p,m,plan,body,JSON.createObjectNode()));
+    assertEquals("VISIBILITY_CARD_STALE",error.code());
+    assertFalse(m.busy());
+    assertEquals(body,RowVisibility.command("visibility",bytes(body)));
+  }
+
   @Test void strictCommands() {
     var body=JSON.createObjectNode().put("commandId",decision.toString()).put("practice",decision.toString())
         .put("baseNumber",0).put("baseHash",EMPTY);

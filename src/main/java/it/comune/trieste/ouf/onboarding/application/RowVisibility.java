@@ -310,8 +310,9 @@ public final class RowVisibility {
           require(Instant.parse(at).toString().equals(at),INVALID);
         }
         case "visibility" -> {
-          require(body.size()==5,INVALID);
+          require(body.size()==(body.has("closing")?6:5),INVALID);
           iris(body.path("openColumns"));
+          if(body.has("closing")) iris(body.get("closing"));
         }
         case "confirm","decide" -> {
           uuid(body.path("cardId"));
@@ -456,6 +457,8 @@ public final class RowVisibility {
     if(m.busy() && !closing.isEmpty()) opening=false;
     if(!owner && closing.isEmpty() && !iris(opened.get("columns")).isEmpty()) throw new SecurityException();
     if(!closing.isEmpty()) {
+      if(body.has("closing") ? !iris(body.get("closing")).containsAll(closing) : !fresh || m.flight()!=null)
+        throw stale();
       // Never restore another person's closure, even when the submitted base is old.
       var kept=m.selected();
       kept.removeAll(closing);

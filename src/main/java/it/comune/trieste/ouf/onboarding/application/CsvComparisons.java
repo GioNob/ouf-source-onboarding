@@ -143,13 +143,15 @@ final class CsvComparisons {
   }
 
   /** Queue a fresh owner lookup. A running exchange or a pause is never displaced. */
-  void lookup(Key key) {
+  void lookup(Key key) { lookup(key,false); }
+
+  void lookup(Key key,boolean promoted) {
     authority.check(store.read(key,false).job().start,null);
     store.tx.executeWithoutResult(status->{
       var e=store.read(key,true);
       if(e.due()!=null || e.busy(clock.get())) return;
       var job=e.job();
-      require(reviewable(job.log) && !job.expired(clock.get()),"CSV_BLOCKED");
+      require(reviewable(job.log) && (promoted || !job.expired(clock.get())),"CSV_BLOCKED");
       job.log.remove(List.of("query","page"));
       job.log.put("op","lookup").put("state","PENDING");
       store.write(e,clock.get(),null,null);
@@ -299,7 +301,8 @@ final class CsvComparisons {
       // Upgrade a legacy queued page without sending it or retaining private object IDs.
       log.remove(List.of("page","query"));
       log.put("state",log.at("/result/state").asText()).put("op","lookup");
-    } else if(job.expired(now)) job.stop("EXPIRED","CSV_EXPIRED");
+    } else if(job.expired(now) && !("lookup".equals(job.op()) && log.has("result")))
+      job.stop("EXPIRED","CSV_EXPIRED");
     else if(e.fence()!=null) {
       // The former worker may have died before or after a remote effect.
       pause(job,Instant.parse(log.get("began").asText()),now,new Wait("RECONCILE",Duration.ZERO));

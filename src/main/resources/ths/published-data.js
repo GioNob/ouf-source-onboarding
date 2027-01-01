@@ -487,7 +487,7 @@
     decision(form,'Controlla le modifiche',()=>{
       const {closing,openColumns}=effect();
       if (closing.length && !confirm('Vuoi rendere riservate queste colonne? '+names(closing))) return;
-      send('',{openColumns});
+      send('',{openColumns,closing:closing.sort()});
     });
   }
   // The card is built only from what the server sent with its proof. Reading it changes nothing.

@@ -129,7 +129,7 @@ final class RowCsvExecution {
     }
   }
 
-  private static final Map<String,String> OUTCOME_ERRORS=Map.of(
+  static final Map<String,String> OUTCOME_ERRORS=Map.of(
       "OUTCOME_SCHEMA","La ricevuta del lotto non rispetta il formato previsto.",
       "OUTCOME_HASH","L’impronta della ricevuta del lotto non corrisponde al contenuto.",
       "OUTCOME_COVERAGE","Le misure di copertura del lotto non sono coerenti.",
@@ -890,7 +890,6 @@ final class RowCsvExecution {
     // new references. The consumers always receive a publication with most of its validity ahead.
     db.sql("""
         update ouf_onboarding.csv_execution x set phase='APPROVED',started_at=clock_timestamp(),
-          next_at=case when waiting_reason in ('ACCESS','CONFIGURATION') then next_at else clock_timestamp() end,
           candidate=null,facts=null,proofs=null,scope_hash=null,routes_binding=null,fence=null,lease_until=null
         from ouf_onboarding.csv_practice p where p.practice_id=x.practice_id and p.tenant_id=:t
           and incident is null and phase in (:renewable) and (lease_until is null or lease_until<=clock_timestamp())

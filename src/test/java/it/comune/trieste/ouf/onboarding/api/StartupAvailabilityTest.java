@@ -25,6 +25,19 @@ class StartupAvailabilityTest {
   private static final String ISSUER = "https://iam.invalid";
   private void at(long seconds) { when(clock.instant()).thenReturn(Instant.EPOCH.plusSeconds(seconds)); }
 
+  @Test void periodicJobsCanRunWhileAnotherJobWaits() throws Exception {
+    var startup=new StartupAvailability(null,null,null,null,mock(org.springframework.beans.factory.ObjectProvider.class),clock);
+    var scheduler=startup.taskScheduler(new org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder());
+    scheduler.initialize();
+    var release=new java.util.concurrent.CountDownLatch(1);
+    try {
+      scheduler.execute(()->{try { release.await(); } catch(InterruptedException e) { Thread.currentThread().interrupt(); }});
+      var next=new java.util.concurrent.CountDownLatch(1);
+      scheduler.execute(next::countDown);
+      assertThat(next.await(2,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+    } finally { release.countDown(); scheduler.shutdown(); }
+  }
+
   @Test void transientStatusesAndBrokenHintsNeverCloseDiscovery() {
     at(0);
     IntStream.concat(IntStream.of(408,425,429), IntStream.rangeClosed(500,599)).forEach(status -> {

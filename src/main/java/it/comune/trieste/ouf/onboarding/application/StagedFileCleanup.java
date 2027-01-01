@@ -153,6 +153,12 @@ final class StagedFileCleanup {
         select not exists(
           select from ouf_onboarding.csv_execution x join ouf_onboarding.csv_practice p using(practice_id)
           where x.practice_id=:p and %s
+            and not exists(select from ouf_onboarding.row_lot_outcome o
+              where x.phase='VISIBLE' and o.receipt_id=x.receipt_id
+                and (jsonb_path_exists(o.artifact::jsonb,'$.anomalies[*] ? (@.count > 0)')
+                  or (o.artifact::jsonb#>>'{pendingSummary,occurrences}')::bigint>0)
+                and not exists(select from ouf_onboarding.csv_anomaly_review a
+                  where a.practice_id=x.practice_id and a.challenge_id=x.challenge_id and a.receipt_id=x.receipt_id))
             and not exists(select from ouf_onboarding.managed_file_asset o
               where o.staging_ref=p.staging_ref and o.asset_id<>p.asset_id)
             and not exists(select from ouf_onboarding.file_profile_job j

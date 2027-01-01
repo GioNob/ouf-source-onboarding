@@ -105,6 +105,7 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
     var refused=new java.util.concurrent.atomic.AtomicBoolean(!publish);
     var event=new AtomicReference<ObjectNode>();
     var supersede=new java.util.concurrent.atomic.AtomicBoolean();
+    var down=new java.util.concurrent.atomic.AtomicBoolean();
     when(channel.reference(eq(p.tenant),eq(p.id),anyString(),any(),anyBoolean(),any(),any())).thenAnswer(call->{
       ObjectNode body=call.getArgument(3);
       String op=call.getArgument(2);
@@ -156,6 +157,7 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         throw new RowDelivery.Transient(7200,503);
       }
       assertEquals(ReferenceDelivery.lookup(event.get()),body);
+      if(down.get()) throw new RowDelivery.Transient(5,503);
       if(refused.get()) return body.deepCopy().retain("eventId","bodyHash").put("status","ABSENT").putNull("state");
       if(supersede.compareAndSet(true,false))
         db.sql("update ouf_onboarding.csv_reference_delivery set fence=gen_random_uuid() where event_id=?")
@@ -318,6 +320,20 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         where decision_ref=? and state='WAITING' and attempts=0 and not lookup_required and started_at is null
         """).param(waiting).update());
     if(promotion==null) {
+      tx.executeWithoutResult(status->{
+        p.approve();
+        db.sql("set local session_replication_role=replica").update();
+        db.sql("update ouf_onboarding.csv_execution set phase='BLOCKED',receipt_id=gen_random_uuid() where practice_id=?")
+            .param(practice).update();
+        new ReferenceDelivery(db,channel,signer,csv).drain();
+        assertNull(event.get());
+        assertTrue(db.sql("""
+            select refused and not lookup_required and due is null and state='NEEDS_REVIEW'
+            from ouf_onboarding.csv_reference_delivery join ouf_onboarding.csv_reference_decision using(decision_ref)
+            where decision_ref=?
+            """).param(waiting).query(Boolean.class).single());
+        status.setRollbackOnly();
+      });
       csv.decide(p.user,(UUID)p.review.get("challengeId"),practice,"reject",
           new ManagedOnboardingReviewService.Decision((String)p.review.get("configurationHash"),(int)p.review.get("version")),"test");
       new ReferenceDelivery(db,channel,signer,csv).drain();
@@ -352,12 +368,18 @@ class ReferencePostgresTest extends RowCsvPracticeFixture {
         where decision_ref=? and lookup_required and state='WAITING' and due>clock_timestamp()+interval '119 minutes'
         """).param(ref).update());
     tx.executeWithoutResult(status->{
-      db.sql("update ouf_onboarding.csv_reference_delivery set attempts=128 where decision_ref=?").param(ref).update();
+      db.sql("update ouf_onboarding.csv_reference_delivery set attempts=128,started_at=now()-interval '2 days' where decision_ref=?").param(ref).update();
+      down.set(true);
       new ReferenceDelivery(db,channel,signer,csv).drain();
       assertTrue(db.sql("""
-          select incident_open and due is null and attempts=128 and lookup_required
+          select incident_open and due>clock_timestamp()+interval '899 seconds' and attempts=129 and lookup_required
           from ouf_onboarding.csv_reference_delivery where decision_ref=?
           """).param(ref).query(Boolean.class).single());
+      down.set(false);
+      db.sql("update ouf_onboarding.csv_reference_delivery set due=clock_timestamp() where decision_ref=?").param(ref).update();
+      new ReferenceDelivery(db,channel,signer,csv).drain();
+      assertTrue(db.sql("select state='DELIVERED' and not incident_open from ouf_onboarding.csv_reference_delivery where decision_ref=?")
+          .param(ref).query(Boolean.class).single());
       status.setRollbackOnly();
     });
     supersede.set(true);

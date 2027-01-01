@@ -99,7 +99,7 @@ final class CsvVersions {
   /** The published version learns its generation at once: the next file starts from there. Its failure is only a delay. */
   void promoted(UUID practice,int revision) {
     var key=new CsvComparisons.Key(practice,revision);
-    if(comparisons.reserved(key)) comparisons.lookup(key);
+    if(comparisons.reserved(key)) comparisons.lookup(key,true);
   }
 
   /** The same after every later state of the comparison: what the person approved does not move. */
