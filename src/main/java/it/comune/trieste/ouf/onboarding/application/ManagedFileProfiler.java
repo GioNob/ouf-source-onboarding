@@ -6,12 +6,28 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class ManagedFileProfiler {
-  static final int MAX_ROWS=10_000,MAX_COLUMNS=ManagedFileLimits.MAX_COLUMNS; static final long MAX_BYTES=10*1024*1024;
+  static final int MAX_COLUMNS=ManagedFileLimits.MAX_COLUMNS;
   static final int MAX_DISTINCT_VALUES=2_000,MAX_DISTINCT_VALUE_LENGTH=128;
   static final String FLAT_PROFILE="";
-  public record ColumnProfile(String name,String dataType,boolean nullable,long distinctValues) {}
+  public record ColumnProfile(String name,String dataType,boolean nullable,long distinctValues,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String dateReader) {
+    public ColumnProfile(String name,String type,boolean nullable,long distinct) { this(name,type,nullable,distinct,null); }
+  }
+  static String dateReader(Set<String> values) {
+    if (!values.isEmpty()) for (var reader:RowCsvReaderProofs.Reader.values())
+      if (reader.dates() && values.stream().allMatch(v->reader.date(v)!=null)) return reader.name();
+    return null;
+  }
+  /** Source record numbers are one-based, including the header for CSV. */
+  public record Isolation(long row,String reason,String layer,Integer column) {}
   public record Profile(String format,Map<String,Object> metadata,List<ColumnProfile> columns,List<String> candidateKeys,
-      List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues) {}
+      List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues,
+      @com.fasterxml.jackson.annotation.JsonIgnore List<Isolation> isolations) {
+    public Profile(String format,Map<String,Object> metadata,List<ColumnProfile> columns,List<String> candidateKeys,
+        List<Map<String,String>> sample,Map<String,Map<String,List<String>>> distinctCellValues) {
+      this(format,metadata,columns,candidateKeys,sample,distinctCellValues,List.of());
+    }
+  }
 
   /** Effective read options of one profiling operation (contract ouf.extraction-unit.v1 §8.1). */
   public record ReadOptions(java.time.ZoneId timeZone,Map<String,Integer> headerRows) {
@@ -20,41 +36,39 @@ public class ManagedFileProfiler {
     boolean declared() { return !headerRows.isEmpty(); }
   }
 
-  private final ManagedFileFormatAdapter csv = new CsvFormatAdapter();
+  private final CsvLimits limits;
+  private final CsvFormatAdapter csv;
   private final ManagedFileFormatAdapter xlsx;
   private final GeoPackageFormatAdapter geopackage = new GeoPackageFormatAdapter();
 
   /** Development and test default: no declared zone, protocol default archive limits. */
-  public ManagedFileProfiler() { this(null, it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive.Limits.defaults()); }
+  public ManagedFileProfiler() { this(null, it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive.Limits.defaults(), CsvLimits.DEFAULT); }
   @org.springframework.beans.factory.annotation.Autowired
-  public ManagedFileProfiler(ManagedFileContentInspector inspector) { this(inspector.sourceTimeZone(), inspector.xlsxLimits()); }
+  public ManagedFileProfiler(ManagedFileContentInspector inspector, CsvLimits csv) { this(inspector.sourceTimeZone(), inspector.xlsxLimits(), csv); }
   private final java.time.ZoneId zone;
-  ManagedFileProfiler(java.time.ZoneId zone, it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive.Limits limits) {
+  ManagedFileProfiler(java.time.ZoneId zone, it.comune.trieste.ouf.onboarding.application.xlsx.XlsxArchive.Limits limits, CsvLimits csv) {
     this.zone = zone;
+    this.limits = csv;
+    this.csv = new CsvFormatAdapter(csv);
     xlsx = new XlsxFormatAdapter(zone, limits);
   }
   /** Installation zone used when an operation is requested; null when the installation declares none. */
   public java.time.ZoneId sourceTimeZone() { return zone; }
 
+  Profile csvV2(byte[] bytes) { return csvV2(bytes,null); }
+
+  Profile csvV2(byte[] bytes,RowCsvTally tally) {
+    if(bytes.length==0 || bytes.length>limits.maxBytes())throw new IllegalArgumentException("file size outside profiling limits");
+    return csv.countedProfile(bytes,tally);
+  }
+
   public Profile profile(byte[] bytes,String mediaType){return profile(bytes,mediaType,null);}
   <T> T geoPackageProfile(byte[] bytes,java.util.function.BiFunction<Profile,java.util.function.LongConsumer,T> finish){
     return geopackage.profile(bytes,finish);
   }
-  public Profile profile(byte[] bytes,String mediaType,ReadOptions options){if(options!=null&&options.declared()&&!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mediaType))throw new IllegalArgumentException("read options unsupported");if(ManagedFileContentInspector.GPKG.equals(mediaType))return geopackage.profile(bytes);if(bytes.length==0||bytes.length>MAX_BYTES)throw new IllegalArgumentException("file size outside profiling limits");return switch(mediaType){case "application/zip"->shapefile(bytes);case "application/x-msaccess","application/vnd.ms-access"->access(bytes);case "text/csv"->csv.profile(bytes);case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"->options==null?xlsx.profile(bytes):xlsx.profile(bytes,options);default->throw new IllegalArgumentException("unsupported media type");};}
+  public Profile profile(byte[] bytes,String mediaType,ReadOptions options){if(options!=null&&options.declared()&&!"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mediaType))throw new IllegalArgumentException("read options unsupported");if(ManagedFileContentInspector.GPKG.equals(mediaType))return geopackage.profile(bytes);if(bytes.length==0||bytes.length>(ManagedFileContentInspector.CSV.equals(mediaType)?limits.maxBytes():ManagedFileContentInspector.MAX_BYTES))throw new IllegalArgumentException("file size outside profiling limits");return switch(mediaType){case "application/zip"->shapefile(bytes);case "application/x-msaccess","application/vnd.ms-access"->access(bytes);case "text/csv"->csv.profile(bytes);case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"->options==null?xlsx.profile(bytes):xlsx.profile(bytes,options);default->throw new IllegalArgumentException("unsupported media type");};}
   private Profile shapefile(byte[] bytes){
-    try(var reader=new it.comune.trieste.ouf.managed.ShapefileReader(bytes)){
-      var layers=new ArrayList<Map<String,Object>>();
-      var distinct=new LinkedHashMap<String,Map<String,List<String>>>();
-      for(var layer:reader.layers()){
-        var rows=layer.rows().stream().map(row->layer.columns().stream().map(h->h.equals(layer.geometryColumn())?"[GEOMETRY]":Objects.toString(row.get(h),"")).toList()).toList();
-        var tabular=build("SHAPEFILE",Map.of(),layer.columns(),rows);
-        distinct.put(layer.name(),withoutGeometry(tabular,layer.geometryColumn()));
-        var columns=tabular.columns().stream().map(c->c.name().equals(layer.geometryColumn())?new ColumnProfile(c.name(),"GEOMETRY",false,0):c).toList();
-        var item=new LinkedHashMap<String,Object>();item.put("layer",layer.name());item.put("sourceCrs",layer.crs());item.put("srsId",Integer.parseInt(layer.crs().substring(5)));item.put("encoding",layer.encoding());item.put("geometryColumn",layer.geometryColumn());item.put("columns",columns);
-        item.put("candidateKeys",tabular.candidateKeys().stream().filter(k->!k.equals(layer.geometryColumn())).toList());item.put("sample",tabular.sample());item.put("featureCount",rows.size());layers.add(item);
-      }
-      return new Profile("SHAPEFILE",Map.of("layers",layers,"layerSelection","REQUIRED","dimensions",2,"reader","geotools-35.0"),List.of(),List.of(),List.of(),distinct);
-    }
+    return geopackage.profile(SpatialTables.derive(bytes,"zip").bytes());
   }
   private Profile access(byte[] bytes){
     try(var reader=new it.comune.trieste.ouf.managed.AccessReader(bytes)){
@@ -95,7 +109,7 @@ public class ManagedFileProfiler {
         type=merge(type,infer(value));
       }
       String name=headers.get(c);
-      profiles.add(new ColumnProfile(name,type==null?"STRING":type,nullable,distinct.size()));
+      profiles.add(new ColumnProfile(name,type==null?"STRING":type,nullable,distinct.size(),dateReader(distinct)));
       if(!nullable&&!rows.isEmpty()&&distinct.size()==rows.size())keys.add(name);
       if(!"ACCESS".equals(kind))retainDistinct(values,name,distinct);
     }
@@ -117,7 +131,8 @@ public class ManagedFileProfiler {
       result.put(column,values.stream().sorted().toList());
   }
   static void validateHeaders(List<String> headers){if(headers.isEmpty()||headers.size()>MAX_COLUMNS)throw new IllegalArgumentException("column limit exceeded");Set<String> seen=new HashSet<>();for(String h:headers)if(h==null||CellWhitespace.trim(h).isEmpty()||h.length()>ManagedFileLimits.MAX_COLUMN_NAME_CHARS||!seen.add(h))throw new IllegalArgumentException("headers must be non-empty and unique");}
-  static String infer(String value){if(value.matches("-?[0-9]+"))return "LONG";if(value.matches("-?[0-9]+[.,][0-9]+"))return "DECIMAL";if(value.equalsIgnoreCase("true")||value.equalsIgnoreCase("false"))return "BOOLEAN";try{LocalDate.parse(value);return "DATE";}catch(Exception ignored){return "STRING";}}
+  private static final java.util.regex.Pattern LONG=java.util.regex.Pattern.compile("-?[0-9]+"),DECIMAL=java.util.regex.Pattern.compile("-?[0-9]+[.,][0-9]+");
+  static String infer(String value){if(LONG.matcher(value).matches())return "LONG";if(DECIMAL.matcher(value).matches())return "DECIMAL";if(value.equalsIgnoreCase("true")||value.equalsIgnoreCase("false"))return "BOOLEAN";try{LocalDate.parse(value);return "DATE";}catch(Exception ignored){return "STRING";}}
   static String merge(String current,String next){if(current==null||current.equals(next))return next;if(Set.of(current,next).equals(Set.of("LONG","DECIMAL")))return "DECIMAL";return "STRING";}
   private static boolean redactedColumn(String header){
     String key=header.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");

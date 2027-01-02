@@ -131,7 +131,7 @@ this smoke to send the HUMAN bearer to an AI client.
 ### Named HUMAN grant for Onboarding configuration
 
 Use `scripts/r4a_human_grant_lifecycle.py` for the exact IAM subject ID
-resolved from Keycloak username `ouf-admin`. The script requires a fresh
+resolved from Keycloak username `ouf-admin`. Supply `--valid-until UNTIL_REVOKED` or a temporary RFC 3339 end. The script requires a fresh
 Device Flow token for `authorization.policy.admin`, checks its subject and
 HUMAN claim against that ID, and keeps bearer material only in memory.
 The add-only lifecycle is `plan → draft → preview → publish → verify` over

@@ -12,31 +12,56 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Release input is bundled with the application. It has no publication authority. */
 @Component
-public class ReleaseCapabilityRegistration implements ApplicationRunner {
+public class ReleaseCapabilityRegistration {
     static final List<String> CATALOGUES = List.of(
             "catalogue/chatbot-source-review-capabilities.json",
             "catalogue/r4a-semantic-human-capabilities.json",
+            "catalogue/semantic-table-discovery-capabilities.json",
+            "catalogue/file-expiry-capabilities.json",
             "catalogue/source-api-capabilities.json");
+    static final String CODELIST_DOUBTS = "catalogue/codelist-doubts-capabilities.json";
+    static final String ORIGINAL_CUSTODY = "catalogue/original-custody-capabilities.json";
     private final CapabilityRevisionRegistry registry;
     private final ObjectMapper json;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.enabled:false}")
+    private boolean rowModel;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.v2-enabled:false}")
+    private boolean v2;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.open-data.enabled:false}")
+    private boolean openData;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.codelist-doubts.enabled:false}")
+    private boolean codelistDoubts;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.references-enabled:false}")
+    private boolean references;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.certificate-settings.enabled:false}")
+    private boolean certificateSettings;
+    @org.springframework.beans.factory.annotation.Value("${ouf.onboarding.row-model.csv-staging-cleanup-enabled:false}")
+    private boolean stagingCleanup;
 
     public ReleaseCapabilityRegistration(CapabilityRevisionRegistry registry, ObjectMapper json) {
         this.registry = registry;
         this.json = json;
     }
 
-    @Override
     @Transactional
     public void run(ApplicationArguments arguments) {
         Set<RevisionKey> seen = new HashSet<>();
-        for (String catalogue : CATALOGUES) {
+        var catalogues = new java.util.ArrayList<>(CATALOGUES);
+        if (rowModel) catalogues.add("catalogue/row-model-capabilities.json");
+        if (rowModel && v2) catalogues.add("catalogue/row-model-v2-capabilities.json");
+        if (rowModel && v2) catalogues.add("catalogue/quarantine-reminder-capabilities.json");
+        if (rowModel && v2 && openData) catalogues.add("catalogue/open-data-capabilities.json");
+        if (codelistDoubts) catalogues.add(CODELIST_DOUBTS);
+        if (rowModel && v2 && references) catalogues.add("catalogue/reference-capabilities.json");
+        if (certificateSettings) catalogues.add("catalogue/certificate-settings-capabilities.json");
+        if (stagingCleanup) catalogues.add(ORIGINAL_CUSTODY);
+        for (String catalogue : catalogues) {
             try (var input = new ClassPathResource(catalogue).getInputStream()) {
                 JsonNode entries = json.reader().withFeatures(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
                         DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(input);

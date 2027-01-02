@@ -7,7 +7,7 @@
     "servicePrincipalId": "ouf-onboarding",
     "organizationId": null,
     "validFrom": "2026-09-25T00:00:00Z",
-    "validUntil": "2026-10-25T00:00:00Z",
+    "validUntil": "UNTIL_REVOKED",
     "constraints": null
   },
   {
@@ -18,7 +18,7 @@
     "servicePrincipalId": "ouf-ingestion",
     "organizationId": null,
     "validFrom": "2026-09-25T00:00:00Z",
-    "validUntil": "2026-10-25T00:00:00Z",
+    "validUntil": "UNTIL_REVOKED",
     "constraints": null
   }
 ]

@@ -3,11 +3,36 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OUF · Importa file</title><script src="picker.js" defer></script></head>
 <body>
 <main>
-  <h1>Importa un file in OUF</h1>
-  <p>Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
-  <form id="upload"><label for="file">Scegli file</label> <input id="file" type="file" accept="{{extensions}}" data-formats='{{formats}}' required><button id="send" type="submit">Carica file</button></form>
+  <h1 id="title">Importa un file in OUF</h1>
+  <p id="instructions">Seleziona un file dal tuo computer. OUF verificherà il formato prima del caricamento. Formati ammessi: {{labels}}.</p>
+  <form id="upload">
+    <label id="fileLabel" for="file">Scegli file</label> <input id="file" type="file" multiple accept="{{extensions}}" data-formats='{{formats}}' required>
+    {{shapeHint}}
+    <fieldset id="excel" hidden>
+      <legend>Quale tabella vuoi caricare?</legend>
+      <label for="sheet">Foglio</label> <select id="sheet"></select>
+      <label for="header">Riga con i nomi delle colonne</label> <input id="header" type="number" min="1" max="1048576" step="1">
+      <table><caption>Intestazione e righe vicine (fino a 24 colonne, testi abbreviati)</caption><tbody id="lines"></tbody></table>
+      <p>Percentuali, valute e notazione scientifica usano il valore salvato (ad esempio 12,5% diventa 0.125). Per i risultati delle formule il lettore segnala quando arrotonda a 15 cifre significative entro un passo di precisione.</p>
+      <p id="columns"></p>
+      <ul id="warnings"></ul>
+    </fieldset>
+    <ol id="csvHeader" hidden></ol>
+    <p>Controlla che i nomi delle colonne non contengano dati. Se confermi, il chatbot esterno potrà leggere i nomi e i tipi. I valori restano in ouf.</p>
+    <button id="send" type="submit">Carica file</button>
+    <button id="cancelRetry" type="button" hidden>Interrompi i tentativi</button>
+  </form>
   <p id="status" role="status" aria-live="polite"></p>
   <p id="result" hidden></p>
+  <button id="abandon" type="button" hidden>Annulla l’invio se non è registrato e scegli un altro file</button>
+  <p id="expiredChoice" hidden><a href="./">Carica direttamente e comunica l’Asset ID nella stessa chat</a></p>
+  <section id="isolations" hidden>
+    <h2>Righe e celle isolate</h2>
+    <p id="isolationStatus" role="status"></p>
+    <ul id="isolationList"></ul>
+    <button id="previousIssues" type="button" hidden>Precedenti</button>
+    <button id="nextIssues" type="button">Verifica le anomalie del file</button>
+  </section>
 </main>
 </body>
 </html>

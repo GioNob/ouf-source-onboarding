@@ -139,7 +139,7 @@ versionati da commit CI verde in `plan`/`--check` prima di ogni `apply`:
   `catalogue/r4a-managed-file-read-grants.json` e
   `scripts/r4a_human_grant_lifecycle.py --grants-file
   catalogue/r4a-managed-file-human-grants.json --subject-id
-  <SUBJECT_VERIFICATO>` per pianificare i quattro grant HUMAN in una sola
+  <SUBJECT_VERIFICATO> --valid-until UNTIL_REVOKED` per pianificare i quattro grant HUMAN in una sola
   draft/preview/publish add-only;
   Applicare/publish solo dopo preview esatta;
   preservare i grant esistenti. Verificare la scadenza prima del deploy.
@@ -333,6 +333,17 @@ OUF_ONBOARDING_STAGING_SECRET_KEY_FILE=/run/secrets/onboarding-minio-secret-key
 OUF_ONBOARDING_OBJECT_STORE_GATEWAY_BASE_URL=http://ouf-apisix:9080
 OUF_ONBOARDING_OBJECT_STORE_TOKEN_FILE=/run/ouf-onboarding-auth/token
 ```
+
+Tempi massimi del deposito, facoltativi (durate ISO 8601, maggiori di zero):
+
+| Variabile | Valore di serie | Che cosa limita |
+|---|---|---|
+| `OUF_ONBOARDING_STAGING_CONNECT_TIMEOUT` | `PT5S` | apertura della connessione |
+| `OUF_ONBOARDING_STAGING_IDLE_TIMEOUT` | `PT10S` | attesa senza ricevere o inviare dati |
+| `OUF_ONBOARDING_STAGING_CALL_TIMEOUT` | `PT2M` | durata dell'intera richiesta, file compreso |
+
+Allo scadere, la richiesta fallisce come ogni altro guasto del deposito e libera il
+posto di lettura. Alzare l'ultimo valore se la rete è lenta rispetto al file più grande.
 
 Montare in sola lettura i due file credenziali e la **directory**
 `/run/ouf-onboarding-auth` nel container UID/GID 10003:10003. Il refresher

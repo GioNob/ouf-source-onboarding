@@ -46,5 +46,9 @@
   {
     "grantId": "grant-semantic-search-batch-human-admin",
     "capabilityId": "ouf.semantic.search.batch"
+  },
+  {
+    "grantId": "grant-semantic-reject-human-admin",
+    "capabilityId": "ouf.semantic.reject"
   }
 ]

@@ -1,6 +1,9 @@
 package it.comune.trieste.ouf.onboarding.api;
 
 import it.comune.trieste.ouf.onboarding.application.OnboardingService;
+import it.comune.trieste.ouf.onboarding.application.PageWindow;
+import it.comune.trieste.ouf.authorization.OwnerAuthorization;
+import it.comune.trieste.ouf.authorization.ResourceContext;
 import it.comune.trieste.ouf.onboarding.application.RuntimeProjectionService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -21,7 +24,30 @@ public class OnboardingApi {
   public record CompatibilityRequest(boolean compatible,@NotBlank String detail){}
 
   @PostMapping("/sources") ResponseEntity<Map<String,Object>> createSource(@Valid @RequestBody SourceRequest r,@RequestHeader HttpHeaders h,HttpServletRequest request){var out=service.createSource(r.sourceId(),r.name(),r.sourceKind(),r.acquisitionMode(),r.owner(),r.metadata(),actors.requireHuman(request,CONFIG_WRITE),correlation(h));return ResponseEntity.created(URI.create("/api/onboarding/v1/sources/"+r.sourceId())).eTag(etag("source",out.get("lock_version"))).body(out);}
-  @GetMapping("/sources") List<Map<String,Object>> sources(@RequestParam(required=false) String after,@RequestParam(defaultValue="50") @Min(1) @Max(200) int limit){return service.sources(after,limit);}
+  @GetMapping("/sources")
+  ResponseEntity<?> sources(@RequestParam(required=false) String after,
+      @RequestParam(defaultValue="50") @Min(1) @Max(200) int limit,HttpServletRequest request) {
+    if(limit<1 || limit>200 || after!=null && after.length()>160) return ResponseEntity.badRequest().build();
+    List<Map<String,Object>> visible;
+    try {
+      var owner=OwnerAuthorization.bind(request);
+      String tenant=owner.principal().tenantId();
+      if(!owner.candidates().contains("ouf.source.list")) return ResponseEntity.status(403).build();
+      visible=PageWindow.visible(after,200,limit+1,cursor -> service.sources(cursor,200),
+          row -> (String)row.get("source_id"), row -> {
+            if(row.get("metadata") instanceof Map<?,?> metadata &&
+                (metadata.containsKey("apiTenantId") && !tenant.equals(metadata.get("apiTenantId"))
+                || metadata.containsKey("managedTenantId") && !tenant.equals(metadata.get("managedTenantId")))) return false;
+            return owner.decide("ouf.source.list",
+                new ResourceContext("source",(String)row.get("source_id"),tenant,null,Map.of())).allowed();
+          });
+    } catch(SecurityException denied) {
+      return ResponseEntity.status(403).build();
+    }
+    var page=PageWindow.of(visible,limit);
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .header("X-OUF-Has-More",Boolean.toString(page.more())).body(page.items());
+  }
   @GetMapping("/sources/{sourceId}") ResponseEntity<Map<String,Object>> source(@PathVariable String sourceId){var out=service.source(sourceId);return ResponseEntity.ok().eTag(etag("source",out.get("lock_version"))).body(out);}
   @PatchMapping("/sources/{sourceId}") ResponseEntity<Map<String,Object>> source(@PathVariable String sourceId,@RequestBody SourcePatch r,@RequestHeader(HttpHeaders.IF_MATCH) String match,@RequestHeader HttpHeaders h,HttpServletRequest request){var out=service.updateSource(sourceId,sourceLock(match),r.name(),r.owner(),r.status(),r.metadata(),actors.requireHuman(request,CONFIG_WRITE),correlation(h));return ResponseEntity.ok().eTag(etag("source",out.get("lock_version"))).body(out);}
   @PostMapping("/sources/{sourceId}/onboarding-versions") ResponseEntity<Map<String,Object>> createVersion(@PathVariable String sourceId,@RequestBody VersionRequest r,@RequestHeader HttpHeaders h,HttpServletRequest request){var out=service.createVersion(sourceId,r.configuration()==null?Map.of():r.configuration(),actors.requireHuman(request,CONFIG_WRITE),correlation(h));return ResponseEntity.created(URI.create("/api/onboarding/v1/sources/"+sourceId+"/onboarding-versions/"+out.get("onboarding_version_id"))).eTag(etag("ov",out.get("lock_version"))).body(out);}

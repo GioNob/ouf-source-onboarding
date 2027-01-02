@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.onboarding.api;
 
+import it.comune.trieste.ouf.onboarding.application.CsvResponseTime;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
@@ -36,7 +37,7 @@ public class ManagedOnboardingReviewApi {
   public ManagedOnboardingReviewApi(PermissionDelegationVerifier receipts,ManagedOnboardingReviewService reviews,ObjectMapper json){
     this.receipts=receipts;
     this.reviews=reviews;
-    this.json=json.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+    this.json=json.copy().enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
         DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
         .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS);
     for(var shape:List.of(CoercionInputShape.Integer,CoercionInputShape.Float,CoercionInputShape.Boolean))
@@ -90,10 +91,17 @@ public class ManagedOnboardingReviewApi {
   }
 
   @PostMapping("/review-prepare") public Map<String,Object> prepare(@RequestBody(required=false) byte[] raw,HttpServletRequest request){
+    var window=OwnerWindow.csv(request);
+    var proof=request.getHeader("X-OUF-Managed-File-Receipt");
+    var path=request.getRequestURI();
     var correlation=CorrelationFilter.get(request);
+    return window.call(()->prepareSigned(raw,proof,path,correlation));
+  }
+  private Map<String,Object> prepareSigned(byte[] raw,String proof,String path,String correlation) {
     byte[] body=raw==null?new byte[0]:raw;
     return invoke("prepare",correlation,()->{
-      var caller=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),ManagedOnboardingReviewService.PREPARE,body);
+      var caller=receipts.verifyManagedFile(proof,path,ManagedOnboardingReviewService.PREPARE,body);
+      CsvResponseTime.check();
       var args=arguments(body);
       requireText(args,"onboardingVersionId");
       requireText(args,"commandKey");
@@ -107,16 +115,36 @@ public class ManagedOnboardingReviewApi {
             throw new InvalidArguments("Arguments.executionProposal.limits."+key);
         }
       }
+      if(args.has("rowModelBinding")){
+        var binding=args.path("rowModelBinding");
+        if(body.length>65536 || !binding.isObject() || binding.size()!=3
+            || !binding.path("analysisId").isTextual() || !binding.path("contract").isTextual()
+            || !binding.path("batchId").isTextual())throw new InvalidArguments("Arguments.rowModelBinding");
+      }
       var command = decode(args,ManagedOnboardingReviewService.Prepare.class);
-      var result = reviews.prepare(caller.principal(),command,correlation);
+      Map<String,Object> result;
+      try { result=reviews.prepare(caller.principal(),command,correlation); }
+      catch (IllegalArgumentException invalid) {
+        if (command.rowModelBinding()!=null || "ROW_BINDING".equals(invalid.getMessage())
+            || "ROW_PROFILE_REQUIRED".equals(invalid.getMessage())) throw new InvalidArguments("Arguments.rowModelBinding");
+        throw invalid;
+      }
       return conversation == null ? result : conversation.projectReview(caller.principal(), command.sourceId(), result);
     });
   }
 
   @PostMapping("/review-read") public Map<String,Object> read(@RequestBody(required=false) byte[] raw,HttpServletRequest request){
+    var window=OwnerWindow.csv(request);
+    var proof=request.getHeader("X-OUF-Managed-File-Receipt");
+    var path=request.getRequestURI();
+    var correlation=CorrelationFilter.get(request);
+    return window.call(()->readSigned(raw,proof,path,correlation));
+  }
+  private Map<String,Object> readSigned(byte[] raw,String proof,String path,String correlation) {
     byte[] body=raw==null?new byte[0]:raw;
-    return invoke("read",CorrelationFilter.get(request),()->{
-      var caller=receipts.verifyManagedFile(request.getHeader("X-OUF-Managed-File-Receipt"),request.getRequestURI(),ManagedOnboardingReviewService.READ,body);
+    return invoke("read",correlation,()->{
+      var caller=receipts.verifyManagedFile(proof,path,ManagedOnboardingReviewService.READ,body);
+      CsvResponseTime.check();
       var args=arguments(body);
       var validator=args.path("ifObservationVersion");
       if(!validator.isMissingNode()&&(!validator.isTextual()||!validator.textValue().matches("sha256:[a-f0-9]{64}")))

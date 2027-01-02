@@ -44,16 +44,24 @@
   async function load() {
     if(!id && ['geometry','property'].includes(kind)){
       $('decision').hidden=true;
-      const response=await fetch(`/api/udp/v1/governance/${endpoint}`,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
+      const response=await ThsSession.read(`/api/udp/v1/governance/${endpoint}`,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
       if(!response.ok)throw new Error(`Coda non disponibile (${response.status}).`);
       const items=await response.json(),list=document.createElement('ul');$('context').replaceChildren(list);
       for(const item of items){const row=document.createElement('li');const link=text('a',`${item.propertyIri} · ${item.objectId}`,row);link.href=`/trusted-human/r2f?kind=${kind}&id=${encodeURIComponent(item.id)}`;list.append(row);}
+      ThsSession.turn(items.length?'contributions':'done',items.length?'Apri il collegamento al conflitto da esaminare.':null,()=>list.querySelector('a'));
       status(items.length?'Seleziona un conflitto da esaminare. La coda mostra fino a 100 conflitti autorizzati.':'Nessun conflitto aperto visibile in questa coda.');return;
     }
     if (!['geometry','property'].includes(kind) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||'')) throw new Error('Apri il collegamento di revisione associato al conflitto.');
-    const response=await fetch(url,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
+    const response=await ThsSession.read(url,{credentials:'same-origin',headers:{Accept:'application/json'},cache:'no-store'});
     if(!response.ok)throw new Error(response.status===403?'Non hai i permessi necessari per questo confronto.':`Confronto non disponibile (${response.status}).`);
-    review=await response.json();const dl=document.createElement('dl');$('context').replaceChildren(dl);
+    const fresh=await response.json();
+    const same=review && review.objectId===fresh.objectId && review.policyRef===fresh.policyRef &&
+      (review.current?.revisionId || review.currentRevision)===(fresh.current?.revisionId || fresh.currentRevision);
+    const chosen=same && $('choices').querySelector('input:checked')?.value;
+    if (!same) $('reason').value='';
+    for (const label of $('choices').querySelectorAll('label')) label.remove();
+    $('decision').hidden=false;
+    review=fresh;const dl=document.createElement('dl');$('context').replaceChildren(dl);
     for(const [label,value] of [['Oggetto',review.objectId],['Proprietà',review.propertyIri],['Policy',review.policyRef],['Stato',review.state]]){text('dt',label,dl);text('dd',value,dl);}
     const candidates=kind==='geometry'?[{...review.current,label:'Mantieni la geometria corrente'},{...review.candidate,label:'Accetta la geometria candidata'}]:review.candidates;
     let proposedCell;
@@ -67,22 +75,32 @@
       const label=document.createElement('label'),input=document.createElement('input');input.type='radio';input.name='chosen';input.required=true;input.value=c.revisionId||c.contributionId;label.append(input);text('span',` ${c.label||'Contributo '+(i+1)} · fonte ${c.sourceId}`,label);
       if(kind==='property'){json(c.value,label);if(proposedCell)input.addEventListener('change',()=>{proposedCell.textContent=c.explicitDeletion?'Cancellazione esplicita del campo':JSON.stringify(c.normalizedValue);});}
       const detail=document.createElement('details');text('summary','Provenienza e riferimenti',detail);json(c.provenance,detail);label.append(detail);$('choices').append(label);
+      if (chosen===input.value) { input.checked=true; input.dispatchEvent(new Event('change')); }
     }
     if(kind==='geometry'){draw(review.current.geometry,review.candidate.geometry);if(review.metrics){text('h2','Misure del confronto',$('context'));const metrics=document.createElement('dl');$('context').append(metrics);for(const [key,label] of [['minimum_distance_meters','Distanza minima (m)'],['current_area_m2','Area corrente (m²)'],['candidate_area_m2','Area candidata (m²)'],['topologically_equal','Equivalenza topologica']]){text('dt',label,metrics);text('dd',review.metrics[key],metrics);}}}
-    $('submit').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;$('choices').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;$('reason').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;
+    ThsSession.limit($('submit'),review.state!=='OPEN'||review.evidenceCurrent===false);$('choices').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;$('reason').disabled=review.state!=='OPEN'||review.evidenceCurrent===false;
+    ThsSession.turn(review.evidenceCurrent===false?'stale':review.state==='OPEN'?'contributions':'done',null,()=>$('choices').querySelector('input'));
     status(review.evidenceCurrent===false?'I contributi sono cambiati. Apri la revisione aggiornata prima di decidere.':review.state==='OPEN'?'Confronta i contributi, scegli quale conservare e indica il motivo.':'La revisione è già conclusa.');
   }
   $('decision').addEventListener('submit',async event=>{
-    event.preventDefault();if(!review||review.state!=='OPEN'||review.evidenceCurrent===false)return;
+    event.preventDefault();if($('submit').disabled||!review||review.state!=='OPEN'||review.evidenceCurrent===false)return;
     const chosen=new FormData($('decision')).get('chosen'),reason=$('reason').value.trim();if(!chosen||!reason)return;
-    $('submit').disabled=true;
+    ThsSession.limit($('submit'),true);
     const body=kind==='geometry'?{expectedCurrentRevision:review.current.revisionId,chosenRevision:chosen,reason}:{expectedCurrentRevision:review.currentRevision,chosenContribution:chosen,reason};
     try{
-      const response=await fetch(url+'/decisions',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-OUF-CSRF':review.csrfToken},body:JSON.stringify(body)});
+      ThsSession.turn('saving');
+      const response=await ThsSession.fetch(url+'/decisions',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-OUF-CSRF':review.csrfToken},body:JSON.stringify(body)});
+      if(!response.ok && ThsSession.temporary(response.status)) return refresh();
       if(!response.ok)throw new Error(response.status===409?'I contributi sono cambiati. Ricarica il confronto prima di decidere.':response.status===403?'Sessione o permessi non validi. Riapri la revisione.':`Decisione non registrata (${response.status}).`);
-      const result=await response.json();review.state='RESOLVED';$('choices').disabled=true;$('reason').disabled=true;status(`Decisione registrata. Riferimento: ${result.decisionId}`);
-    }catch(error){status(error.message);$('submit').disabled=false;}
+      const result=await response.json();ThsSession.turn('done');review.state='RESOLVED';$('choices').disabled=true;$('reason').disabled=true;status(`Decisione registrata. Riferimento: ${result.decisionId}`);
+    }catch(error){ThsSession.turn('unknown');status(error.message);if (['TypeError','TimeoutError','SyntaxError'].includes(error.name)) await refresh();}
   });
-  load().catch(error=>{status(error.message);$('decision').hidden=true;});
+  async function refresh(){
+    ThsSession.turn('reading');
+    try { await load(); }
+    catch(error){ThsSession.turn('unknown');status(error.message);$('decision').hidden=true;}
+  }
+  ThsSession.monitor(refresh);
+  refresh();
 })();
 

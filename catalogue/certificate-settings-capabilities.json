@@ -1,0 +1,24 @@
+[
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.certificate-settings.manage",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.certificate-settings.manage",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
+  },
+  {
+    "ownerRef": "onboarding",
+    "descriptor": {
+      "capabilityId": "ouf.certificate-settings.read",
+      "operation": "READ",
+      "requiredScope": "ouf.certificate-settings.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  }
+]

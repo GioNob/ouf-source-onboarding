@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -25,6 +27,7 @@ class SourceRevisionRuntimeTest {
   @DynamicPropertySource static void properties(DynamicPropertyRegistry r){r.add("spring.datasource.url",()->required("OUF_ONB_DB_URL"));r.add("spring.datasource.username",()->required("OUF_ONB_DB_USER"));r.add("spring.datasource.password",()->required("OUF_ONB_DB_PASSWORD"));}
   @Autowired SourceRevisionService revisions; @Autowired OnboardingService onboarding;
   @Autowired ManagedFileService files;
+  @Autowired org.springframework.context.ApplicationContext context;
   @Autowired ManagedOnboardingReviewService reviews; @Autowired CanonicalHash hashes; @Autowired JdbcClient db;
   @MockitoBean(answers=Answers.RETURNS_DEEP_STUBS) AuthorizationPolicyRegistry policy;
   private final OnboardingService.Actor human=new OnboardingService.Actor("test-human","HUMAN_USER");
@@ -183,6 +186,45 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(files.asset(ref.assetId())).containsEntry("source_id","s");
   }
 
+  @Test void anExpiredFileFreesTheActiveSourceForTheSameFileUploadedAgain(){
+    var p=principal("test-tenant",human.subject());var parent=activeCsv(p);
+    var before=onboarding.version("s",parent);
+    var ref=csv("id,amount\nr2,20\n",p.tenantId(),null,true);
+    var command=replace(parent,ref);
+    var expired=(UUID)revisions.prepare(p,command,"prepare").get("onboardingVersionId");
+    expire(ref);
+    assertThat(onboarding.version("s",parent)).isEqualTo(before);
+    assertThat(revisions.read(p,"s",expired)).containsEntry("state","REJECTED");
+    assertThat(reviews.readLatest(p,"s")).containsEntry("state","REJECTED").containsEntry("candidateDisposition","WITHDRAWN")
+        .extractingByKey("fileExpiry").asString().contains("EXPIRED","carica di nuovo il file");
+    var again=new SourceRevisionService.Prepare("s",parent,command.expectedVersion(),command.configurationHash(),
+        "after-expiry",SourceRevisionService.EFFECT,null,csv("id,amount\nr2,20\n",p.tenantId(),null,true));
+    assertThat(publish(p,revisions.prepare(p,again,"again"))).containsEntry("state","ACTIVE");
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void anExpiredFirstFileCanBeUploadedAgain(boolean submitted){
+    var p=principal("test-tenant",human.subject());var parent=draftCsv(p);
+    if(submitted)reviews.prepare(p,new ManagedOnboardingReviewService.Prepare("s",parent,1,"first",null),"c");
+    var selection=section(section(configuration(parent),"extractionProfile"),"selection");
+    expire(new SourceRevisionService.AssetRef(UUID.fromString((String)selection.get("assetId")),UUID.fromString((String)selection.get("fileProfileId"))));
+    assertThat(onboarding.version("s",parent)).containsEntry("state","REJECTED");
+    var next=revisions.prepare(p,replace(parent,csv("id,amount\nr1,10\n",p.tenantId(),null,true)),"again");
+    assertThat(publish(p,next)).containsEntry("state","ACTIVE");
+  }
+
+  /** The notice of a plain upload has run in full. There is no storage here: the removal waits for it. */
+  private void expire(SourceRevisionService.AssetRef ref){
+    db.sql("update ouf_onboarding.managed_file_asset set retention_ref='retention://managed-files/30d' where asset_id=:a").param("a",ref.assetId()).update();
+    db.sql("""
+        insert into ouf_onboarding.uploaded_file_expiry(asset_id,counted_from,state,notice_at)
+        values(:a,clock_timestamp()-interval '40 days','NOTIFIED',clock_timestamp()-interval '8 days')
+        """).param("a",ref.assetId()).update();
+    org.springframework.test.util.ReflectionTestUtils.invokeMethod(context.getBean("uploadedFileExpiryWorker"),"step");
+    assertThat(files.asset(ref.assetId())).containsEntry("status","EXPIRED");
+  }
+
   @Test void newFileAfterInitialRejectionPublishesWithFreshApproval(){
     var p=principal("test-tenant",human.subject());var parent=draftCsv(p);
     var first=reviews.prepare(p,new ManagedOnboardingReviewService.Prepare("s",parent,1,"first",null),"c");
@@ -208,8 +250,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(receipt).containsEntry("sourceId","s").containsEntry("state","IN_REVIEW")
         .containsEntry("parentVersionId",parent).containsEntry("diagnostics",List.of());
     assertThat(onboarding.version("s",parent)).isEqualTo(original);
-    var unit=files.unitView(null,ref.profileId(),p.tenantId(),p.subjectId(),"UNIT","table:0",null,null,null);
-    var pin=new SourceUnitProfiles.Reference(ref.profileId(),((Number)unit.get("profileVersion")).intValue(),"table:0",(String)unit.get("schemaHash"));
+    var pin=it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.reference(files,null,ref.profileId(),p.tenantId(),p.subjectId(),"table:0");
     var replay=new SourceRevisionService.Prepare(command.sourceId(),command.parentVersionId(),command.expectedVersion(),
         command.configurationHash(),command.commandKey(),command.publicationEffect(),null,null,command.newColumns(),command.compositions(),pin);
     assertThat(revisions.prepare(p,replay,"unit-replay")).isEqualTo(receipt);
@@ -339,7 +380,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     var parent=activeCsv(p);
     var ref=csv("id,amount,price,notes\nr1,10,15,private\n",p.tenantId(),null,true);
     var excluded=new ManagedCsvRevision.NewColumn("notes","EXCLUDE",null);
-    var mapping=new ManagedCsvRevision.Mapping("urn:price","DECIMAL_DOT_V1",rule(),"PERSONAL",List.of("s"),null);
+    var mapping=new ManagedCsvRevision.Mapping("urn:price","DECIMAL_DOT_V1",rule(),"RESTRICTED",List.of("s"),null);
     var mapped=new ManagedCsvRevision.NewColumn("price","MAP",mapping);
     var command=replace(parent,ref,List.of(excluded,mapped));
     // A string-only normalizer on a decimal must roll back just as in a property revision.
@@ -356,7 +397,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(first).containsEntry("state","IN_REVIEW");
     assertThat(card.get("newColumns")).isEqualTo(List.of(Map.of("column","notes","decision","EXCLUDE"),
         Map.of("column","price","decision","MAP","mapping",Map.of("propertyIri","urn:price","transform","DECIMAL_DOT_V1",
-            "accessLabel","PERSONAL","authorityOrder",List.of("s"),"reconciliation",rule()))));
+            "accessLabel","RESTRICTED","authorityOrder",List.of("s"),"reconciliation",rule()))));
     assertThat(revisions.prepare(p,command,"repeat")).isEqualTo(first);
     assertThat(revisions.readCommand(p,"s",parent,command.commandKey())).isEqualTo(first);
     assertThat(revisions.read(p,"s",version)).isEqualTo(first);
@@ -369,11 +410,11 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     assertThat(section(extraction,"projection")).containsEntry("FILE",List.of("id","amount","price"));
     assertThat(((List<?>)section(config,"semanticMapping").get("propertyMappings")).getLast())
         .isEqualTo(Map.of("sourceField","price","targetPropertyIri","urn:price","transform","DECIMAL_DOT_V1"));
-    assertThat(((List<?>)config.get("dataAccessPolicies")).getLast()).isEqualTo(Map.of("target","urn:price","scope","PROPERTY","label","PERSONAL"));
+    assertThat(((List<?>)config.get("dataAccessPolicies")).getLast()).isEqualTo(Map.of("target","urn:price","scope","PROPERTY","label","RESTRICTED"));
     var udp=section(section(extraction,"runtime"),"udp");
     var properties=(List<?>)section(udp,"materialization").get("properties");
     assertThat(properties.getLast()).isEqualTo(Map.of("sourceField","urn:price","propertyIri","urn:price",
-        "datatype","http://www.w3.org/2001/XMLSchema#decimal","accessLabel","PERSONAL","authorityOrder",List.of("s"),"reconciliation",rule()));
+        "datatype","http://www.w3.org/2001/XMLSchema#decimal","accessLabel","RESTRICTED","authorityOrder",List.of("s"),"reconciliation",rule()));
   }
 
   private SourceRevisionService.AssetRef csv(String content,String tenant,String source,boolean profile){
@@ -381,6 +422,7 @@ private PrincipalContext principal(String tenant,String subject){return new Prin
     UUID asset=(UUID)files.registerOwned(source,"object://fixture/"+UUID.randomUUID(),hashes.ofBytes(bytes),"text/csv",
         bytes.length,human.subject(),"retention://fixture",tenant).get("asset_id");
     UUID id=profile?(UUID)files.profile(asset,bytes,"sample://fixture").get("profile_id"):UUID.randomUUID();
+    if (profile) confirmCsv(files,asset,id,tenant,human.subject());
     return new SourceRevisionService.AssetRef(asset,id);
   }
   @SuppressWarnings("unchecked") private static Map<String,Object> section(Map<String,Object> map,String key){

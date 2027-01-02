@@ -130,5 +130,16 @@
         "HUMAN"
       ]
     }
+  },
+  {
+    "ownerRef": "semantic",
+    "descriptor": {
+      "capabilityId": "ouf.semantic.reject",
+      "operation": "COMMAND",
+      "requiredScope": "ouf.semantic.reject",
+      "allowedActors": [
+        "HUMAN"
+      ]
+    }
   }
 ]

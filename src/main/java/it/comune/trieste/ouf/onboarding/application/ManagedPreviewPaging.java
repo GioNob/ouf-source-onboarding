@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -133,6 +134,27 @@ public final class ManagedPreviewPaging {
     return page(out, schema, values, scope, layer, offset, limit, cursors.deadline());
   }
 
+  static Map<String,Object> chat(Map<String,Object> retained) {
+    return CodelistChatProjection.preview(retained);
+  }
+
+  Map<String,Object> chatProfile(Map<String,Object> retained,Map<String,Object> job,String tenant,String subject,boolean names) {
+    var envelope=new LinkedHashMap<>(retained);
+    var summary=new LinkedHashMap<>(object(retained.get("metadata")));
+    summary.remove("isolatedRows");
+    envelope.put("metadata",summary);
+    if (job!=null) for (String field:List.of("jobId","status","resultRef")) envelope.put(field,job.get(field));
+    var page=profile(envelope,null,Map.of(),tenant,subject);
+    page.put("schemaHash",chatSchemaHash(retained));
+    return CodelistChatProjection.page(page,names);
+  }
+
+  Map<String,Object> chatColumns(Map<String,Object> retained,String tenant,String subject,String layer,int offset,int limit,boolean names) {
+    var page=columns(retained,Map.of(),tenant,subject,layer,offset,limit,null);
+    page.put("schemaHash",chatSchemaHash(retained));
+    return CodelistChatProjection.page(page,names);
+  }
+
   Map<String,Object> schemaOnly(Map<String,Object> out,List<?> columns,int offset,int limit) {
     int end=Math.min(columns.size(),offset+limit);
     do {
@@ -168,6 +190,7 @@ public final class ManagedPreviewPaging {
         case "LONG" -> "integer";
         default -> type.toLowerCase(java.util.Locale.ROOT);
       });
+      if (unit.columns().get(i).containsKey("dateReader")) column.put("dateReader",unit.columns().get(i).get("dateReader"));
       column.put("distinctValues",unit.columns().get(i).get("distinctValues"));
       columns.add(column);
     }
@@ -201,7 +224,7 @@ public final class ManagedPreviewPaging {
     if (column.values() == null || position.offset() < 0 || position.offset() >= column.values().size())
       throw DistinctValuesCursors.invalid();
     if (layer != FLAT) out.put("layer", schema.layerName(layer));
-    var page = pageEnvelope(out, schema.columns(layer).size(), index);
+    var page = pageEnvelope(out, schema.columns(layer), index);
     page.add(fitValues(column, scope, position.offset(), position.expiresAt(), budget - bytes(out), true));
     return checked(out);
   }
@@ -233,7 +256,7 @@ public final class ManagedPreviewPaging {
       var minimalLayers = new ArrayList<Map<String,Object>>();
       var retainedLayers = items(metadata.get("layers"));
       for (int i = 0; i < schema.layers().size(); i++) {
-        var minimal = Map.<String,Object>of("layer", schema.layerName(i), "columns", List.of(), "columnCount", schema.columns(i).size());
+        var minimal = Map.<String,Object>of("layer", schema.layerName(i), "columns", new ColumnPage(schema.columns(i)), "columnCount", schema.columns(i).size());
         var layer = new LinkedHashMap<>(object(retainedLayers.get(i)));
         layer.putAll(minimal);
         layers.add(layer);
@@ -253,7 +276,7 @@ public final class ManagedPreviewPaging {
     int count = schema.columns(layer).size();
     if (offset < 0 || offset >= count || count > ManagedFileLimits.MAX_COLUMNS
         || limit < 1 || limit > ManagedFileLimits.COLUMN_PAGE_SIZE) throw invalidPage("Invalid retained profile or page bounds");
-    var page = pageEnvelope(out, count, offset);
+    var page = pageEnvelope(out, schema.columns(layer), offset);
     int remaining = budget - bytes(out);
     int end = offset;
     for (; end < Math.min(count, offset + limit); end++) {
@@ -275,10 +298,22 @@ public final class ManagedPreviewPaging {
     return checked(out);
   }
 
-  private static List<Map<String,Object>> pageEnvelope(Map<String,Object> out, int count, int offset) {
-    var page = new ArrayList<Map<String,Object>>();
+  // Only the page serializes. Keep header names for both passes of chat projection.
+  static final class ColumnPage extends ArrayList<Map<String,Object>> {
+    private final Set<String> names;
+    ColumnPage(List<?> columns) { names = namesOf(columns); }
+
+    static Set<String> namesOf(List<?> columns) {
+      return columns instanceof ColumnPage page ? page.names : columns.stream()
+          .map(c -> object(c).get("name")).filter(String.class::isInstance).map(String.class::cast)
+          .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+  }
+
+  private static List<Map<String,Object>> pageEnvelope(Map<String,Object> out, List<?> columns, int offset) {
+    var page = new ColumnPage(columns);
     out.put("columns", page);
-    out.put("columnCount", count);
+    out.put("columnCount", columns.size());
     out.put("offset", offset);
     // false and null reserve at least as many bytes as true and a column index (at most 1024).
     out.put("hasMore", false);
@@ -325,6 +360,19 @@ public final class ManagedPreviewPaging {
     metadata.put("distinctCount", metadata.remove("distinctValues"));
     var retained = values.getOrDefault(schema.layerName(layer), Map.of());
     return new Column(metadata, retained.get(metadata.get("name")), layer, index);
+  }
+
+  // The retained schema is also used to bind private cursors. Chat binds all
+  // pages to the same reduced schema, without counts, layer names or samples.
+  String chatSchemaHash(Map<String,Object> preview) {
+    var schema=CodelistChatProjection.page(preview,true);
+    return hashes.of(List.of(schema.get("columns"),object(schema.get("metadata")).getOrDefault("layers",List.of())));
+  }
+
+  boolean matchesSchema(Map<String,Object> preview, String expected) {
+    var columns=items(preview.get("columns"));
+    return !columns.isEmpty() && columns.size() <= ManagedFileLimits.MAX_COLUMNS
+        && chatSchemaHash(preview).equals(expected);
   }
 
   private Schema schema(Map<String,Object> preview) {

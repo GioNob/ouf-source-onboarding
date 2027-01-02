@@ -72,7 +72,7 @@ public class ResolutionThsApi {
   }
   private HttpResponse<String> send(HttpRequest.Builder builder,String access)throws Exception{
     HttpRequest request=builder.header("Authorization","Bearer "+access)
-        .header("Accept","application/json").timeout(Duration.ofSeconds(15)).build();
+        .header("Accept","application/json").timeout(OwnerWindow.udpRead()).build();
     return http.send(request,HttpResponse.BodyHandlers.ofString());
   }
   private String token(HttpServletRequest request){
@@ -88,13 +88,14 @@ public class ResolutionThsApi {
   }
   private static ResponseEntity<String> upstream(HttpResponse<String> response){
     int status=response.statusCode();
-    if(status<200||status>=500||status>=300&&status<400)
+    if(status<200||status>=300&&status<400)
       throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
         "THS_RESOLUTION_OWNER_UNAVAILABLE");
-    return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON)
-        .cacheControl(CacheControl.noStore()).body(response.body());
+    var reply=ThsRetryAfter.apply(ResponseEntity.status(status).cacheControl(CacheControl.noStore()),ThsRetryAfter.seconds(response));
+    if(status>=500) return reply.build();
+    return reply.contentType(MediaType.APPLICATION_JSON).body(response.body());
   }
-  private static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
+  static ResponseEntity<byte[]> asset(String name,MediaType type)throws IOException{
     return ResponseEntity.ok().contentType(type).cacheControl(CacheControl.noStore())
         .header("X-Content-Type-Options","nosniff").header("Referrer-Policy","no-referrer")
         .header("X-Frame-Options","DENY")

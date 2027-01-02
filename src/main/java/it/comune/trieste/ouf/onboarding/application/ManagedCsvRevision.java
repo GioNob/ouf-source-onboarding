@@ -144,7 +144,7 @@ public final class ManagedCsvRevision {
     try{ValueReader.named(m.transform()).parameters(m.transformParams(),null);}catch(ReviewValidationFailure invalid){return false;}
     try{if(!URI.create(m.propertyIri()).isAbsolute())return false;}
     catch(IllegalArgumentException e){return false;}
-    if(m.accessLabel()!=null&&!Set.of("OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED").contains(m.accessLabel()))return false;
+    if(m.accessLabel()!=null&&!"RESTRICTED".equals(m.accessLabel()))return false;
     var order=m.authorityOrder();
     return order==null||(order.size()<=32&&new HashSet<>(order).size()==order.size()
         &&order.stream().allMatch(s->s!=null&&!s.isBlank()&&s.length()<=2048));

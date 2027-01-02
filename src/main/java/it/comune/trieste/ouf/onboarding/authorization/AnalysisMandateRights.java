@@ -1,5 +1,6 @@
 package it.comune.trieste.ouf.onboarding.authorization;
 
+import it.comune.trieste.ouf.onboarding.application.RowRetry;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.*;
 import static it.comune.trieste.ouf.onboarding.authorization.AnalysisMandate.Error.*;
 
@@ -7,6 +8,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.comune.trieste.ouf.onboarding.application.Configured;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
 import java.io.ByteArrayOutputStream;
 import java.net.http.HttpClient;
@@ -26,16 +28,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLParameters;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.stereotype.Component;
 
 @Component
 @ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.enabled", havingValue = "true")
-class AnalysisMandateRights {
+@ConditionalOnProperty(name = "ouf.authorization.analysis-mandate.mode", havingValue = "EXTERNAL", matchIfMissing = true)
+class AnalysisMandateRights implements MandateAuthority, Configured.Owner {
   private final AnalysisMandateSettings settings;
   private final ObjectMapper json;
   private final CanonicalHash hashes;
-  private final HttpClient client;
+  private final Configured<HttpClient> client;
 
   AnalysisMandateRights(AnalysisMandateSettings settings, ObjectMapper json, CanonicalHash hashes,
                         SslBundles ssl) {
@@ -48,18 +52,28 @@ class AnalysisMandateRights {
         || settings.rightsSslBundle() == null || settings.rightsSslBundle().isBlank()) {
       throw new IllegalStateException("Invalid analysis mandate rights configuration");
     }
-    var bundle = ssl.getBundle(settings.rightsSslBundle());
+    // The bundle must be declared. The files it names are read at the first use.
+    ssl.getBundle(settings.rightsSslBundle());
+    this.client = Configured.once("CURRENT_RIGHTS", () -> client(ssl.getBundle(settings.rightsSslBundle())));
+    ssl.addBundleUpdateHandler(settings.rightsSslBundle(), updated -> client.invalidate());
+  }
+
+  @Override public List<Configured<?>> configured() {
+    return List.of(client);
+  }
+
+  private HttpClient client(SslBundle bundle) {
     if (bundle.getStores().getKeyStore() == null || bundle.getStores().getTrustStore() == null) {
       throw new IllegalStateException("Analysis mandate rights require client key material and trust anchors");
     }
     var tls = new SSLParameters();
     tls.setEndpointIdentificationAlgorithm("HTTPS");
-    this.client = HttpClient.newBuilder().sslContext(bundle.createSslContext()).sslParameters(tls)
+    return HttpClient.newBuilder().sslContext(bundle.createSslContext()).sslParameters(tls)
         .followRedirects(HttpClient.Redirect.NEVER)
         .connectTimeout(Duration.ofMillis(settings.clockSkewMs())).build();
   }
 
-  Evidence fetch(Binding binding, long version, long generation, String action, Admit dispatch, String bearer) {
+  public Evidence fetch(Binding binding, long version, long generation, String action, Admit dispatch, String bearer) {
     var query = new LinkedHashMap<String, Object>();
     query.put("contract", "ouf.analysis.batch.mandate.v1");
     query.put("action", action);
@@ -79,6 +93,11 @@ class AnalysisMandateRights {
     query.put("profileId", binding.profileId());
     query.put("schemaHash", binding.schemaHash());
     if (binding.unitProfileRef() != null) query.put("unitProfileRef", binding.unitProfileRef());
+    if (binding.tableDiscoveryVersion()!=null) query.put("tableDiscoveryVersion",binding.tableDiscoveryVersion());
+    if (binding.discoveryKind() != null) {
+      query.put("discoveryKind", binding.discoveryKind());
+      query.put("discoveryVersion", binding.discoveryVersion());
+    }
     query.put("commandKey", binding.commandKey());
     query.put("scope", binding.scope());
     if (dispatch != null) {
@@ -93,7 +112,7 @@ class AnalysisMandateRights {
     return evidence;
   }
 
-  Evidence fetchClock() {
+  public Evidence fetchClock() {
     var query = new LinkedHashMap<String, Object>();
     query.put("action", "clock");
     query.put("installation", settings.installation());
@@ -111,7 +130,7 @@ class AnalysisMandateRights {
 
     long started = System.nanoTime();
     var responseBody = new ByteArrayOutputStream();
-    var pending = client.sendAsync(request.build(), response -> HttpResponse.BodySubscribers.ofByteArrayConsumer(
+    var pending = KeycloakMandateIam.needed(client).sendAsync(request.build(), response -> HttpResponse.BodySubscribers.ofByteArrayConsumer(
         chunk -> chunk.ifPresent(bytes -> {
           require(responseBody.size() + bytes.length <= 16_384, RIGHTS_EVIDENCE_INVALID);
           responseBody.writeBytes(bytes);
@@ -125,10 +144,7 @@ class AnalysisMandateRights {
       throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
     } catch (ExecutionException e) {
       if (e.getCause() instanceof Failure failure) throw failure;
-      if (e.getCause() instanceof java.net.http.HttpTimeoutException
-          || e.getCause() instanceof java.net.ConnectException
-          || e.getCause() instanceof java.net.SocketException
-          || e.getCause() instanceof java.io.EOFException) throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
+      if (RowRetry.interruptedTransport(e)) throw new Failure(CURRENT_RIGHTS_UNAVAILABLE);
       throw new Failure(RIGHTS_EVIDENCE_INVALID);
     } catch (TimeoutException e) {
       pending.cancel(true);
@@ -136,7 +152,7 @@ class AnalysisMandateRights {
     }
     long received = System.nanoTime();
     if (response.statusCode() == 401 && bearer != null) throw new Failure(HUMAN_AUTHENTICATION_REQUIRED);
-    if (List.of(429, 502, 503, 504).contains(response.statusCode())) {
+    if (RowRetry.temporary(response.statusCode())) {
       throw new Failure(CURRENT_RIGHTS_UNAVAILABLE, response.headers().firstValue("Retry-After")
           .filter(AnalysisMandateRights::validRetryAfter).orElse(null));
     }
@@ -158,7 +174,7 @@ class AnalysisMandateRights {
     return new Evidence(value, observed, until, started, received);
   }
 
-  private static boolean validRetryAfter(String value) {
+  static boolean validRetryAfter(String value) {
     if (value.matches("[0-9]{1,10}")) return true;
     if (value.length() > 40) return false;
     try {
@@ -177,7 +193,7 @@ class AnalysisMandateRights {
 
   static String text(JsonNode value, String field) { return value.path(field).textValue(); }
 
-  static Snapshot snapshot(Evidence proof, CanonicalHash hashes) {
+  static Snapshot snapshot(Evidence proof, CanonicalHash hashes, List<String> operations) {
     var value = proof.value();
     require(value.path("active").booleanValue(), PRINCIPAL_INACTIVE);
     require(value.path("allowed").booleanValue(), CURRENT_RIGHTS_DENIED);
@@ -194,8 +210,8 @@ class AnalysisMandateRights {
     var scopes = scopeText.isBlank() ? List.<String>of() : List.of(scopeText.trim().split(" +"));
     var grantNodes = value.path("grants");
     var grants = new LinkedHashMap<String, String>();
-    require(grantNodes.isObject() && grantNodes.size() == OPERATIONS.size(), RIGHTS_EVIDENCE_INVALID);
-    for (String operation : OPERATIONS) {
+    require(grantNodes.isObject() && grantNodes.size() == operations.size(), RIGHTS_EVIDENCE_INVALID);
+    for (String operation : operations) {
       String grant = text(grantNodes, operation);
       require(hash(grant), RIGHTS_EVIDENCE_INVALID);
       grants.put(operation, grant);
@@ -204,14 +220,14 @@ class AnalysisMandateRights {
         && validScopes(scopes) && validTokens(roles), RIGHTS_EVIDENCE_INVALID);
     String rightsHash = hashes.of(Map.of("acr", acr, "grants", grants, "scope", sorted(scopes),
         "roles", sorted(roles))).substring(7);
-    return new Snapshot(epoch, bundleHash, rightsHash, sorted(scopes), decisionRef, acr, sorted(roles));
+    return new Snapshot(epoch, bundleHash, rightsHash, sorted(scopes), decisionRef, acr, sorted(roles), proof.validUntilMs());
   }
 
   record Snapshot(String policyEpoch, String policyBundleHash, String rightsHash, List<String> scope,
-                  String decisionRef, String acr, List<String> roles) {}
+                  String decisionRef, String acr, List<String> roles, long validUntilMs) {}
 
-  record Evidence(JsonNode value, long observedAtMs, long validUntilMs, long started, long received) {
-    long check(Long dbNow, long skewMs) {
+  record Evidence(JsonNode value, long observedAtMs, long validUntilMs, long started, long received) implements TimedEvidence {
+    public long check(Long dbNow, long skewMs) {
       long tick = System.nanoTime();
       long elapsed = TimeUnit.NANOSECONDS.toMillis(tick - started);
       require(tick - received >= 0 && received - started >= 0

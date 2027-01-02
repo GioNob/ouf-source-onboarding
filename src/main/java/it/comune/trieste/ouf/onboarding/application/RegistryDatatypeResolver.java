@@ -39,7 +39,7 @@ final class RegistryDatatypeResolver implements DatatypeResolver {
   private static RestClient.Builder transport(){
     var http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
     var factory=new JdkClientHttpRequestFactory(http);
-    factory.setReadTimeout(Duration.ofSeconds(5));
+    factory.setReadTimeout(Duration.ofSeconds(15));
     return RestClient.builder().requestFactory(factory);
   }
   static String path(String id,String revision,String set){
@@ -55,8 +55,8 @@ final class RegistryDatatypeResolver implements DatatypeResolver {
       if(token.isEmpty()||token.length()>16384||token.chars().anyMatch(Character::isWhitespace))throw unresolved();
       return client.get().uri(gateway.resolve(path(id,revision,set))).headers(h->h.setBearerAuth(token)).exchange((request,response)->{
         int status=response.getStatusCode().value();
-        if(Set.of(408,429,502,503,504).contains(status)){
-          int retryAfter=ManagedActivationCoordinator.retryAfter(Objects.toString(response.getHeaders().getFirst("Retry-After"),""));
+        if(RowRetry.temporary(status)){
+          int retryAfter=RowRetry.hint(response.getHeaders().getOrEmpty("Retry-After"));
           throw unavailable(retryAfter);
         }
         if(status!=200)throw unresolved();
@@ -69,9 +69,7 @@ final class RegistryDatatypeResolver implements DatatypeResolver {
         catch(JsonProcessingException malformed){throw unresolved();}
       });
     }catch(ResourceAccessException failure){
-      for(Throwable cause=failure;cause!=null;cause=cause.getCause())
-        if(cause instanceof ConnectException || cause instanceof SocketTimeoutException
-            || cause instanceof java.net.http.HttpTimeoutException)throw unavailable(0);
+      if(RowRetry.interruptedTransport(failure))throw unavailable(0);
       throw unresolved();
     }catch(RestClientException|IllegalArgumentException failure){throw unresolved();}
   }

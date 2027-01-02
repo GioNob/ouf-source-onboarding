@@ -8,11 +8,19 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled download stops after a minute, then checkout tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  java21-postgresql17:
+  surefire:
     runs-on: ubuntu-24.04
-    # The pinned Ingestion rebuild has its own 15-minute budget.
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     services:
       postgres:
         image: postgres:17-alpine
@@ -52,6 +60,126 @@ jobs:
       - run: pip install -r .pairwise/permission-gateway/requirements-dev.txt
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '21'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Verify shared codelist exchanges and THS public preview
+        if: matrix.part == 1
+        run: |
+          node contracts/ouf.codelist-exchange.v1/verify.mjs
+          node contracts/ouf.codelist-exchange.v3/verify.mjs
+          node --test tests/browser/open-data.test.cjs
+      - name: Verify Surefire partition
+        run: python -B tests/test_surefire_shards.py
+      - uses: actions/cache/restore@v4
+        id: maven-cache
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-${{ hashFiles('**/pom.xml') }}-
+            ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
+      - name: Drop cached Maven resolution failures
+        run: find ~/.m2/repository -name '*.lastUpdated' -delete 2>/dev/null || true
+      - name: Run Surefire shard
+        run: |
+          bash scripts/install-authorization-sdk.sh -DskipTests
+          classes=$(python -B scripts/ci/surefire_shards.py ${{ matrix.part }})
+          export OUF_GATEWAY_PAIRWISE_ROOT="$PWD/.pairwise/permission-gateway"
+          # Central v2 (predecessor builds): the default 30s of retry waits exhausted on HTTP 429.
+          # Five retries with a 25s base and up to 20% jitter, within the existing build deadline.
+          central_retry_interval=$((25000 + RANDOM % 5001))
+          timeout --signal=TERM --kill-after=30s 38m bash scripts/ci/package-container.sh \
+            -Daether.connector.http.retryHandler.count.central=5 \
+            "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
+            -Daether.connector.http.retryHandler.intervalMax.central=300000 \
+            clean test "-Dtest=${classes:?}" -Dsurefire.failIfNoSpecifiedTests=true
+      - name: Verify CSV version and THS tests ran without skips
+        run: |
+          python -B - "${{ matrix.part }}" <<'PY'
+          from pathlib import Path
+          import sys
+          import xml.etree.ElementTree as ET
+          from scripts.ci.surefire_shards import shards
+          parts = shards(Path("src/test/java"))
+          for name in ("RowCsvHumanTest", "RowCsvVersionThsApiTest", "RowCsvComparisonTest", "RowCsvUpdateTest", "RowCsvVersionTest",
+                       "OpenDataObjectsTest", "OpenDataRuleTest", "OpenDataWireTest", "MeaningMetadataTest",
+                       "RowModelApiTest", "RowCsvBoundaryTest",
+                       "ReferenceBindingTest", "ReferenceReviewTest", "ReferenceDoubtsTest", "ReferenceThsApiTest", "ReferencePostgresTest"):
+              [(part, cls)] = [(i, c) for i, group in enumerate(parts, 1) for c in group if c.endswith("." + name)]
+              if part == int(sys.argv[1]):
+                  suite = ET.parse(f"target/surefire-reports/TEST-{cls}.xml").getroot()
+                  assert int(suite.attrib["tests"]) > 0 and int(suite.attrib["skipped"]) == 0, name
+                  print(name, suite.attrib["tests"])
+          if int(sys.argv[1]) == 1:
+              cls = "it.comune.trieste.ouf.onboarding.application.RowCsvPersistenceTest"
+              suite = ET.parse(f"target/surefire-reports/TEST-{cls}.xml").getroot()
+              for case in ("verifiedMeaningFollowsTheActiveReviewAndMandate", "publicAddressRequiresViewedCurrentDistribution"):
+                  [result] = [test for test in suite.findall("testcase") if test.get("name") == case]
+                  assert result.find("skipped") is None, case
+          PY
+      - name: Transfer reports and fixtures to the packaging job
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onboarding-surefire-${{ matrix.part }}
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            target/surefire-reports/
+            target/native-publications.json
+            target/native-reader-opening.json
+            target/source-api-next-steps.json
+            target/source-api-error-steps.json
+            target/collection-predecessor.json
+
+  java21-postgresql17:
+    needs: surefire
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    # The pinned Ingestion rebuild has its own 15-minute budget.
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ouf_onboarding
+          POSTGRES_USER: ouf_onboarding
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ouf_onboarding -d ouf_onboarding"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      OUF_ONB_DB_URL: jdbc:postgresql://127.0.0.1:5432/ouf_onboarding
+      OUF_ONB_DB_USER: ouf_onboarding
+      OUF_ONB_DB_PASSWORD: ci-only-password
+      INGESTION_PREDECESSOR_COMMIT: c91d215202dcfb15ba6688bad912f1e37fb91d0a
+      # The job deadline stops long Retry-After waits before Resolver 2 can retry early.
+      MAVEN_OPTS: >-
+        -Dmaven.wagon.http.connectionTimeout=10000 -Dmaven.wagon.http.readTimeout=30000 -Djava.net.preferIPv4Stack=true
+        -Daether.transport.http.retryHandler.count=5
+        -Daether.transport.http.retryHandler.interval=5000
+        -Daether.transport.http.retryHandler.intervalMax=1800000
+        -Daether.transport.http.retryHandler.serviceUnavailable=429,502,503,504
+        -Daether.connector.http.retryHandler.count=5
+        -Daether.connector.http.retryHandler.interval=5000
+        -Daether.connector.http.retryHandler.intervalMax=1800000
+        -Daether.connector.http.retryHandler.serviceUnavailable=429,503
+    steps:
+      - name: Require all Surefire shards to pass
+        run: test '${{ needs.surefire.result }}' = success
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: GioNob/ouf-api-gateway
+          ref: c22fbf7f5593f612aba7e318797c9459d0b871a7
+          path: .pairwise/permission-gateway
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: pip install -r .pairwise/permission-gateway/requirements-dev.txt
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
       - name: Verify frozen rc3 contract pin
         run: sh scripts/verify-contract-freeze.sh
       - name: Verify predecessor publication and retrieval offline
@@ -76,7 +204,7 @@ jobs:
       - name: Verify Onboarding staged rollout failure recovery
         run: python -m unittest tests.test_r4a_onboarding_rollout tests.test_r4a_onboarding_failed_rollout_reconcile
       - name: Verify the managed file execution proposal JSON contract
-        run: python -m unittest tests.test_managed_file_execution_proposal_schema
+        run: python -m unittest tests.test_managed_file_execution_proposal_schema tests.test_codelist_doubts_contract tests.test_row_control_routes
       - uses: actions/cache/restore@v4
         id: maven-cache
         with:
@@ -87,7 +215,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-maven-module-ci-
       - name: Drop cached Maven resolution failures
         run: find ~/.m2/repository -name '*.lastUpdated' -delete 2>/dev/null || true
-      - name: Compile, test and package
+      - name: Compile and package
         run: |
           bash scripts/install-authorization-sdk.sh
           export OUF_GATEWAY_PAIRWISE_ROOT="$PWD/.pairwise/permission-gateway"
@@ -98,7 +226,16 @@ jobs:
             -Daether.connector.http.retryHandler.count.central=5 \
             "-Daether.connector.http.retryHandler.interval.central=$central_retry_interval" \
             -Daether.connector.http.retryHandler.intervalMax.central=300000 \
-            clean verify
+            -DskipTests clean verify
+      # clean removes target, so restore the test outputs only after packaging.
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          pattern: onboarding-surefire-*
+          merge-multiple: true
+          path: target
+      - name: Verify native API and CSV publications against the exchange contract
+        run: node tests/codelist-onboarding.mjs --compiled
       - uses: actions/checkout@v4
         with:
           repository: GioNob/ouf-ingestion-runtime
@@ -145,6 +282,12 @@ jobs:
             -t ouf-source-onboarding:${{ github.sha }} .
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{.Config.User}}')" = "10003:10003"
           test "$(docker image inspect ouf-source-onboarding:${{ github.sha }} --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "${{ github.sha }}"
+      - name: Verify runtime resources in the final image
+        run: |
+          container=$(docker create --pull=never ouf-source-onboarding:${{ github.sha }})
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/app/application.jar" target/image-application.jar
+          java tests/ImageResources.java target/image-application.jar
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() && steps.maven-cache.outcome == 'success' && steps.maven-cache.outputs.cache-hit != 'true' }}
         with:

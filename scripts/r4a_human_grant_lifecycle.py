@@ -2,9 +2,9 @@
 """Governed add-only lifecycle for one named HUMAN grant in OUF Authorization."""
 from __future__ import annotations
 
+from r4a_permission_validity import validity
 import argparse
 import base64
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -47,10 +47,7 @@ def grant(subject_id, valid_from, valid_until, grant_id=GRANT_ID, capability=CAP
         raise ValueError("INVALID_SUBJECT_ID")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", grant_id) or not re.fullmatch(r"[A-Za-z0-9._-]+", capability):
         raise ValueError("INVALID_GRANT_OR_CAPABILITY")
-    start = datetime.fromisoformat(valid_from.replace("Z", "+00:00"))
-    end = datetime.fromisoformat(valid_until.replace("Z", "+00:00"))
-    if start.tzinfo is None or end.tzinfo is None or not start < end:
-        raise ValueError("INVALID_VALIDITY")
+    validity(valid_from, valid_until)
     return {
         "grantId": grant_id, "capabilityId": capability, "tenantId": "ouf-lab",
         "subjectId": subject_id, "servicePrincipalId": None, "organizationId": None,
@@ -102,7 +99,7 @@ def main():
     parser.add_argument("--capability", default=CAPABILITY)
     parser.add_argument("--grants-file", type=Path, help="JSON list of grantId/capabilityId pairs")
     parser.add_argument("--valid-from", default="2026-09-25T00:00:00Z")
-    parser.add_argument("--valid-until", default="2026-10-25T00:00:00Z")
+    parser.add_argument("--valid-until", required=True)
     parser.add_argument("--state-file", type=Path)
     parser.add_argument("--confirm-publish", action="store_true")
     args = parser.parse_args()

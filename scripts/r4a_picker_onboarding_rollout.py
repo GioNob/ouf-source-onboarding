@@ -114,7 +114,7 @@ def scopes_from_ths_config(contents: str) -> tuple[str, list[str]]:
 def picker_overlay(scopes: list[str]) -> str:
     requested = [*scopes, *([UPLOAD] if UPLOAD not in scopes else [])]
     return json.dumps({
-        'ouf': {'managed-file-picker': {'gateway-upload-url': UPLOAD_URL}},
+        'ouf': {'managed-file-picker': {'gateway-upload-url': UPLOAD_URL, 'internal-network': True}},
         'spring': {'security': {'oauth2': {'client': {'registration': {
             'ouf-ths': {'scope': requested},
         }}}}},

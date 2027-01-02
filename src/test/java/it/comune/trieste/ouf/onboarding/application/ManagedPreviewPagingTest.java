@@ -29,6 +29,37 @@ class ManagedPreviewPagingTest {
   private final ObjectMapper json = new ObjectMapper();
   private final byte[] testKey = new byte[32];
 
+  @Test void isolatedRowsDoNotConsumePreviewBudget() throws Exception {
+    var bytes=("a,b\n1,2\n"+"3\n".repeat(400)+"4,5\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var profile=new CsvFormatAdapter().profile(bytes);
+    var data=preview(List.of("a","b"));
+    data.put("metadata",profile.metadata());
+    var result=body(paging(8192,NOW).profile(data,null,Map.of(),TENANT,SUBJECT),8192);
+    assertThat(result.path("columns").size()).isEqualTo(2);
+    assertThat(profile.metadata()).containsEntry("isolatedCount",400).doesNotContainKey("isolatedRows");
+    var job=Map.<String,Object>of("jobId",UUID.randomUUID(),"status","SUCCEEDED","resultRef",data.get("profileId"));
+    assertThat(body(paging(8192,NOW).chatProfile(data,job,TENANT,SUBJECT,true),8192).path("columns").size()).isEqualTo(2);
+    var large=new CsvFormatAdapter(new CsvLimits(50000,1000000,200000));
+    var bigger=large.profile(("a,b\n1,2\n"+"3\n".repeat(40000)+"4,5\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    assertThat(bigger.isolations()).hasSize(40000);
+    assertThat(bigger.isolations().getLast().row()).isEqualTo(40002L);
+    assertThat(json.writeValueAsBytes(bigger.metadata()).length).isLessThan(512);
+    assertThat(json.writeValueAsBytes(bigger).length).isLessThan(8192);
+  }
+
+  @Test void mandateChecksTheEntirePublicSchemaEvenForASingleColumnPage() {
+    var paging = paging(DEFAULT_BUDGET, NOW);
+    var preview = preview(List.of("first","second"));
+    var page = paging.chatColumns(preview,TENANT,SUBJECT,null,0,1,true);
+    String hash = (String)page.get("schemaHash");
+    assertThat(paging.matchesSchema(preview,hash)).isTrue();
+    assertThat(paging.matchesSchema(preview(List.of("first","different")),hash)).isFalse();
+    var internal=paging.columns(preview,Map.of(),TENANT,SUBJECT,null,0,1,null);
+    assertThat(paging.matchesSchema(preview,(String)internal.get("schemaHash"))).isFalse();
+    assertThat(paging.chatColumns(preview,TENANT,SUBJECT,null,1,1,true)).containsEntry("schemaHash",hash);
+    assertThat(paging.chatColumns(preview,TENANT,SUBJECT,null,0,1,false)).doesNotContainKey("schemaHash");
+  }
+
   @Test void d084_40f_01_escapedUtf8ProfileAndSingleColumnPagesPreserveAllValues() throws Exception {
     assertThat(LARGE_VALUES).hasSize(2000).allSatisfy(value -> assertThat(value.codePointCount(0, value.length())).isEqualTo(128));
     assertThat(json.writeValueAsBytes(LARGE_VALUES).length).isGreaterThan(1_048_576);
@@ -211,7 +242,10 @@ class ManagedPreviewPagingTest {
   @Test void f1_01_csvProfileAndColumnsFingerprints() {
     var raw = new ManagedFileProfiler().profile("id;email\n1;a@example.test\n2;\n".getBytes(java.nio.charset.StandardCharsets.UTF_8), "text/csv");
     var hashes = new CanonicalHash(json);
-    assertThat(hashes.of(json.convertValue(raw, Map.class))).isEqualTo("sha256:6794ebaf11a479b52fc0607d280f6329788d34bb693ce96790a2e1fb5c1ed30c");
+    var document=json.convertValue(raw,Map.class);
+    assertThat(hashes.of(document)).isEqualTo("sha256:94f02e23e4e2f3c5ff4f5e1de4b7e438aa9419713423e0ed2306863b372f0543");
+    assertThat(((Map<?,?>)document.get("metadata")).remove("textKeys")).isEqualTo(List.of("COMPLETE_UNIQUE","MISSING"));
+    assertThat(hashes.of(document)).isEqualTo("sha256:6794ebaf11a479b52fc0607d280f6329788d34bb693ce96790a2e1fb5c1ed30c");
     var preview = new LinkedHashMap<String,Object>();
     preview.put("assetId", UUID.fromString("00000000-0000-4000-8000-000000000001"));
     preview.put("profileId", UUID.fromString("00000000-0000-4000-8000-000000000002"));

@@ -2,3 +2,5 @@ target/
 .idea/
 *.iml
 evidence/runtime/
+# Estratti da sqlite-jdbc durante le prove
+sqlite-*-sqlitejdbc.dll*

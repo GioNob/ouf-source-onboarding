@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Anticipo inferiore alla durata, durata entro il limite della CA. Liste crescenti, ultimo avviso almeno a 7 giorni. Frequenza multipla di 15 minuti.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "ouf.certificate-settings.v1"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "date": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "defaults": {
+      "$ref": "#/$defs/values"
+    },
+    "rows": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/values"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "author",
+    "date",
+    "defaults",
+    "rows"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "values": {
+      "type": "object",
+      "properties": {
+        "hourUTC": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23,
+          "default": 0
+        },
+        "frequencyMinutes": {
+          "type": "integer",
+          "minimum": 15,
+          "maximum": 1440,
+          "multipleOf": 15,
+          "default": 60
+        },
+        "windowStartUTC": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23,
+          "default": 0
+        },
+        "windowHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24,
+          "default": 24
+        },
+        "days": {
+          "type": "integer",
+          "minimum": 14,
+          "maximum": 90,
+          "default": 90
+        },
+        "advance": {
+          "type": "integer",
+          "minimum": 7,
+          "maximum": 89,
+          "default": 30
+        },
+        "alerts": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "minItems": 2,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "default": [
+            7,
+            14,
+            30,
+            60
+          ]
+        },
+        "retryMinutes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 15,
+            "maximum": 360
+          },
+          "minItems": 2,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "default": [
+            15,
+            30,
+            60,
+            120,
+            240
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+}

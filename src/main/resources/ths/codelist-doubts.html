@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Valori da decidere</title>
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review.js"></script>
+</head>
+<body>
+<main>
+  <h1 id="title" tabindex="-1">Valori da decidere</h1>
+  <p>Questi valori non corrispondono con certezza a una voce dei vocabolari. I dati sono già caricati e il valore originale resta sempre conservato.
+    Scegli la voce giusta oppure «Nessuna di queste». Se non scegli, il valore resta in attesa, senza scadenza.</p>
+  <p id="status" role="status" aria-live="polite">Caricamento in corso…</p>
+  <p><strong id="place"></strong> <span id="later"></span></p>
+  <ol id="items"></ol>
+  <div id="actions" hidden>
+    <button type="button" id="stop">Approva questa pagina e continua un'altra volta</button>
+    <button type="button" id="next">Approva questa pagina e vai alla prossima</button>
+  </div>
+  <noscript>Attiva JavaScript per decidere questi valori.</noscript>
+</main>
+</body>
+</html>

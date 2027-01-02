@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Collegamenti da verificare</title>
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review.js"></script>
+</head>
+<body>
+<main>
+  <h1 id="title" tabindex="-1">Collegamenti da verificare</h1>
+  <p>Il sistema ha trovato riferimenti per cui non può scegliere una voce con certezza. Le righe sono già caricate.</p>
+  <p><strong>Tocca a te.</strong> Controlla il valore originale e le alternative. Quando confermi, la scelta vale per tutte le righe del gruppo che hai esaminato. Le righe arrivate dopo restano fuori dalla scelta.</p>
+  <p>Puoi lasciare un gruppo in attesa. I valori originali restano invariati. L’elenco dura 15 minuti.</p>
+  <p id="status" role="status" aria-live="polite">Il sistema sta preparando l’elenco.</p>
+  <a href="./">Apri un nuovo elenco</a>
+  <ol id="items"></ol>
+  <div id="actions"></div>
+  <noscript>Attiva JavaScript per verificare i collegamenti.</noscript>
+</main>
+</body>
+</html>

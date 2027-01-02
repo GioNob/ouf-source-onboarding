@@ -1,5 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
+import static it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv;
+
 import static org.assertj.core.api.Assertions.*;
 import it.comune.trieste.ouf.onboarding.application.*;
 import it.comune.trieste.ouf.onboarding.domain.CanonicalHash;
@@ -31,21 +33,53 @@ class ManagedFileRecoveryRuntimeTest {
     assertThatThrownBy(()->files.ownedAssets("tenant-a","alice",2,foreign)).hasMessageContaining("not proven");
     assertThatThrownBy(()->files.ownedAssets("tenant-a","alice",51,null)).hasMessageContaining("Bounded");
   }
+  @SuppressWarnings("unchecked") @Test void theFileNameIsShownOnlyInsideItsOwnTenant(){
+    UUID a=(UUID)files.registerOwned(null,"object://fixture/recovery/"+UUID.randomUUID(),hashes.ofBytes(csv),"text/csv",csv.length,"alice","retention://fixture","tenant-a","Mercati 2026.csv").get("asset_id");
+    UUID unnamed=(UUID)files.registerOwned(null,"object://fixture/recovery/"+UUID.randomUUID(),hashes.ofBytes(csv),"text/csv",csv.length,"alice","retention://fixture","tenant-a").get("asset_id");
+    for(var entry:Map.of("csv-named",a,"csv-unnamed",unnamed).entrySet()){
+      db.sql("insert into ouf_onboarding.source(source_id,name,source_kind,acquisition_mode,status,owner_ref,metadata) values(:s,:s,'INTERNAL_MANAGED','MANAGED','REGISTERED','alice','{}')").param("s",entry.getKey()).update();
+      db.sql("update ouf_onboarding.managed_file_asset set source_id=:s where asset_id=:a").param("s",entry.getKey()).param("a",entry.getValue()).update();
+    }
+    var asked=Set.of("csv-named","csv-unnamed","csv-unknown");
+    assertThat(files.fileNames("tenant-a",asked)).isEqualTo(Map.of("csv-named","Mercati 2026.csv"));
+    assertThat(files.fileNames("tenant-b",asked)).isEmpty();
+    assertThat(files.fileNames("tenant-a",Set.of())).isEmpty();
+    var items=(List<Map<String,Object>>)files.ownedAssets("tenant-a","alice",10,null).get("items");
+    assertThat(items).extracting(i->i.get("assetId")).containsExactlyInAnyOrder(a,unnamed);
+    assertThat(items).allSatisfy(item->{
+      assertThat(item).doesNotContainKeys("workLabel","displayName","sizeBytes").containsEntry("mediaType","text/csv");
+      assertThat(java.time.Instant.parse((String)item.get("uploadedAt"))).isNotNull();
+    });
+    assertThat(items.toString()).doesNotContain("Mercati 2026.csv");
+  }
+  @Test void legacyReceiptsDoNotProvideAnExplicitTenantForHeaderConfirmation(){
+    UUID asset=asset("alice");
+    proof(asset,"tenant-a","alice");
+    proof(asset,"tenant-b","alice");
+    UUID profile=(UUID)files.profile(asset,csv,"object://fixture/recovery/legacy").get("profile_id");
+    for (String tenant:List.of("tenant-a","tenant-b")) {
+      assertThatThrownBy(()->files.csvHeader(asset,profile,tenant,"alice")).isInstanceOf(it.comune.trieste.ouf.onboarding.domain.DomainFailure.class);
+      assertThat(files.previewProfile(asset,profile,tenant,"alice")).containsEntry("headerConfirmationRequired",true).doesNotContainKey("schemaHash");
+    }
+  }
   @SuppressWarnings("unchecked") @Test void nativeDraftRecordsAuthenticatedTenantAndCrossTenantRetryCannotReuseIt(){
-    UUID asset=asset("alice");proof(asset,"tenant-a","alice");proof(asset,"tenant-b","alice");
+    UUID asset=(UUID)files.registerOwned(null,"object://fixture/recovery/"+UUID.randomUUID(),hashes.ofBytes(csv),
+        "text/csv",csv.length,"alice","retention://fixture","tenant-a").get("asset_id");
+    proof(asset,"tenant-a","alice");proof(asset,"tenant-b","alice");
     UUID profile=(UUID)files.profile(asset,csv,"object://fixture/recovery/sample").get("profile_id");String source="recovery-source";
+    confirmCsv(files,asset,profile,"tenant-a","alice");
     var fields=List.of(new ManagedFileService.FieldDecision("id","INCLUDE","RESTRICTED","urn:fixture:id","IDENTITY",null,null,null),new ManagedFileService.FieldDecision("label","INCLUDE","RESTRICTED","urn:fixture:label","IDENTITY",null,null,null));
     var actor=new OnboardingService.Actor("alice","HUMAN_USER");
     var draft=files.onboardIdempotent(asset,profile,source,"Recovery","Fixture","urn:fixture:Thing",List.of("fixture@1"),List.of("id"),fields,null,actor,"c","draft-one","tenant-a");
     assertThat((Map<String,Object>)onboarding.source(source).get("metadata")).containsEntry("managedTenantId","tenant-a");
     assertThat(files.onboardIdempotent(asset,profile,source,"Recovery","Fixture","urn:fixture:Thing",List.of("fixture@1"),List.of("id"),fields,null,actor,"c","draft-one","tenant-a")).isEqualTo(draft);
-    assertThatThrownBy(()->files.onboardIdempotent(asset,profile,source,"Recovery","Fixture","urn:fixture:Thing",List.of("fixture@1"),List.of("id"),fields,null,actor,"c","draft-one","tenant-b")).hasMessageContaining("different onboarding arguments");
+    assertThatThrownBy(()->files.onboardIdempotent(asset,profile,source,"Recovery","Fixture","urn:fixture:Thing",List.of("fixture@1"),List.of("id"),fields,null,actor,"c","draft-one","tenant-b")).hasMessageContaining("scope");
     var category=Map.<String,Object>of("schemeIri","urn:example:scheme","conceptIri","urn:example:concept");
     assertThatThrownBy(()->files.onboardIdempotent(asset,profile,source,"Recovery","Fixture","urn:fixture:Thing",
         List.of("fixture@1"),List.of("id"),fields,null,actor,"c","draft-one","tenant-a",category))
         .hasMessageContaining("different onboarding arguments");
     var a=(List<Map<String,Object>>)files.ownedAssets("tenant-a","alice",20,null).get("items");assertThat(a.getFirst()).containsEntry("sourceId",source).containsEntry("profileId",profile);
-    var b=(List<Map<String,Object>>)files.ownedAssets("tenant-b","alice",20,null).get("items");assertThat(b.getFirst()).doesNotContainKey("sourceId");
+    var b=(List<Map<String,Object>>)files.ownedAssets("tenant-b","alice",20,null).get("items");assertThat(b).isEmpty();
     assertThat(db.sql("select count(*) from ouf_onboarding.onboarding_version where source_id=:s").param("s",source).query(Long.class).single()).isOne();
   }
   @SuppressWarnings("unchecked") @Test void failedAndRunningJobsAreDiscoverableWithoutNewJobOrPrivateDetails(){
@@ -56,7 +90,7 @@ class ManagedFileRecoveryRuntimeTest {
     for(int chat=0;chat<2;chat++){
       var page=files.ownedAssets("tenant-a","alice",10,null);
       var item=((List<Map<String,Object>>)page.get("items")).getFirst();
-      assertThat((String)item.get("workLabel")).startsWith("CSV · ");
+      assertThat(item).containsEntry("mediaType","text/csv").doesNotContainKeys("workLabel","sizeBytes");
       assertThat((Map<String,Object>)item.get("profileJob")).containsEntry("jobId",job).containsEntry("status","FAILED").containsEntry("errorCode","ONB_FILE_PROFILE_FAILED").doesNotContainKeys("last_error","lastError","idempotencyKey","claimedBy");
       assertThat(page.toString()).doesNotContain("PRIVATE_CREDENTIAL_AND_OBJECT_PATH","object://");
     }

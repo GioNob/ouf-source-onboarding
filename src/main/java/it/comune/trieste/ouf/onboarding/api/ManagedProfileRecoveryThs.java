@@ -54,24 +54,27 @@ public class ManagedProfileRecoveryThs {
   @PostMapping("/api/{assetId}/{jobId}/{action:budget|resume|cancel|ownership}") public ResponseEntity<String> action(@PathVariable UUID assetId,@PathVariable UUID jobId,@PathVariable String action,@RequestBody byte[] body,HttpServletRequest r)throws Exception{
     String access=token(r);if(body.length>4096)throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,"THS_PROFILE_BODY_LIMIT");
     var d=json.readTree(body);if(d==null||!d.isObject())throw invalid();
-    Set<String> fields=switch(action){case "budget"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","reviewHash","commandKey","reason","maximumAttempts","maximumElapsedSeconds");case "ownership"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","reviewHash","commandKey","reason","confirmed");case "resume"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","sessionId");case "cancel"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","commandKey","reason");default->throw invalid();};
+    Set<String> fields=switch(action){case "budget"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","reviewHash","commandKey","reason","profile","startWithinSeconds");case "ownership"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","reviewHash","commandKey","reason","confirmed");case "resume"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","sessionId");case "cancel"->Set.of("expectedVersion","expectedGeneration","inputBindingHash","commandKey","reason");default->throw invalid();};
     var actual=new HashSet<String>();d.fieldNames().forEachRemaining(actual::add);if(!actual.equals(fields))throw invalid();
     for(String n:List.of("expectedVersion","expectedGeneration"))if(!d.path(n).isIntegralNumber()||!d.path(n).canConvertToLong()||d.path(n).asLong()<0||d.path(n).asLong()>9007199254740991L)throw invalid();
     if(!d.path("inputBindingHash").isTextual()||!d.path("inputBindingHash").asText().matches("sha256:[a-f0-9]{64}"))throw invalid();
     if("resume".equals(action)){if(!d.path("sessionId").isTextual()||!d.path("sessionId").asText().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"))throw invalid();}
     else if(!d.path("commandKey").isTextual()||!d.path("commandKey").asText().matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")||!d.path("reason").isTextual()||d.path("reason").asText().strip().length()<10||d.path("reason").asText().length()>500||d.path("reason").asText().chars().anyMatch(Character::isISOControl))throw invalid();
-    if("budget".equals(action)&&(!d.path("reviewHash").isTextual()||!d.path("reviewHash").asText().matches("sha256:[a-f0-9]{64}")||!d.path("maximumAttempts").isIntegralNumber()||!d.path("maximumAttempts").canConvertToInt()||d.path("maximumAttempts").asInt()!=3||!d.path("maximumElapsedSeconds").isIntegralNumber()||!d.path("maximumElapsedSeconds").canConvertToInt()||d.path("maximumElapsedSeconds").asInt()!=900))throw invalid();
+    if("budget".equals(action)&&(!d.path("reviewHash").isTextual()||!d.path("reviewHash").asText().matches("sha256:[a-f0-9]{64}")||!"managed-profile-continuous.v2".equals(d.path("profile").textValue())||!d.path("startWithinSeconds").isInt()||d.path("startWithinSeconds").asInt()!=900))throw invalid();
     if("ownership".equals(action)&&(!d.path("reviewHash").isTextual()||!d.path("reviewHash").asText().matches("sha256:[a-f0-9]{64}")||!d.path("confirmed").isBoolean()||!d.path("confirmed").asBoolean()))throw invalid();
     return send(assetId,jobId,"/"+action,body,access);
   }
   private ResponseEntity<String> send(UUID asset,UUID job,String suffix,byte[] body,String access){
     URI target=URI.create(gateway.toString().replaceAll("/+$","")+"/api/onboarding/v1/managed-files/"+asset+"/profile-jobs/"+job+"/recovery"+suffix);
-    var builder=HttpRequest.newBuilder(target).timeout(Duration.ofSeconds(15)).header("Authorization","Bearer "+access).header("Accept","application/json");
+    var budget=OwnerWindow.nested(Duration.ofSeconds(body==null?20:40),15);
+    var builder=HttpRequest.newBuilder(target).timeout(budget).header("Authorization","Bearer "+access).header("Accept","application/json");
     if(body==null)builder.GET();else builder.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body));
     CompletableFuture<HttpResponse<byte[]>> pending=http.sendAsync(builder.build(),info->new BoundedBody());
-    try{var response=pending.get(15,TimeUnit.SECONDS);int code=response.statusCode();
-      if(code<200||code>=500||code>=300&&code<400)throw new IOException();
-      return ResponseEntity.status(code).contentType(MediaType.APPLICATION_JSON).cacheControl(CacheControl.noStore()).body(new String(response.body(),java.nio.charset.StandardCharsets.UTF_8));
+    try{var response=pending.get(budget.toNanos(),TimeUnit.NANOSECONDS);int code=response.statusCode();
+      if(code<200||code>=300&&code<400)throw new IOException();
+      var reply=ThsRetryAfter.apply(ResponseEntity.status(code).cacheControl(CacheControl.noStore()),ThsRetryAfter.seconds(response));
+      if(code>=500) return reply.build();
+      return reply.contentType(MediaType.APPLICATION_JSON).body(new String(response.body(),java.nio.charset.StandardCharsets.UTF_8));
     }catch(Exception unavailable){pending.cancel(true);if(unavailable instanceof InterruptedException)Thread.currentThread().interrupt();throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,"THS_PROFILE_OWNER_UNAVAILABLE");}
   }
   static final class BoundedBody implements HttpResponse.BodySubscriber<byte[]>{

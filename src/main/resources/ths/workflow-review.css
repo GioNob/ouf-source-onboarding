@@ -22,3 +22,91 @@
 
 .schema-comparison { width: 100%; table-layout: fixed; }
 .schema-comparison th, .schema-comparison td { overflow-wrap: anywhere; vertical-align: top; }
+.csv-column { border-top: 1px solid #b6cbbd; padding: 1rem 0; }
+.csv-column h4 { margin: 0; font-size: 1.12rem; }
+.csv-column p, .csv-column label { margin: .55rem 0; }
+.csv-column label { width: fit-content; padding: .35rem; cursor: pointer; }
+.csv-column label:focus-within { outline: 3px solid #176b50; border-radius: .25rem; }
+.csv-column input { width: 1.15rem; height: 1.15rem; vertical-align: middle; }
+.csv-columns:focus-visible, .csv-changes:focus-visible { outline: 2px solid #176b50; }
+.csv-columns table { min-width: 64rem; table-layout: fixed; }
+.csv-changes table { min-width: 54rem; table-layout: fixed; }
+.csv-columns th, .csv-columns td, .csv-changes th, .csv-changes td { vertical-align: top; }
+.csv-changes th:first-child, .csv-changes th:last-child { width: 16%; }
+.csv-changes th:nth-child(4) { width: 18%; }
+
+#title { overflow-wrap: anywhere; }
+button.danger { background: #972b27; color: white; }
+#actions button:focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
+
+.term-plan { margin-block: 1rem; padding: 1rem; background: #f4f7f5; border-left: .3rem solid #386553; overflow-wrap: anywhere; }
+.term-plan [role="alert"], .meaning-column [role="alert"] { color: #872e23; }
+.term-plan :focus-visible { outline: 3px solid #163e61; outline-offset: 3px; }
+.term-plan input[type="text"], .meaning-column input[type="text"] {
+  display: block; width: min(100%, 38rem); box-sizing: border-box; margin-top: .25rem;
+  padding: .5rem; border: 1px solid #536e64; border-radius: .25rem; font: inherit;
+}
+.meaning-progress {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: .6rem 1rem; background: #e7f1eb; border-bottom: 2px solid #55977a;
+}
+.meaning-progress p { flex-basis: 100%; margin: 0; }
+.meaning-progress button { padding: .45rem .8rem; }
+.meaning-column {
+  margin: 1rem 0; padding: 1rem; border: 1px solid #b6cbbd; border-radius: .6rem;
+  content-visibility: auto; contain-intrinsic-block-size: auto 34rem;
+}
+.meaning-column fieldset { min-width: 0; padding: .6rem; margin: .75rem 0; }
+.meaning-column.pending-column { min-block-size: 34rem; }
+.meaning-column.pending-column > * { visibility: hidden; }
+.meaning-column legend { font-weight: 600; }
+.meaning-column label { display: block; width: auto; padding: .5rem; border-radius: .35rem; }
+.meaning-column label:has(input:checked) { background: #e7f1eb; }
+.meaning-column label:has(input:disabled) { cursor: default; }
+.meaning-column label strong ~ span { display: block; margin-left: 2rem; }
+.meaning-column input { accent-color: #176b50; }
+.meaning-column textarea { width: 100%; }
+.meaning-column :focus, .meaning-progress button:focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }
+.meaning-column :is(h4, input, textarea) { scroll-margin-block-start: 9rem; }
+.meaning-conflict:not(:empty) { padding: .5rem; color: #842d25; background: #faeae8; border-left: 4px solid #ad453d; }
+@media (max-height: 36rem), (max-width: 30rem) {
+  .meaning-progress { position: static; }
+  .meaning-column { padding: .6rem; }
+  .meaning-column :is(h4, input, textarea) { scroll-margin-block-start: 1rem; }
+}
+
+/* The values of the file stay beside the column while its choices are read. On a narrow screen they go below. */
+.csv-column > .csv-values { margin-block-start: .75rem; }
+.csv-values { padding: .7rem .8rem; background: #f5f7f6; border: 1px solid #d2dfd8; border-radius: .5rem; }
+.csv-values p { margin: .3rem 0; font-size: .9rem; }
+.csv-values .csv-values-title { font-weight: 600; margin-top: 0; }
+.csv-value { display: block; max-block-size: 9rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 1.05rem; }
+.csv-value[hidden] { display: none; }
+.csv-values button { min-width: 2.75rem; padding: .35rem .8rem; font-size: 1.15rem; line-height: 1.4; }
+.csv-values button[aria-disabled=true] { opacity: .5; cursor: default; }
+.csv-values button:focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }
+.csv-columns .csv-values { padding: 0; background: none; border: 0; border-bottom: 1px solid #e1e8e3; }
+@media (min-width: 48rem) {
+  .csv-column { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; column-gap: 1.25rem; align-items: start; }
+  .csv-column > * { grid-column: 1; }
+  .csv-column > .csv-values { grid-column: 2; grid-row: 1 / span 2; margin: 0; position: sticky; top: 5.5rem; }
+}
+
+/* The rows of the file: the numbers first, then one line for each row. */
+.csv-rows { margin: 1rem 0; padding: 1rem; border: 1px solid #b6cbbd; border-radius: .6rem; }
+.csv-rows h3 { margin-top: 0; }
+.csv-rows-total { font-size: 1.12rem; font-weight: 600; }
+.csv-rows ul { margin: .5rem 0; padding: 0; list-style: none; }
+.csv-rows li { padding: .55rem 0; border-top: 1px solid #e1e8e3; }
+.csv-rows li label { display: inline-block; margin: 0 1rem 0 0; padding: .35rem .6rem .35rem 0; cursor: pointer; }
+.csv-rows details > label, .csv-rows fieldset label { display: block; margin: .4rem 0; padding: .4rem; cursor: pointer; }
+.csv-rows input:is([type=checkbox], [type=radio]) { width: 1.15rem; height: 1.15rem; vertical-align: middle; accent-color: #176b50; }
+.csv-rows fieldset { min-width: 0; margin: 1rem 0; }
+.csv-rows legend, .csv-rows summary { font-weight: 600; }
+.csv-row-cells { display: block; margin-top: .2rem; padding: .35rem .6rem; background: #f5f7f6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.csv-rows-search input { font: inherit; width: 8rem; margin: 0 .6rem; padding: .4rem; }
+.csv-rows-search label { display: inline-block; }
+.csv-rows-bar { margin: 1rem 0; padding: .6rem 1rem; }
+.csv-rows :is(input, button, summary, h3):focus-visible { outline: 3px solid #163e61; outline-offset: 2px; }
+
+#csv-outcome a:not([hidden]) { display: inline-block; background: #123d60; color: white; padding: .65rem; }

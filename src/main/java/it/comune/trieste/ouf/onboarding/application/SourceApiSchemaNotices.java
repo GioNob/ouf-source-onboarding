@@ -602,9 +602,9 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
 
   public Map<String,Object> page(PrincipalContext p,String state,int limit,UUID after) {
     if (limit<1 || limit>100 || state!=null && !Set.of("OPEN","RESOLVED").contains(state)) throw invalid();
-    var page=visible(p,limit+1,after,"RESOLVED".equals(state));
-    boolean more=page.size()>limit;
-    var rows=page.subList(0,Math.min(limit,page.size()));
+    var page=PageWindow.of(visible(p,limit+1,after,"RESOLVED".equals(state)),limit);
+    boolean more=page.more();
+    var rows=page.items();
     var result=new LinkedHashMap<String,Object>();
     result.put("notices",rows);
     result.put("hasMore",more);
@@ -616,13 +616,21 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
     return visible(p,limit,null,false);
   }
 
+  public List<Map<String,Object>> visible(PrincipalContext p,int limit,UUID after) {
+    return visible(p,limit,after,false);
+  }
+
   private List<Map<String,Object>> visible(PrincipalContext p, int limit, UUID after, boolean resolved) {
     if (!conversation.enabled() || p.actorType()!=PrincipalContext.ActorType.HUMAN
         || !p.scopes().contains(SourceRevisionService.PREPARE)) return List.of();
-    var visible=new ArrayList<Map<String,Object>>();
-    UUID cursor=after;
-    while (visible.size()<limit) {
-      var rows=conversation.db.sql("""
+    if (after!=null) {
+      // A notice id is an explicit seek key, never authority to read a different source.
+      var previous=conversation.db.sql("select * from "+NOTICES+" where notice_id=:id and tenant_id=:t")
+          .param("id",after).param("t",p.tenantId()).query().listOfRows().stream().findFirst().orElseThrow(SourceApiConversation::denied);
+      if(!SourceRevisionService.permitted(policy,p,(String)previous.get("source_id"),
+          reviewParent(previous),SourceRevisionService.PREPARE,"COMMAND")) throw denied();
+    }
+    return PageWindow.visible(after,128,limit,cursor -> conversation.db.sql("""
           select n.*,s.name as source_name from ouf_onboarding.api_conversation_schema_notice n
           join ouf_onboarding.api_unit_registration r using(tenant_id,source_id,collection)
           join ouf_onboarding.source s using(source_id)
@@ -630,16 +638,10 @@ observed_schema_ref,observed_fingerprint,observed_schema_version,position_expire
             and (cast(:after as uuid) is null or n.notice_id>cast(:after as uuid))
           order by n.notice_id limit 128
           """).param("t",p.tenantId()).param("resolved",resolved)
-          .param("after",cursor==null?null:cursor.toString()).query().listOfRows();
-      for (var row : rows) {
-        cursor=(UUID)row.get("notice_id");
-        if (SourceRevisionService.permitted(policy,p,(String)row.get("source_id"),
-            reviewParent(row),SourceRevisionService.PREPARE,"COMMAND")) visible.add(noticeView(row));
-        if (visible.size()==limit) break;
-      }
-      if (rows.size()<128) break;
-    }
-    return visible;
+          .param("after",cursor==null?null:cursor.toString()).query().listOfRows(),
+        row -> (UUID)row.get("notice_id"),
+        row -> SourceRevisionService.permitted(policy,p,(String)row.get("source_id"),
+            reviewParent(row),SourceRevisionService.PREPARE,"COMMAND")).stream().map(this::noticeView).toList();
   }
 
   private Map<String,Object> noticeView(Map<String,Object> row) {

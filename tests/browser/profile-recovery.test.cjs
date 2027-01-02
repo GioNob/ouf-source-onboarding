@@ -28,8 +28,8 @@ test('native profiling review separates budget and resume, retains five and moni
   });
   await page.goto(url);await page.locator('#review').waitFor();assert.equal(posts.length,0);assert.equal(reads,1);
   assert.equal(await page.locator('#budget').isDisabled(),true);await page.locator('#reason').fill('Dependency permission repaired and input verified');await page.locator('#confirmed').check();await page.locator('#budget').click();
-  await page.getByRole('status').filter({hasText:'Budget concesso'}).waitFor();assert.equal(posts.length,1);assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');
-  assert.equal(posts[0].body.maximumAttempts,3);assert.equal(posts[0].body.maximumElapsedSeconds,900);assert.equal(posts[0].csrf,'fixture-csrf');assert.equal(await page.locator('#resume').isDisabled(),true);
+  await page.getByRole('status').filter({hasText:'Ripresa autorizzata'}).waitFor();assert.equal(posts.length,1);assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');
+  assert.equal(posts[0].body.profile,'managed-profile-continuous.v2');assert.equal(posts[0].body.startWithinSeconds,900);assert.equal(posts[0].csrf,'fixture-csrf');assert.equal(await page.locator('#resume').isDisabled(),true);
   await page.locator('#confirmed').check();await page.locator('#resume').click();await page.getByRole('status').filter({hasText:'Recupero avviato'}).waitFor();assert.equal(posts.length,2);
   assert.deepEqual(posts[1].body,{expectedVersion:1,expectedGeneration:1,inputBindingHash:'sha256:'+'a'.repeat(64),sessionId:asset});
   await page.clock.fastForward(6100);await page.getByRole('status').filter({hasText:'Analisi completata sullo stesso job'}).waitFor();assert.equal(card.cumulativeAttempts,6);assert.equal(posts.length,2);
@@ -44,9 +44,9 @@ test('lost budget response survives reload and reconciles exact command without 
     if(lost){lost=false;await route.abort('failed');}else await route.fulfill({json:card});
   });
   await page.goto(url);await page.locator('#review').waitFor();await page.locator('#reason').fill('Dependency permission repaired and input verified');await page.locator('#confirmed').check();await page.locator('#budget').click();
-  await page.getByRole('status').filter({hasText:'Esito non confermato'}).waitFor();assert.equal(posts.length,1);
+  await page.getByRole('status').filter({hasText:'Ripresa autorizzata'}).waitFor();assert.equal(posts.length,1);
   await page.reload();await page.locator('#review').waitFor();assert.equal(posts.length,1);assert.equal(await page.locator('#resume').isDisabled(),true);
-  await page.locator('#reconcile').click();await page.getByRole('status').filter({hasText:'Budget concesso'}).waitFor();assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');
+  assert.equal(await page.locator('#reconcile').isHidden(),true);assert.equal(posts.length,1);assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');
   assert.equal(await page.locator('#budget').isDisabled(),true);assert.equal(await page.locator('#resume').isDisabled(),true);
   await page.locator('#confirmed').check();assert.equal(await page.locator('#resume').isEnabled(),true);
 }));
@@ -64,22 +64,24 @@ test('authentication and authorization are distinct, bounded, safe and never aut
   await page.goto(url);await page.getByRole('status').filter({hasText:'Manca una capability HUMAN richiesta'}).waitFor();
   assert.equal(await page.locator('#review').isHidden(),true);assert.equal(reads,1);assert.equal(posts,0);
   let message=await page.locator('#message').innerText();assert.match(message,/ONB_CAPABILITY_DENIED/);assert.match(message,/00000000-0000-4000-8000-000000000009/);assert.doesNotMatch(message,/do-not-render|object:\/\/|<img/);
-  status=401;problem={detail:'token=never'};await page.locator('#refresh').click();await page.getByRole('status').filter({hasText:'Sessione OUF non valida o scaduta (HTTP 401)'}).waitFor();
+  status=401;problem={detail:'token=never'};await page.locator('#refresh').click();await page.locator('main').waitFor({state:'hidden'});
+  // Suspension hides main before the HTTP response arrives.
+  await page.locator('#message').filter({hasText:'HTTP 401'}).waitFor({state:'attached'});
   assert.equal(posts,0);assert.equal(reads,2);assert.match(await page.locator('#message').innerText(),/questo stesso collegamento/);
-  status=403;problem={code:'ONB_FILE_OWNER_SCOPE_UNPROVEN'};await page.locator('#refresh').click();await page.getByRole('status').filter({hasText:'ownership'}).waitFor();assert.equal(posts,0);
+  status=403;problem={code:'ONB_FILE_OWNER_SCOPE_UNPROVEN'};await page.reload();await page.getByRole('status').filter({hasText:'ownership'}).waitFor();assert.equal(posts,0);
   problem={code:'THS_SESSION_REQUIRED'};await page.locator('#refresh').click();await page.getByRole('status').filter({hasText:'Sessione OUF non valida o scaduta (HTTP 403)'}).waitFor();assert.equal(posts,0);
   problem={code:'UNKNOWN_TOKEN_SECRET',correlationId:'private-reference',detail:'secret'};await page.locator('#refresh').click();await page.getByRole('status').filter({hasText:'Accesso negato (HTTP 403)'}).waitFor();
   assert.doesNotMatch(await page.locator('#message').innerText(),/UNKNOWN_TOKEN_SECRET|private-reference|secret/);assert.equal(posts,0);
 }));
 
-test('authorization denial after a budget command preserves its exact pending request across reload',async()=>surface(async(page,url,asset,job)=>{
+test('authorization denial after a budget command forces a fresh review after reload',async()=>surface(async(page,url,asset,job)=>{
   let card=initial(asset,job),posts=[];
   await page.route('**/recovery/api/**',async route=>{const r=route.request();if(r.method()==='GET'){await route.fulfill({json:{card,csrfHeader:'X-CSRF-TOKEN',csrfToken:'fixture'}});return;}
     posts.push(r.postDataJSON());await route.fulfill({status:403,json:{code:'ONB_CAPABILITY_DENIED'}});});
   await page.goto(url);await page.locator('#review').waitFor();await page.locator('#reason').fill('Dependency repaired; exact retained operation');await page.locator('#confirmed').check();await page.locator('#budget').click();
   await page.getByRole('status').filter({hasText:'Conserva e riconcilia la stessa richiesta'}).waitFor();assert.equal(posts.length,1);assert.equal(await page.locator('#budget').isDisabled(),true);
   await page.reload();await page.locator('#review').waitFor();assert.equal(posts.length,1);assert.equal(await page.locator('#budget').isDisabled(),true);assert.equal(await page.locator('#resume').isDisabled(),true);
-  await page.locator('#reconcile').click();await page.getByRole('status').filter({hasText:'Conserva e riconcilia'}).waitFor();assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);assert.equal(card.cumulativeAttempts,5);
+  assert.equal(await page.locator('#reconcile').isHidden(),true);assert.equal(posts.length,1);assert.equal(card.cumulativeAttempts,5);
 }));
 
 
@@ -101,7 +103,7 @@ test('legacy ownership is a separate explicit HUMAN decision before unchanged bu
   await page.getByRole('status').filter({hasText:'Associazione registrata'}).waitFor();assert.equal(posts.length,1);assert.equal(posts[0].body.confirmed,true);assert.equal(posts[0].csrf,'fixture-csrf');assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');
   assert.equal(await page.locator('#ownership-review').isHidden(),true);assert.equal(await page.locator('#budget').isDisabled(),true);assert.equal(await page.locator('#resume').isDisabled(),true);
   await page.locator('#reason').fill('Dependency permission repaired; retained input verified');await page.locator('#confirmed').check();await page.locator('#budget').click();
-  await page.getByRole('status').filter({hasText:'Budget concesso'}).waitFor();assert.equal(posts.length,2);assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');assert.equal(await page.locator('#resume').isDisabled(),true);assert.deepEqual(errors,[]);
+  await page.getByRole('status').filter({hasText:'Ripresa autorizzata'}).waitFor();assert.equal(posts.length,2);assert.equal(card.cumulativeAttempts,5);assert.equal(card.status,'FAILED');assert.equal(await page.locator('#resume').isDisabled(),true);assert.deepEqual(errors,[]);
   fs.mkdirSync('target/browser-evidence',{recursive:true});await page.screenshot({path:'target/browser-evidence/legacy-owner-before-resume.png',fullPage:true});
 }));
 
@@ -112,9 +114,9 @@ test('lost ownership response survives reload and reconciles the exact command w
     assert.equal(own,true);posts.push(r.postDataJSON());restored=true;if(lost){lost=false;await route.abort('failed');}else await route.fulfill({json:{status:'OWNER_BINDING_RECONCILED',reconciled:true}});
   });
   await page.goto(url);await page.locator('#ownership-review').waitFor();await page.locator('#ownership-reason').fill('Original uploader confirms the retained file tenant');await page.locator('#ownership-confirmed').check();await page.locator('#ownership').click();
-  await page.getByRole('status').filter({hasText:'Esito non confermato'}).waitFor();assert.equal(posts.length,1);
+  await page.getByRole('status').filter({hasText:'Associazione registrata'}).waitFor();assert.equal(posts.length,1);
   await page.reload();await page.locator('#review').waitFor();assert.equal(posts.length,1);assert.equal(await page.locator('#budget').isDisabled(),true);
-  await page.locator('#reconcile').click();await page.getByRole('status').filter({hasText:'Associazione registrata'}).waitFor();assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);assert.equal(card.status,'FAILED');assert.equal(card.cumulativeAttempts,5);assert.equal(await page.locator('#resume').isDisabled(),true);
+  assert.equal(await page.locator('#reconcile').isHidden(),true);assert.equal(posts.length,1);assert.equal(card.status,'FAILED');assert.equal(card.cumulativeAttempts,5);assert.equal(await page.locator('#resume').isDisabled(),true);
 }));
 
 test('unavailable browser persistence blocks a new ownership decision before dispatch',async()=>surface(async(page,url,asset,job)=>{

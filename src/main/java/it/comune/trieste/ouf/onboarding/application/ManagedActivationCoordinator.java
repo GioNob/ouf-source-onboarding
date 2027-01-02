@@ -30,30 +30,43 @@ public class ManagedActivationCoordinator {
     try{
       if(!admitted)throw new Failure("ONB_READINESS_CAPACITY_PAUSED",true);
       if(claim.recheck()||!Boolean.TRUE.equals(claim.progress().get("ingestionCompatibilityObserved"))){
-        var proof=post("/api/trusted-human/v1/ingestion/onboarding-readiness",Map.of("sourceId",claim.source(),"onboardingVersionId",claim.version(),"configurationHash",claim.hash()),bearer,35);
+        var proof=post("/api/trusted-human/v1/ingestion/onboarding-readiness",Map.of("sourceId",claim.source(),"onboardingVersionId",claim.version(),"configurationHash",claim.hash()),bearer,40);
         if(!"PASS".equals(proof.get("status"))||!Boolean.TRUE.equals(proof.get("attestationSubmitted"))||!claim.source().equals(proof.get("sourceId"))||!claim.version().toString().equals(proof.get("onboardingVersionId"))||!claim.hash().equals(proof.get("configurationHash")))throw new Failure("ONB_READINESS_COMPATIBILITY_UNPROVEN",false);
       }
       reviews.activationPhase(claim,"CHECKING_IDENTITY");
-      var identity=post("/api/udp/v1/governance/identity/preflight",Map.of("sourceId",claim.source(),"configurationHash",claim.hash(),"configuration",claim.configuration()),bearer,8);
+      var identity=post("/api/udp/v1/governance/identity/preflight",Map.of("sourceId",claim.source(),"configurationHash",claim.hash(),"configuration",claim.configuration()),bearer,65);
       if(!Boolean.TRUE.equals(identity.get("valid"))||!claim.source().equals(identity.get("sourceId"))||!claim.hash().equals(identity.get("configurationHash")))throw new Failure("ONB_READINESS_IDENTITY_UNPROVEN",false);
+      reviews.verifyRowRelease(principal,claim.configuration());
+      if(claim.configuration().containsKey("rowModel"))reviews.checkMapping(claim);
+      CsvResponseTime.check();
       reviews.activationPhase(claim,"ACTIVATING");
       return reviews.finishActivation(principal,claim,authentication);
-    }catch(Failure error){reviews.activationFailure(claim,error.getMessage(),error.transientFailure,error.retryAfterSeconds);throw new DomainFailure(error.transientFailure?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,error.getMessage(),"Activation is paused or blocked; reload the same review to reconcile retained progress");}
+    } catch(Failure error) {
+      reviews.activationFailure(claim,error.getMessage(),error.transientFailure,error.retryAfterSeconds);
+      throw new DomainFailure(error.transientFailure?HttpStatus.SERVICE_UNAVAILABLE:HttpStatus.CONFLICT,error.getMessage(),
+          "Activation is paused or blocked. Reload the same review to reconcile retained progress",
+          error.transientFailure?Map.of("retryable",true,"retryAfter",error.retryAfterSeconds):Map.of());
+    }
     catch(UdpIdentityActivationVerifier.TransientFailure error){
       reviews.activationFailure(claim,error.code(),true,error.retryAfterSeconds);throw error;
     }
-    catch(DomainFailure error){reviews.activationFailure(claim,error.code(),false);throw error;}
+    catch(DomainFailure error){
+      if(Boolean.TRUE.equals(error.properties().get("retryable")))
+        reviews.activationFailure(claim,error.code(),true,error.properties().get("retryAfter") instanceof Number n?n.intValue():0);
+      else reviews.activationFailure(claim,error.code(),false);
+      throw error;
+    }
     catch(RuntimeException error){reviews.activationFailure(claim,"ONB_READINESS_OUTCOME_UNCONFIRMED",false);throw error;}
     finally{if(admitted)admission.release();}
   }
   @SuppressWarnings("unchecked") private Map<String,Object> post(String path,Map<String,Object> body,String bearer,int seconds){
     try{
-      var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(Duration.ofSeconds(seconds)).header("Authorization",bearer).header("Content-Type","application/json").header("Accept","application/json").header("X-Correlation-ID",UUID.randomUUID().toString()).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
+      var request=HttpRequest.newBuilder(gateway.resolve(path)).timeout(CsvResponseTime.limit(Duration.ofSeconds(seconds))).header("Authorization",bearer).header("Content-Type","application/json").header("Accept","application/json").header("X-Correlation-ID",UUID.randomUUID().toString()).POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
       var response=http.send(request,ignored->new BoundedResponse());
       if(response.statusCode()<200||response.statusCode()>=300){
-        boolean transientFailure=Set.of(408,429,502,503,504).contains(response.statusCode());
+        boolean transientFailure=RowRetry.temporary(response.statusCode());
         String code="ONB_READINESS_DEPENDENCY_"+response.statusCode();
-        throw new Failure(code,transientFailure,transientFailure?retryAfter(response.headers().firstValue("Retry-After").orElse("")):0);
+        throw new Failure(code,transientFailure,transientFailure?RowRetry.hint(response.headers().allValues("Retry-After")):0);
       }
       return json.readValue(response.body(),Map.class);
     }catch(InterruptedException error){Thread.currentThread().interrupt();throw new Failure("ONB_READINESS_INTERRUPTED",true);}
@@ -75,16 +88,5 @@ public class ManagedActivationCoordinator {
     public void onComplete(){if(!failed)delegate.onComplete();}
   }
   private static final class ResponseLimit extends IOException {}
-  static int retryAfter(String value){
-    if(value.isBlank())return 0;
-    try{
-      if(value.matches("[0-9]+"))return Integer.parseInt(value);
-      var until=java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-      var duration=Duration.between(java.time.Instant.now(),until);
-      return duration.isNegative()?0:Math.toIntExact(duration.getSeconds()+(duration.getNano()==0?0:1));
-    }catch(RuntimeException invalid){
-      throw new DomainFailure(HttpStatus.CONFLICT,"ONB_READINESS_RETRY_AFTER_INVALID","Dependency retry interval requires reconciliation");
-    }
-  }
   private static final class Failure extends RuntimeException{final boolean transientFailure;final int retryAfterSeconds;Failure(String code,boolean transientFailure){this(code,transientFailure,0);}Failure(String code,boolean transientFailure,int retryAfterSeconds){super(code);this.transientFailure=transientFailure;this.retryAfterSeconds=retryAfterSeconds;}}
 }

@@ -26,7 +26,8 @@ public class ActivationPublisherFixture {
   }
   @Bean ApplicationRunner seed(OnboardingService onboarding,ManagedFileService files,CanonicalHash hashes){return args->{
    var human=new OnboardingService.Actor("fixture-human","HUMAN_USER");
-   byte[] csv="id,name\n1,Alpha\n".getBytes(StandardCharsets.UTF_8);UUID asset=(UUID)files.register(null,"object://r2a/input.csv",hashes.ofBytes(csv),"text/csv",csv.length,"fixture-human","retention://30d").get("asset_id");UUID profile=(UUID)files.profile(asset,csv,"object://r2a/profile.json").get("profile_id");
+   byte[] csv="id,name\n1,Alpha\n".getBytes(StandardCharsets.UTF_8);UUID asset=(UUID)files.registerOwned(null,"object://r2a/input.csv",hashes.ofBytes(csv),"text/csv",csv.length,"fixture-human","retention://30d","test-tenant").get("asset_id");UUID profile=(UUID)files.profile(asset,csv,"object://r2a/profile.json").get("profile_id");
+    it.comune.trieste.ouf.onboarding.application.ChatUnitFixture.confirmCsv(files,asset,profile,"test-tenant",human.subject());
    var draft=files.onboard(asset,profile,"r2a-file","R2a file","platform","https://example.org/Object",List.of("core@1"),List.of("id"),human,"r2a");
    @SuppressWarnings("unchecked")var config=new LinkedHashMap<>((Map<String,Object>)draft.get("configuration"));config.put("semanticReferenceBindings",bindings());UUID version=(UUID)draft.get("onboarding_version_id");onboarding.patchVersion("r2a-file",version,0,config,human,"r2a");activate(onboarding,"r2a-file",version,1,human);
    onboarding.createSource("r2a-pull","R2a pull","EXTERNAL_API","PULL","platform",Map.of(),human,"r2a");var pull=onboarding.createVersion("r2a-pull",pull(),human,"r2a");activate(onboarding,"r2a-pull",(UUID)pull.get("onboarding_version_id"),0,human);

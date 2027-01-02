@@ -92,6 +92,8 @@ build_revision() {
   && rm -rf /var/lib/apt/lists/*
 PATCH
     fi
+    # Ubuntu drops superseded versions: old revisions take the current security update.
+    sed -i -E '/--only-upgrade/ s/\b(apt|libapt-pkg7\.0)=[^ ]+/\1/g' "$dir/Dockerfile"
   fi
   # Resolve both POMs by executing the exact Maven stage, including dependencies
   # discovered only at runtime by plugins. The offline stage uses the same image,

@@ -69,10 +69,11 @@ class ManagedActivationCoordinatorTest {
     claim(false,true);assertThat(activate()).containsEntry("state","ACTIVE");assertThat(requests).isEmpty();verify(reviews,never()).finishActivation(any(),any(),anyString());
   }
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(ints={408,429,503})
+  @org.junit.jupiter.params.provider.ValueSource(ints={408,425,429,500,501,503,599})
   void transientDependencyPausesOneAttemptAndHonorsRetryAfter(int status){
     var claim=claim(false,false);readinessStatus=status;
-    assertThatThrownBy(this::activate).isInstanceOf(DomainFailure.class);
+    assertThatThrownBy(this::activate).isInstanceOfSatisfying(DomainFailure.class,
+        error->assertThat(error.properties()).containsEntry("retryAfter",93));
     assertThat(requests).hasSize(1);verify(reviews).activationFailure(claim,"ONB_READINESS_DEPENDENCY_"+status,true,93);verify(reviews,never()).finishActivation(any(),any(),anyString());
   }
   @Test void dependency422BlocksWithoutReachingIdentityOrActivation(){
@@ -86,7 +87,7 @@ class ManagedActivationCoordinatorTest {
   @Test void humanRecheckAllowsOnlyNonTransientDependency4xxAndTheLegacyUdpCode(){
     for(int status=400;status<=499;status++)
       assertThat(ManagedOnboardingReviewService.humanRecheckCode("ONB_READINESS_DEPENDENCY_"+status))
-          .as("HTTP %s",status).isEqualTo(status!=408&&status!=429);
+          .as("HTTP %s",status).isEqualTo(status!=408&&status!=425&&status!=429);
     assertThat(ManagedOnboardingReviewService.humanRecheckCode("ONB_UDP_IDENTITY_PREFLIGHT_REQUIRED")).isTrue();
     for(String code:Arrays.asList(null,"ONB_READINESS_DEPENDENCY_399","ONB_READINESS_DEPENDENCY_500",
         "ONB_READINESS_DEPENDENCY_422_EXTRA","ONB_READINESS_OUTCOME_UNCONFIRMED"))

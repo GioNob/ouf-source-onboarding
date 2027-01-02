@@ -5,6 +5,7 @@ One HUMAN device login per invocation. Plan is read-only. Apply writes an
 additive policy candidate, checks the owner preview, and records a private
 state file before publishing. Existing capabilities and grants are preserved.
 """
+from r4a_permission_validity import validity
 import argparse
 import base64
 from datetime import datetime, timezone
@@ -98,8 +99,7 @@ def desired_grants(active, entries):
         raise ValueError('ADMIN_GRANT_NOT_UNIQUE')
     template = admin[0]
     if (template.get('constraints') is not None or template.get('organizationId') is not None
-            or datetime.fromisoformat(template['validFrom'].replace('Z', '+00:00')) > datetime.now(timezone.utc)
-            or datetime.fromisoformat(template['validUntil'].replace('Z', '+00:00')) <= datetime.now(timezone.utc)):
+            or not validity(template['validFrom'], template['validUntil'], datetime.now(timezone.utc))):
         raise ValueError('ADMIN_GRANT_NOT_UNCONSTRAINED_AND_ACTIVE')
     wanted = []
     for item in entries:
@@ -126,8 +126,8 @@ def main():
     entries = json.loads(CAPABILITIES.read_text())
     grants = json.loads(GRANTS.read_text())
     capability_ids = {x['descriptor']['capabilityId'] for x in entries}
-    if (len(entries) != 12 or len(grants) != 12 or len(capability_ids) != 12
-            or len({x['grantId'] for x in grants}) != 12
+    if (len(entries) != 13 or len(grants) != 13 or len(capability_ids) != 13
+            or len({x['grantId'] for x in grants}) != 13
             or capability_ids != {x['capabilityId'] for x in grants}
             or any(x.get('ownerRef') != 'semantic' or x['descriptor']['allowedActors'] != ['HUMAN']
                    for x in entries)):

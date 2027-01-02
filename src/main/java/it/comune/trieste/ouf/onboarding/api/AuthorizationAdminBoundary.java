@@ -21,7 +21,9 @@ public class AuthorizationAdminBoundary extends OncePerRequestFilter {
   try {
    String path=r.getRequestURI().substring(r.getContextPath().length());
    boolean superadminPath=path.equals("/api/trusted-human/v1/authorization/superadmin") || path.startsWith("/api/trusted-human/v1/authorization/superadmin/") || path.equals("/api/trusted-human/v1/authorization/superadmin:adopt");
-   if(superadminPath){
+   // Proposal access is checked under the publication lock by AuthorizationReviewService.
+   String proposals="/api/trusted-human/v1/authorization/permission-proposals";
+   if(superadminPath||path.equals(proposals)||path.startsWith(proposals+"/")){
     var p=ServletAuthorization.principal(r).context();
     if(p.actorType()!=PrincipalContext.ActorType.HUMAN || !p.scopes().contains("authorization.policy.admin"))throw new SecurityException("HUMAN_ADMIN_SCOPE_REQUIRED");
     // Endpoint service checks current or target role, tenant, revision and expiry.

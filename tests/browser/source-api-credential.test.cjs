@@ -1,13 +1,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 
-const script = fs.readFileSync(path.resolve(__dirname, '../../src/main/resources/ths/source-api-credential.js'), 'utf8');
+const script = require('./ths-asset.cjs')('source-api-credential.js').toString();
 
 function surface(response) {
-  let submit;
+  let submit, onReturn;
   let reloaded = false;
   let body;
   const button = { disabled: false };
@@ -21,7 +19,7 @@ function surface(response) {
   };
   const value = field.value;
   vm.runInNewContext(script, {
-    document: { getElementById: key => ({
+    document: { visibilityState:'visible',addEventListener:(name,fn)=>{if(name==='visibilitychange')onReturn=fn;},getElementById: key => ({
       'source-credential': form, credential: field, 'source-credential-feedback': feedback
     })[key] },
     TextEncoder,
@@ -40,7 +38,7 @@ function surface(response) {
     }
   });
   return {
-    value, field, feedback,
+    value, field, feedback,form,onReturn, reloaded:()=>reloaded,
     submit: async () => {
       let prevented = false;
       await submit({ preventDefault: () => { prevented = true; } });
@@ -59,10 +57,27 @@ test('THS sends the credential only in the bounded secure request body', async (
   assert.equal(page.feedback.textContent, '');
 });
 
+test('riconcilia il deposito dopo un guasto senza ripetere la scrittura', async()=>{
+  for(const status of [500,507,599]) {
+    const page=surface(()=>({ok:false,status}));
+    assert.equal(await page.submit(),true);
+    assert.equal(page.field.value,'');
+  }
+  assert.equal(await surface(()=>{throw new TypeError('offline');}).submit(),true);
+});
+
 test('a lost custody response clears the field and does not display the exception', async () => {
   const page = surface(() => { throw new Error(page.value); });
   assert.equal(await page.submit(), false);
   assert.equal(page.field.value, '');
   assert.match(page.feedback.textContent, /Esito non disponibile/);
   assert.ok(!page.feedback.textContent.includes(page.value));
+});
+
+test('al ritorno cancella la credenziale prima della rilettura HTML',()=>{
+  const page=surface(()=>assert.fail('Nessuna trasmissione'));
+  page.onReturn();
+  assert.equal(page.field.value,'');
+  assert.ok(page.form.hidden && page.form.inert);
+  assert.ok(page.reloaded());
 });

@@ -3,6 +3,7 @@ package it.comune.trieste.ouf.onboarding.authorization;
 import it.comune.trieste.ouf.authorization.PrincipalContext;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import java.time.Instant;
+import it.comune.trieste.ouf.authorization.PermissionValidity;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -15,13 +16,21 @@ public final class OufRoleCatalogue {
  public record Role(String roleId,String displayName,List<Permission> permissions) {
   public Role { permissions=permissions==null?List.of():List.copyOf(permissions); }
  }
- public record Assignment(String assignmentId,String roleId,String subjectId,String externalRoleRef,Instant validFrom,Instant validUntil) {}
+ public record Assignment(String assignmentId,String roleId,String subjectId,String externalRoleRef,@PermissionValidity.Start Instant validFrom,
+     @PermissionValidity.End Instant validUntil) {
+  public Assignment {
+   require(PermissionValidity.valid(validFrom,validUntil),"AUTH_ROLE_VALIDITY_INVALID");
+  }
+ }
  public record Snapshot(String issuer,List<Role> roles,List<Assignment> assignments) {
   public Snapshot { roles=roles==null?List.of():List.copyOf(roles);assignments=assignments==null?List.of():List.copyOf(assignments); }
  }
  private static void require(boolean valid,String code){if(!valid)throw new IllegalArgumentException(code);}
  private static boolean id(String value){return value!=null&&value.matches("[A-Za-z0-9_.-]{1,80}");}
  public static String tenantPrefix(String tenant){return PREFIX+digest(tenant).substring(0,16)+":";}
+ static String grantId(String tenant,Assignment a,Permission p){
+  return tenantPrefix(tenant)+digest(a.assignmentId()+"\n"+p.capabilityId());
+ }
  private static String digest(String text){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
  static Set<String> missingCapabilityIds(Snapshot snapshot,List<CapabilityDescriptor> active){
   Set<String> missing=new HashSet<>();
@@ -53,11 +62,10 @@ public final class OufRoleCatalogue {
   for(var a:snapshot.assignments()){
    require(a!=null&&id(a.assignmentId())&&assignments.add(a.assignmentId())&&roles.containsKey(a.roleId()),"AUTH_ROLE_ASSIGNMENT_INVALID");
    require(BootstrapAdministrator.validDesignation(a.externalRoleRef(),a.subjectId()),"AUTH_ROLE_SELECTOR_INVALID");
-   require(a.validFrom()!=null&&a.validUntil()!=null&&a.validUntil().isAfter(a.validFrom()),"AUTH_ROLE_VALIDITY_INVALID");
    for(var p:roles.get(a.roleId()).permissions()){
     var c=p.constraints();
     var constraints=new GrantConstraints(c==null?"ALLOW":c.effect(),a.externalRoleRef(),c==null?null:c.resourceType(),c==null?null:c.resourceId(),c==null?Map.of():c.resourceAttributes(),c==null?Set.of():c.allowedDataLabels(),c==null?Set.of():c.allowedDetailLevels(),c==null?null:c.requiredAcr(),c==null?Set.of():c.requiredAmr(),c==null?null:c.maxAuthenticationAgeSeconds());
-    grants.add(new Grant(tenantPrefix(tenant)+digest(a.assignmentId()+"\n"+p.capabilityId()),p.capabilityId(),tenant,a.subjectId(),null,null,a.validFrom(),a.validUntil(),constraints));
+    grants.add(new Grant(grantId(tenant,a,p),p.capabilityId(),tenant,a.subjectId(),null,null,a.validFrom(),a.validUntil(),constraints));
     require(grants.size()<=200,"AUTH_ROLE_LIMIT");
    }
   }

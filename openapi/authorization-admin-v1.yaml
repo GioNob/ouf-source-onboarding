@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "OUF Authorization administration",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "Trusted HUMAN authorization administration. Bootstrap designates a protected superadmin by trusted IAM issuer, tenant and organizational role. Ordinary policy bundles cannot modify that association. Role handover requires a version-bound proposal and confirmation by a verified holder of the target role. No MCP exposure; trusted write proof and authorization.policy.admin OAuth scope remain mandatory. See docs/OUF_ADMIN_BOOTSTRAP.md."
   },
   "security": [
@@ -1069,6 +1069,407 @@
           }
         }
       }
+    },
+    "/api/trusted-human/v1/authorization/permission-proposals": {
+      "post": {
+        "operationId": "prepareCsvPolicy",
+        "description": "After first publication. HUMAN bearer and trusted write proof. Same tenant, subject, key and change recover the receipt. Only explicit THS confirmation can publish.",
+        "x-ouf-required-capability": "authorization.policy.admin",
+        "x-ouf-human-only": true,
+        "x-ouf-mcp-exposed": false,
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+            },
+            "example": "22222222-3333-4444-8555-666666666666"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "Arguments"
+                ],
+                "properties": {
+                  "Arguments": {
+                    "$ref": "./permission-proposals-v1.yaml#/components/schemas/InstallCsvPolicy"
+                  }
+                }
+              },
+              "example": {
+                "Arguments": {
+                  "operation": "INSTALL_CSV_POLICY",
+                  "reason": "Autorizzare le pratiche CSV.",
+                  "entries": [
+                    {
+                      "operation": "REPLACE_ROLES",
+                      "reason": "Assegna la consultazione del catalogo al gruppo dei lettori.",
+                      "roleCatalogue": {
+                        "issuer": "https://iam.example/realms/ente",
+                        "roles": [
+                          {
+                            "roleId": "lettore",
+                            "displayName": "Lettore",
+                            "permissions": [
+                              {
+                                "capabilityId": "ouf.semantic.search"
+                              }
+                            ]
+                          }
+                        ],
+                        "assignments": [
+                          {
+                            "assignmentId": "staff",
+                            "roleId": "lettore",
+                            "externalRoleRef": "ente:lettori",
+                            "validFrom": "2027-01-01T00:00:00Z",
+                            "validUntil": "2028-01-01T00:00:00Z"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "onboarding-ouf.semantic.row-model.read",
+                      "reason": "Leggere il modello delle righe.",
+                      "grant": {
+                        "grantId": "onboarding-ouf.semantic.row-model.read",
+                        "capabilityId": "ouf.semantic.row-model.read",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "onboarding",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "semantic.row-model",
+                          "resourceAttributes": {
+                            "module": "SEMANTIC"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "ingestion-ouf.semantic.row-model.read",
+                      "reason": "Leggere il modello delle righe.",
+                      "grant": {
+                        "grantId": "ingestion-ouf.semantic.row-model.read",
+                        "capabilityId": "ouf.semantic.row-model.read",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "ingestion",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "semantic.row-model",
+                          "resourceAttributes": {
+                            "module": "SEMANTIC"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "udp-ouf.semantic.row-model.read",
+                      "reason": "Leggere il modello delle righe.",
+                      "grant": {
+                        "grantId": "udp-ouf.semantic.row-model.read",
+                        "capabilityId": "ouf.semantic.row-model.read",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "udp",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "semantic.row-model",
+                          "resourceAttributes": {
+                            "module": "SEMANTIC"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "csv-draft-v2",
+                      "reason": "Verificare le bozze CSV.",
+                      "grant": {
+                        "grantId": "csv-draft-v2",
+                        "capabilityId": "ouf.semantic.row-model.assess",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "onboarding",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "semantic.row-model",
+                          "resourceAttributes": {
+                            "sourceMode": "CSV",
+                            "sourceState": "DRAFT"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "csv-execution-v2",
+                      "reason": "Elaborare le pratiche CSV approvate.",
+                      "grant": {
+                        "grantId": "csv-execution-v2",
+                        "capabilityId": "ouf.ingestion.lot-preflight.write",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "onboarding",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "source",
+                          "resourceAttributes": {
+                            "sourceMode": "CSV",
+                            "sourceState": "APPROVED"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "ingestion-ouf.udp.lot.ingestion.head.read",
+                      "reason": "Controllare il lotto.",
+                      "grant": {
+                        "grantId": "ingestion-ouf.udp.lot.ingestion.head.read",
+                        "capabilityId": "ouf.udp.lot.ingestion.head.read",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "ingestion",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "ingestion-intake",
+                          "resourceAttributes": {
+                            "module": "UDP"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "ingestion-ouf.udp.lot-outcome.write",
+                      "reason": "Comunicare il risultato del lotto.",
+                      "grant": {
+                        "grantId": "ingestion-ouf.udp.lot-outcome.write",
+                        "capabilityId": "ouf.udp.lot-outcome.write",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "ingestion",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "ingestion-intake",
+                          "resourceAttributes": {
+                            "module": "UDP"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "semantic-ouf.onboarding.row-model.invalidate",
+                      "reason": "Invalidare una bozza superata.",
+                      "grant": {
+                        "grantId": "semantic-ouf.onboarding.row-model.invalidate",
+                        "capabilityId": "ouf.onboarding.row-model.invalidate",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "semantic",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "source"
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "ingestion-ouf.semantic.codelist.artifact.read",
+                      "reason": "Verificare i valori sui vocabolari.",
+                      "grant": {
+                        "grantId": "ingestion-ouf.semantic.codelist.artifact.read",
+                        "capabilityId": "ouf.semantic.codelist.artifact.read",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "ingestion",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "semantic.row-model",
+                          "resourceAttributes": {
+                            "module": "SEMANTIC"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "operation": "UPSERT",
+                      "grantId": "udp-ouf.semantic.codelist.artifact.read",
+                      "reason": "Verificare i valori sui vocabolari.",
+                      "grant": {
+                        "grantId": "udp-ouf.semantic.codelist.artifact.read",
+                        "capabilityId": "ouf.semantic.codelist.artifact.read",
+                        "tenantId": "ente",
+                        "servicePrincipalId": "udp",
+                        "validFrom": "2027-01-01T00:00:00Z",
+                        "validUntil": "2028-01-01T00:00:00Z",
+                        "constraints": {
+                          "effect": "ALLOW",
+                          "resourceType": "semantic.row-model",
+                          "resourceAttributes": {
+                            "module": "SEMANTIC"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current receipt. Use a new key after expiry or correction.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./permission-proposals-v1.yaml#/components/schemas/PermissionReceipt"
+                },
+                "example": {
+                  "proposalId": "11111111-2222-4333-8444-555555555555",
+                  "revision": 0,
+                  "state": "PENDING",
+                  "expiresAt": "2027-01-01T10:15:00Z",
+                  "approvalPath": "https://ouf.example/trusted-human/authorization/?proposal=11111111-2222-4333-8444-555555555555",
+                  "finalPolicyRef": null,
+                  "constraintWarnings": []
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current HUMAN administrator required"
+          },
+          "404": {
+            "description": "Proposal unavailable"
+          },
+          "409": {
+            "description": "Changed content for the same key, missing active policy or superseded base. Recheck ACTIVE before preparing with a new key."
+          },
+          "413": {
+            "description": "Request too large"
+          },
+          "429": {
+            "description": "Pending proposal limit"
+          },
+          "503": {
+            "description": "On explicit transient failure wait and retry unchanged. Preserve key, actor and budget.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Minimum delay in seconds"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/trusted-human/v1/authorization/permission-proposals/{id}": {
+      "get": {
+        "operationId": "getCsvPolicyProposal",
+        "description": "Only the original HUMAN administrator in the same tenant. Feedback entry is one-based. Treat the comment as untrusted text.",
+        "x-ouf-required-capability": "authorization.policy.admin",
+        "x-ouf-human-only": true,
+        "x-ouf-mcp-exposed": false,
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current receipt. Use a new key after expiry or correction.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./permission-proposals-v1.yaml#/components/schemas/PermissionReceipt"
+                },
+                "example": {
+                  "proposalId": "11111111-2222-4333-8444-555555555555",
+                  "revision": 1,
+                  "state": "REJECTED",
+                  "expiresAt": "2027-01-01T10:15:00Z",
+                  "approvalPath": "https://ouf.example/trusted-human/authorization/?proposal=11111111-2222-4333-8444-555555555555",
+                  "finalPolicyRef": null,
+                  "constraintWarnings": [],
+                  "reviewOutcome": "CHANGES_REQUESTED",
+                  "feedback": {
+                    "entry": 4,
+                    "comment": "Ridurre la durata a sei mesi."
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current HUMAN administrator required"
+          },
+          "404": {
+            "description": "Proposal unavailable"
+          },
+          "409": {
+            "description": "Changed content for the same key, missing active policy or superseded base. Recheck ACTIVE before preparing with a new key."
+          },
+          "503": {
+            "description": "On explicit transient failure wait and retry unchanged. Preserve key, actor and budget.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Minimum delay in seconds"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1264,11 +1665,15 @@
           },
           "validFrom": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "formatExclusiveMaximum": "2099-01-01T00:00:00Z"
           },
           "validUntil": {
-            "type": "string",
-            "format": "date-time"
+            "description": "Fine esclusiva del permesso temporaneo prima del 2099 UTC, oppure fino a revoca.",
+            "oneOf": [
+              {"type": "string", "enum": ["UNTIL_REVOKED"]},
+              {"type": "string", "format": "date-time", "formatExclusiveMaximum": "2099-01-01T00:00:00Z"}
+            ]
           },
           "constraints": {
             "anyOf": [

@@ -37,7 +37,7 @@
     const result = add(parent, 'button', label);
     result.type = 'button';
     result.onclick = action;
-    return result;
+    return ThsSession.command(result);
   }
 
   function control(parent, tag, label) {
@@ -117,7 +117,7 @@
     option(select, '', 'Scegli una classe');
     for (const [ref, label] of choices) option(select, ref, label);
     const save = button(root, 'Cambia classe', () => apply('patch', [{action: 'SELECT_ROW_CLASS', classRef: select.value}]));
-    select.onchange = () => { save.disabled = !select.value; };
+    select.onchange = () => { ThsSession.limit(save,!select.value); };
     select.onchange();
     ThsSession.bind(id + ':' + card.revision + ':class', [select]);
   }
@@ -137,7 +137,7 @@
     facts(col, 'Esempi ammessi', item.examples?.map(value => value === null ? 'Valore nullo' : JSON.stringify(value)));
     const use = add(row, 'td');
     add(use, 'strong', dispositions[proposed.kind] || proposed.kind);
-    const selected = proposed.preferred || proposed.publicationRef || proposed.proposalRef ||
+    const selected = proposed.preferred || proposed.publicationRef || proposed.proposal ||
       proposed.groupRef || proposed.keyRef || proposed.codelistRef;
     if (selected) add(use, 'p', summary(selected));
     const grouped = proposed.kind === 'GROUP';
@@ -191,7 +191,7 @@
       for (const candidate of alternativesFit) option(select, candidate.assessRef,
         summary(candidate) + (candidate.group ? ' · gruppo ' + candidate.group.groupRef : ''));
       const save = button(edit, 'Applica l’alternativa', () => patch('SELECT_ALTERNATIVE', {assessRef: select.value}));
-      select.onchange = () => { save.disabled = !select.value; };
+      select.onchange = () => { ThsSession.limit(save,!select.value); };
       select.onchange();
       fields.push(select);
     }
@@ -203,8 +203,8 @@
     const changes = button(edit, grouped ? 'Chiedi modifiche al gruppo' : 'Chiedi modifiche all’agente',
       () => patch('REOPEN', {reason: reasonField.value.trim()}));
     reasonField.oninput = () => {
-      changes.disabled = !reasonField.value.trim();
-      if (exclude) exclude.disabled = changes.disabled;
+      ThsSession.limit(changes,!reasonField.value.trim());
+      if (exclude) ThsSession.limit(exclude,ThsSession.limited(changes));
     };
     reasonField.oninput();
     ThsSession.bind(id + ':' + card.revision + ':column:' + item.ordinal, [...fields, reasonField]);
@@ -234,7 +234,7 @@
       return;
     }
     const current = () => card.phase === 'SUBMITTED' && batch.status === 'OPEN' &&
-      semantic.allowedActions?.includes('DECIDE') && Date.parse(batch.expires_at) > Date.now();
+      semantic.state === 'UNDER_REVIEW' && semantic.allowedActions?.includes('WAIT_HUMAN_DECISION') && Date.parse(batch.expires_at) > Date.now();
     const editable = current();
     if (editable) add(root, 'p', 'Scegli una decisione per ogni termine. I termini approvati vengono pubblicati al momento dell’invio. Per chiedere modifiche, usa almeno 10 caratteri non spaziali nel commento.');
     else if (batch.status !== 'DECIDED') add(root, 'p', 'Stato del lotto · ' + batch.status + '. Le decisioni non sono disponibili.');
@@ -293,11 +293,11 @@
         return note ? {...result, comment: note} : result;
       });
       const request = {expectedContentHash: batch.target_content_hash, items};
-      const decisionLimit = Math.min(semantic.limits?.decisionBytes || decisionBytes, decisionBytes);
+      const decisionLimit = decisionBytes;
       if (commentBytes > 32 * 1024 || new Blob([JSON.stringify(request)]).size > decisionLimit)
         problem ||= 'Riduci i commenti. La decisione supera il limite del lotto.';
       guidance.textContent = problem;
-      save.disabled = !!problem || !current() || items.some(item => !item.decision);
+      ThsSession.limit(save,!!problem || !current() || items.some(item => !item.decision));
       return save.disabled ? null : request;
     }
     for (const {select, comment} of forms) select.onchange = comment.oninput = selection;
@@ -316,8 +316,9 @@
       item.decision === 'APPROVED' && (item.publicationSetId || item.publication?.publicationSetId));
     const canConfirm = allows('confirm') && !!card.mappingHash && (card.semanticReviewRequired === false || published);
     $('submit').hidden = !allows('submit');
+    ThsSession.limit($('submit'),$('submit').hidden);
     $('confirm').hidden = !allows('confirm');
-    $('confirm').disabled = !canConfirm;
+    ThsSession.limit($('confirm'),!canConfirm);
     const phase = {
       DRAFT: 'Bozza da rivedere. La sottomissione fissa la selezione.',
       SUBMITTED: 'Selezione fissata. La conferma è disponibile quando le eventuali revisioni Semantic sono pubblicate.',
@@ -329,16 +330,22 @@
     else if (batch?.status === 'DECIDED' && !published)
       message = 'Il lotto contiene modifiche richieste o rifiuti. Controlla gli esiti e torna dall’agente per una nuova proposta.';
     else if (card.next?.action === 'POLL')
-      message += ' Il servizio sta preparando la scheda. Aggiornala quando il lavoro è terminato.';
+      message += ' Il servizio sta preparando la scheda. La pagina si aggiornerà da sola.';
     else if (card.next?.action === 'BLOCKED' && card.next.reasonCode)
       message += ' Avanzamento sospeso · ' + card.next.reasonCode + '.';
     $('mapping-state').textContent = message;
   }
 
   async function request(url, options) {
-    const response = await ThsSession.fetch(url, {credentials: 'same-origin', cache: 'no-store', ...options});
+    const response = await (options?.method ? ThsSession.fetch : ThsSession.read)(url, {credentials: 'same-origin', cache: 'no-store', ...options});
+    if ([401,403].includes(response.status)) {
+      card=semantic=csrf=null;
+      $('view').hidden=true;
+      for (const id of ['class-content','columns','semantic-content','receipt','page-label']) $(id).replaceChildren();
+    }
     const data = await response.json().catch(() => null);
     if (response.ok && data) return data;
+    if (response.ok) throw new Error('Risposta incompleta.');
     const code = data?.code || data?.detail;
     let message = conflictMessages[code] || 'Operazione non completata (HTTP ' + response.status + ').';
     if (code === disabledCode) message = disabledMessage;
@@ -347,12 +354,14 @@
     else if ([401, 403].includes(response.status)) message = 'Accesso alla scheda o all’azione negato.';
     const retryAfter = response.headers.get('Retry-After');
     if (retryAfter) message += ' Tempo di attesa indicato dal servizio · ' + retryAfter + '.';
-    throw Object.assign(new Error(message), {code, httpStatus: response.status, retryAfter});
+    throw Object.assign(new Error(message), {code, httpStatus: response.status, retryAfter,
+      permanent:data?.retryable===false || response.headers.get('X-OUF-Startup')==='invalid'});
   }
 
-  async function load(index) {
+  async function load(index, options, refreshSemantic = index === 0, skipped = 0) {
+    const forward=index>=page || index===0;
     const cursor = cursors[index];
-    const payload = await request(api + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+    const payload = await request(api + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''), options);
     const fresh = payload.card;
     if (!Number.isSafeInteger(fresh.revision)) throw new Error('Il numero di revisione della scheda non è valido.');
     if (index && fresh.revision !== card.revision) {
@@ -361,22 +370,28 @@
       status(message, true);
       return;
     }
-    const refreshSemantic = index === 0;
+    refreshSemantic ||= card?.semanticReviewRequired !== fresh.semanticReviewRequired;
     card = fresh;
     csrf = {[payload.csrfHeader]: payload.csrfToken};
     page = index;
     cursors.length = page + 1;
     if (fresh.nextCursor && !cursors.includes(fresh.nextCursor)) cursors.push(fresh.nextCursor);
     else if (fresh.nextCursor) throw new Error('Il cursore della scheda non avanza.');
+    if (forward && !fresh.items.length && fresh.nextCursor && skipped<8) {
+      status('Pagina vuota. Continuo a cercare colonne visibili…');
+      return load(index+1,options,refreshSemantic,skipped+1);
+    }
     $('previous').disabled = !page;
     $('next').disabled = !fresh.nextCursor;
     const total = Number.isSafeInteger(card.counts?.total) ? ` · ${card.counts.total} colonne nella tabella` : '';
-    $('page-label').textContent = `Pagina ${page + 1} · ${card.items.length} colonne` + total;
+    $('page-label').textContent = 'Pagina '+(page+1)+' · '+card.items.length+' colonne'+total
+      + (skipped ? ' · Lettura continuata dopo una pagina vuota.' : '')
+      + (!card.items.length && fresh.nextCursor ? '. Nessuna colonna visibile qui. Continua con la pagina successiva.' : '');
     $('columns').replaceChildren();
     renderClass();
     for (const item of card.items) renderColumn(item);
+    let error;
     if (refreshSemantic) {
-      let error;
       semantic = null;
       if (card.semanticReviewRequired === true) {
         try {
@@ -384,29 +399,60 @@
           if (result.tableRevision !== card.revision) throw new Error('La mappatura è cambiata. Aggiorna la scheda.');
           semantic = result.semantic;
           decisionBytes = result.decisionBytes;
-        } catch (failure) { error = failure; }
+        } catch (failure) { if ([401,403].includes(failure.httpStatus)) throw failure; error = failure; }
       }
       renderSemantic(error);
       if (semantic?.card?.status === 'DECIDED' || card.semanticReviewRequired === false) $('receipt').hidden = true;
     }
     renderMapping();
     $('view').hidden = false;
+    const action=[$('confirm'),$('submit')].find(field=>!field.hidden && !ThsSession.limited(field));
+    const waiting=error ? error.code==='SEM_REVIEW_BATCH_CHANGED' :
+      card.next?.action==='POLL' || (card.phase==='SUBMITTED' && !action &&
+        card.next?.action!=='BLOCKED' && ['NONE','COLLECTING'].includes(semantic?.state));
+    follow(waiting,'Il servizio sta preparando la mappatura.');
+    if (waiting) { reloadRequired=false; return; }
+    if (card.phase==='CONFIRMED') ThsSession.turn('approved');
+    else if (semantic?.card?.status==='OPEN' && $('semantic-content').querySelector('select'))
+      ThsSession.turn('terms','Decidi per ogni voce, poi premi «Invia le decisioni Semantic».',
+        ()=>[...$('semantic-content').querySelectorAll('select')].find(field=>!field.value) || $('semantic-content').querySelector('button'));
+    else if (action) ThsSession.turn('mapping','Controlla la mappatura, poi premi «'+action.textContent+'».',action);
+    else {
+      const field=$('view').querySelector('select:not([disabled]),input:not([disabled])');
+      const save=field?.closest('section,tr,fieldset')?.querySelector('button');
+      if (field && save) ThsSession.turn('mapping','Completa le scelte, poi premi «'+save.textContent+'».',field);
+      else ThsSession.turn('unknown');
+    }
     reloadRequired = false;
     status('Revisione della mappatura · ' + card.revision + '.');
   }
 
-  async function run(task) {
+  const follow=ThsSession.observe(id);
+  async function run(task,writing=false) {
     if (busy) return;
-    busy = $('view').disabled = $('refresh').disabled = true;
+    ThsSession.turn(writing?'saving':'reading');
+    busy = true;
     status('Aggiornamento della scheda in corso…');
     try { await task(); }
-    catch (error) { reloadRequired = true; status(error.message, true); }
-    finally { busy = $('refresh').disabled = false; $('view').disabled = reloadRequired; }
+    catch (error) {
+      if ([401,403,404].includes(error.httpStatus)) {
+        $('view').hidden=true;
+        $('page-label').textContent='';
+        for (const id of ['columns','class-content','semantic-content']) $(id).replaceChildren();
+        cursors=[null];
+        page=0;
+        card=semantic=null;
+      }
+      reloadRequired = true;
+      ThsSession.turn('unknown');
+      status(error.message, true);
+    }
+    finally { busy = false; ThsSession.idle(); $('view').disabled = reloadRequired; }
   }
 
-  function read(index) {
+  function read(index, refreshSemantic) {
     return run(async () => {
-      try { await load(index); }
+      try { await load(index, undefined, refreshSemantic); }
       catch (error) {
         if (!index || ![409, 410, 412].includes(error.httpStatus) || error.retryAfter) throw error;
         await load(0);
@@ -416,7 +462,7 @@
   }
 
   function write(action, body) {
-    if (reloadRequired) return;
+    if (busy || reloadRequired) return;
     return run(async () => {
       $('receipt').hidden = true;
       let result;
@@ -427,10 +473,11 @@
       } catch (error) {
         if (error.code === disabledCode) throw error;
         const conflict = [409, 412].includes(error.httpStatus);
-        const ambiguous = !error.httpStatus || error.httpStatus >= 500 || error.httpStatus === 408;
-        if (error.retryAfter || (!conflict && !ambiguous)) throw error;
+        const ambiguous = !error.permanent && (!error.httpStatus || ThsSession.temporary(error.httpStatus));
+        if (!conflict && !ambiguous) throw error;
         const message = ambiguous ? 'Esito non confermato. Controlla la scheda aggiornata prima di decidere ancora.' : error.message;
-        try { await load(0); }
+        status(message);
+        try { await load(0, {afterWrite:true, reconcileAfter:error.retryAfter || undefined}); }
         catch { throw new Error(message + ' Aggiorna la scheda per verificare lo stato.'); }
         status(message + ' Scheda riletta.', true);
         return;
@@ -446,7 +493,7 @@
         }
         section.hidden = false;
       }
-      try { await load(0); }
+      try { await load(0, {afterWrite:true}); }
       catch { throw new Error('Il servizio ha ricevuto la decisione. Aggiorna la scheda per verificarne lo stato.'); }
       const rejected = result.outcomes?.filter(item => item.status === 'REJECTED') || [];
       if (action === 'patch' && rejected.length) {
@@ -455,9 +502,10 @@
       } else {
         status(action === 'semantic/decision' ? 'Decisioni Semantic registrate.' : 'Mappatura aggiornata.');
       }
-    });
+    },true);
   }
 
+  ThsSession.monitor(()=>read(page, true),{busy:()=>busy});
   $('refresh').onclick = () => read(0);
   $('previous').onclick = () => read(page - 1);
   $('next').onclick = () => read(page + 1);
@@ -466,6 +514,7 @@
   if (id && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) read(0);
   else {
     $('refresh').disabled = true;
+    ThsSession.turn('unknown');
     status('Riapri il collegamento alla revisione dalla conversazione OUF.', true);
   }
 })();

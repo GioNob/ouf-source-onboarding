@@ -1,6 +1,8 @@
 import importlib.util
+import sys
 from datetime import datetime, timezone
 import pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "scripts"))
 import tempfile
 import unittest
 
@@ -38,6 +40,17 @@ class TemporaryGrantProposalTest(unittest.TestCase):
             grants,"subject-a","urban.object.search","ouf-lab","capability",now
         )
         self.assertEqual([x["grantId"] for x in got],["g"])
+
+    def test_permanent_grant_blocks_duplicate(self):
+        grant = dict(subjectId="s", tenantId="t", capabilityId="read", validFrom="2026-01-01T00:00:00Z",
+                     validUntil="UNTIL_REVOKED", constraints={"resourceType": "capability"})
+        def matching():
+            return m.active_equivalent([grant], "s", "read", "t", "capability", datetime(2028,1,1,tzinfo=timezone.utc))
+        self.assertEqual(matching(), [grant])
+        for bad in (None, "", "FOREVER", "2099-01-01T00:00:00Z"):
+            grant["validUntil"] = bad
+            with self.assertRaises(ValueError):
+                matching()
 
     def test_expired_equivalent_does_not_block(self):
         now=datetime(2026,9,24,10,30,tzinfo=timezone.utc)

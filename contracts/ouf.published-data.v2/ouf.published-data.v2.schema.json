@@ -1,0 +1,554 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:published-data:v2",
+  "title": "I tuoi dati pubblicati",
+  "description": "POST HUMAN sul percorso /api/udp/v1/objects/published. Limite UDP di 3 MiB e limite THS di 4 MiB. Il conteggio indica le sole righe principali leggibili.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/page"
+    },
+    {
+      "$ref": "#/$defs/continuation"
+    }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "publicationRef",
+        "sourceId",
+        "canonicalType",
+        "practiceRef"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.published-data.v2"
+        },
+        "publicationRef": {
+          "$ref": "#/$defs/publicationRef"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/selector"
+        },
+        "canonicalType": {
+          "$ref": "#/$defs/selector"
+        },
+        "practiceRef": {
+          "$ref": "#/$defs/id"
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 50
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        }
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "publicationRef",
+        "visibleHash",
+        "count",
+        "heldRows",
+        "linksRestricted",
+        "items",
+        "nextCursor"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.published-data.v2"
+        },
+        "publicationRef": {
+          "$ref": "#/$defs/publicationRef"
+        },
+        "visibleHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "heldRows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Righe del file ferme in quarantena. Non sono fra gli elementi pubblicati."
+        },
+        "linksRestricted": {
+          "type": "boolean",
+          "description": "Avviso generale sulla configurazione. Non indica il numero o la posizione di elementi nascosti."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/row"
+          }
+        },
+        "nextCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "continuation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "publicationRef",
+        "visibleHash",
+        "count",
+        "heldRows",
+        "linksRestricted",
+        "items",
+        "nextCursor"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.published-data.v2"
+        },
+        "publicationRef": {
+          "$ref": "#/$defs/publicationRef"
+        },
+        "visibleHash": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "heldRows": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Righe del file ferme in quarantena. Non sono fra gli elementi pubblicati."
+        },
+        "linksRestricted": {
+          "type": "boolean",
+          "description": "Avviso generale sulla configurazione. Non indica il numero o la posizione di elementi nascosti."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "groups"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "groups": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "objects",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Identificatore del nodo terminale del percorso nel mapping."
+                    },
+                    "objects": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 50,
+                      "items": {
+                        "$ref": "#/$defs/object"
+                      }
+                    },
+                    "nextCursor": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/$defs/cursor"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "nextCursor": {
+          "type": "null"
+        }
+      }
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "properties",
+        "groups"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "properties": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/property"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/group"
+          }
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "objects",
+        "nextCursor"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identificatore del nodo terminale del percorso nel mapping."
+        },
+        "objects": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/object"
+          }
+        },
+        "nextCursor": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "anyOf": [
+        {
+          "properties": {
+            "objects": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "nextCursor": {
+              "$ref": "#/$defs/cursor"
+            }
+          }
+        }
+      ]
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "properties"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "properties": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/property"
+          }
+        }
+      }
+    },
+    "property": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "propertyIri",
+        "value"
+      ],
+      "properties": {
+        "node": {
+          "type": "string",
+          "minLength": 1
+        },
+        "propertyIri": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/scalar"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/scalar"
+              }
+            }
+          ]
+        },
+        "labels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/label"
+          },
+          "description": "Nomi ufficiali dei valori riconosciuti, al massimo uno per valore. Provengono solo dall'indice fissato per la pubblicazione. Manca se non ci sono nomi disponibili."
+        }
+      }
+    },
+    "label": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label",
+        "language"
+      ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "description": "Uguale, carattere per carattere, a un valore testuale della stessa proprietà."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "pattern": "^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$",
+          "description": "Lingua dichiarata dall'indice, null se assente."
+        }
+      }
+    },
+    "scalar": {
+      "type": [
+        "string",
+        "number",
+        "boolean",
+        "null"
+      ]
+    },
+    "selector": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "publicationRef": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*:[A-Za-z0-9][A-Za-z0-9_.-]*:sha256:[a-f0-9]{64}$"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+    },
+    "cursor": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{107,256}$",
+      "description": "Posizione opaca legata a persona, tenant, pubblicazione e generazione. Per i gruppi include anche riga e percorso."
+    }
+  },
+  "examples": [
+    {
+      "contract": "ouf.published-data.v2",
+      "sourceId": "csv-example",
+      "canonicalType": "CSV_EXAMPLE",
+      "practiceRef": "10000000-0000-4000-8000-000000000001",
+      "publicationRef": "10000000-0000-4000-8000-000000000001:1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pageSize": 50
+    },
+    {
+      "contract": "ouf.published-data.v2",
+      "publicationRef": "10000000-0000-4000-8000-000000000001:1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "visibleHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "count": 2,
+      "heldRows": 0,
+      "linksRestricted": true,
+      "nextCursor": null,
+      "items": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "properties": [
+            {
+              "node": "record",
+              "propertyIri": "urn:example:title",
+              "value": "Scuola A"
+            },
+            {
+              "node": "record",
+              "propertyIri": "urn:example:kind",
+              "value": "urn:example:kind:primary",
+              "labels": [
+                {
+                  "value": "urn:example:kind:primary",
+                  "label": "Scuola primaria",
+                  "language": "it"
+                }
+              ]
+            }
+          ],
+          "groups": [
+            {
+              "path": "place",
+              "objects": [
+                {
+                  "id": "10000000-0000-4000-8000-000000000011",
+                  "properties": [
+                    {
+                      "node": "place",
+                      "propertyIri": "urn:example:title",
+                      "value": "Via Roma 10"
+                    }
+                  ]
+                },
+                {
+                  "id": "10000000-0000-4000-8000-000000000012",
+                  "properties": [
+                    {
+                      "node": "place",
+                      "propertyIri": "urn:example:title",
+                      "value": "Via Verdi 4"
+                    }
+                  ]
+                }
+              ],
+              "nextCursor": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+            }
+          ]
+        },
+        {
+          "id": "10000000-0000-4000-8000-000000000003",
+          "properties": [
+            {
+              "node": "record",
+              "propertyIri": "urn:example:title",
+              "value": "Scuola B"
+            }
+          ],
+          "groups": [
+            {
+              "path": "place",
+              "objects": [
+                {
+                  "id": "10000000-0000-4000-8000-000000000011",
+                  "properties": [
+                    {
+                      "node": "place",
+                      "propertyIri": "urn:example:title",
+                      "value": "Via Roma 10"
+                    }
+                  ]
+                }
+              ],
+              "nextCursor": null
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "contract": "ouf.published-data.v2",
+      "sourceId": "csv-example",
+      "canonicalType": "CSV_EXAMPLE",
+      "practiceRef": "10000000-0000-4000-8000-000000000001",
+      "publicationRef": "10000000-0000-4000-8000-000000000001:1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pageSize": 50,
+      "cursor": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+    },
+    {
+      "contract": "ouf.published-data.v2",
+      "publicationRef": "10000000-0000-4000-8000-000000000001:1:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "visibleHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "count": 2,
+      "heldRows": 0,
+      "linksRestricted": true,
+      "nextCursor": null,
+      "items": [
+        {
+          "id": "10000000-0000-4000-8000-000000000002",
+          "groups": [
+            {
+              "path": "place",
+              "objects": [
+                {
+                  "id": "10000000-0000-4000-8000-000000000013",
+                  "properties": [
+                    {
+                      "node": "place",
+                      "propertyIri": "urn:example:title",
+                      "value": "Via Nuova 2"
+                    }
+                  ]
+                }
+              ],
+              "nextCursor": null
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

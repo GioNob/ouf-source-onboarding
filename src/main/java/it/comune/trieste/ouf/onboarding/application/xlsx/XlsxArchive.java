@@ -47,6 +47,10 @@ public final class XlsxArchive {
   }
 
   public static void verify(byte[] bytes, Limits limits) {
+    verify(bytes,limits,false);
+  }
+
+  static void verify(byte[] bytes, Limits limits, boolean derivedTable) {
     try (var input = new ZipInputStream(new ByteArrayInputStream(bytes))) {
       var directory = new HashMap<String,ZipEntry>();
       byte[] buffer = new byte[16384];
@@ -79,23 +83,32 @@ public final class XlsxArchive {
         if (!directory.isEmpty()) throw mismatch();
       }
       // Parse the very same local streams that passed the bounds above.
-      inspectPackage(bytes, limits);
+      inspectPackage(bytes, limits, derivedTable);
     } catch (IOException | XMLStreamException | IllegalArgumentException e) {
       throw mismatch();
     }
   }
 
-  private static void inspectPackage(byte[] bytes, Limits limits) throws IOException, XMLStreamException {
+  private static void inspectPackage(byte[] bytes, Limits limits, boolean derivedTable) throws IOException, XMLStreamException {
     var xml = XMLInputFactory.newDefaultFactory();
     xml.setProperty(XMLInputFactory.SUPPORT_DTD, false);
     xml.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
     var worksheets = new HashSet<String>();
     var sheetRefs = new ArrayList<String>();
     boolean workbookType = false;
+    int cells = 0, text = 0;
     try (var in = new ZipInputStream(new ByteArrayInputStream(bytes))) {
       for (ZipEntry entry; (entry = in.getNextEntry()) != null;) {
         String name = entry.getName();
-        if (!Set.of(TYPES, WORKBOOK, "xl/_rels/workbook.xml.rels").contains(name)) continue;
+        String path = name.toLowerCase(Locale.ROOT);
+        if (path.startsWith("xl/embeddings/") || path.startsWith("xl/activex/") ||
+            path.startsWith("xl/externallinks/") || path.startsWith("xl/macrosheets/") ||
+            path.startsWith("xl/querytables/") || path.equals("xl/connections.xml")) throw mismatch();
+        boolean relationships = path.endsWith(".rels");
+        // Count actual XML events, never the dimension declared by the producer. Bound the
+        // shared strings and cells before building POI's in-memory model, including hidden sheets.
+        boolean content = derivedTable && path.endsWith(".xml") && !TYPES.equals(name) && !WORKBOOK.equals(name);
+        if (!TYPES.equals(name) && !WORKBOOK.equals(name) && !relationships && !content) continue;
         var reader = xml.createXMLStreamReader(new FilterInputStream(in) {
           @Override public void close() { /* The ZIP owns the stream. */ }
         });
@@ -104,6 +117,13 @@ public final class XlsxArchive {
           while (reader.hasNext()) {
             int event = reader.next();
             if (event == XMLStreamConstants.DTD) throw mismatch();
+            if (content) {
+              if (event == XMLStreamConstants.START_ELEMENT && "c".equals(reader.getLocalName())
+                  && ++cells > ExcelSheet.MAX_CELLS) throw limit("xlsx.cells");
+              if (event == XMLStreamConstants.CHARACTERS || event == XMLStreamConstants.CDATA)
+                if ((text += reader.getTextLength()) > ExcelSheet.MAX_TEXT) throw limit("xlsx.text");
+              continue;
+            }
             if (event != XMLStreamConstants.START_ELEMENT) continue;
             if (root) {
               String element = TYPES.equals(name) ? "Types" : WORKBOOK.equals(name) ? "workbook" : "Relationships";
@@ -115,16 +135,22 @@ public final class XlsxArchive {
               String type = reader.getAttributeValue(null, "ContentType");
               if (type == null) continue;
               String lower = type.toLowerCase(Locale.ROOT);
-              if (lower.contains("macro") || lower.contains("vba")) throw mismatch();
+              if (active(lower)) throw mismatch();
               if ("Override".equals(reader.getLocalName()) && ("/" + WORKBOOK).equals(reader.getAttributeValue(null,"PartName"))) {
                 if (workbookType || !MAIN.equals(type)) throw mismatch();
                 workbookType = true;
               }
             } else if (WORKBOOK.equals(name) && "sheet".equals(reader.getLocalName())) {
               sheetRefs.add(reader.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"));
-            } else if (name.endsWith(".rels") && "Relationship".equals(reader.getLocalName())
-                && "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet".equals(reader.getAttributeValue(null,"Type"))) {
-              worksheets.add(reader.getAttributeValue(null,"Id"));
+            } else if (relationships && "Relationship".equals(reader.getLocalName())) {
+              String mode = reader.getAttributeValue(null,"TargetMode");
+              String type = reader.getAttributeValue(null,"Type");
+              String target = reader.getAttributeValue(null,"Target");
+              if (mode != null && !"Internal".equals(mode) || type == null || active(type.toLowerCase(Locale.ROOT))
+                  || target == null || target.contains(":") || target.startsWith("//") || target.contains("\\")) throw mismatch();
+              if ("xl/_rels/workbook.xml.rels".equals(name)
+                  && "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet".equals(type))
+                worksheets.add(reader.getAttributeValue(null,"Id"));
             }
           }
         } finally { reader.close(); }
@@ -132,5 +158,11 @@ public final class XlsxArchive {
     }
     if (!workbookType) throw mismatch();
     if (sheetRefs.stream().filter(worksheets::contains).count() > limits.maxSheets()) throw limit("xlsx.max-sheets");
+  }
+
+  private static boolean active(String lower) {
+    return lower.contains("macro") || lower.contains("vba") || lower.contains("activex") || lower.contains("oleobject")
+        || lower.contains("externallink") || lower.contains("connections") || lower.contains("querytable")
+        || lower.endsWith("/package") || lower.endsWith("/control");
   }
 }

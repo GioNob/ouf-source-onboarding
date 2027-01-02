@@ -12,7 +12,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Component @Order(Ordered.HIGHEST_PRECEDENCE)
 public class CorrelationFilter extends OncePerRequestFilter {
   public static final String ATTRIBUTE="ouf.correlationId";
+  private static final String START="ouf.requestStartNanos";
+  static long start(HttpServletRequest request) {
+    return request.getAttribute(START) instanceof Long start?start:System.nanoTime();
+  }
   @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain) throws ServletException,IOException {
+    request.setAttribute(START,System.nanoTime());
     String supplied=request.getHeader("X-Correlation-ID");
     // Protected routes only echo a UUID in the request completion log.
     boolean protectedRoute=request.getRequestURI().endsWith("/managed-file-mcp/review-prepare")

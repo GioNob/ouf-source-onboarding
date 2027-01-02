@@ -154,9 +154,11 @@
         "IN_REVIEW",
         "APPROVED",
         "ACTIVE",
+        "CURRENT",
         "SUPERSEDED",
         "REJECTED",
         "REVOKED",
+        "WITHDRAWN",
         "CHANGES_REQUESTED"
       ],
       "x-ouf-semantics": {
@@ -180,9 +182,11 @@
         "IN_REVIEW": "Versione in revisione.",
         "APPROVED": "Versione approvata.",
         "ACTIVE": "Pubblicazione attiva.",
+        "CURRENT": "L’elenco è già aggiornato.",
         "SUPERSEDED": "Versione sostituita.",
         "REJECTED": "Versione rifiutata o ritirata.",
         "REVOKED": "Versione revocata.",
+        "WITHDRAWN": "Pubblicazione CSV ritirata da una persona e confermata da tutti i destinatari.",
         "CHANGES_REQUESTED": "Versione rifiutata con richiesta di modifiche registrata."
       }
     },
@@ -213,15 +217,19 @@
         "READINESS_BUDGET_EXHAUSTED",
         "READINESS_BLOCKED",
         "PUBLICATION_ACTIVE",
+        "CSV_ALREADY_CURRENT",
         "PUBLICATION_SUPERSEDED",
         "PUBLICATION_REVOKED",
+        "PUBLICATION_WITHDRAWN",
         "REVIEW_REJECTED",
         "REVIEW_CHANGES_REQUESTED",
         "CANDIDATE_WITHDRAWN",
         "REVISION_COMMAND_ABSENT",
         "CURRENT_REVIEW_REQUIRED",
         "OWNER_ERROR",
-        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE"
+        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE",
+        "CSV_REQUIREMENTS_COMPILED",
+        "CSV_REQUIREMENTS_REMAIN"
       ],
       "x-ouf-semantics": {
         "PROFILE_PENDING": "Il job può avanzare.",
@@ -247,15 +255,19 @@
         "READINESS_BUDGET_EXHAUSTED": "Il budget è esaurito. Le azioni indicano se è proponibile un nuovo budget HUMAN.",
         "READINESS_BLOCKED": "I prerequisiti del tentativo non sono dimostrati.",
         "PUBLICATION_ACTIVE": "Versione attiva.",
+        "CSV_ALREADY_CURRENT": "Il file e le scelte coincidono con la versione pubblicata.",
         "PUBLICATION_SUPERSEDED": "Versione sostituita.",
         "PUBLICATION_REVOKED": "Versione revocata.",
+        "PUBLICATION_WITHDRAWN": "Ritiro concluso. I dati non sono più pubblicati e questa pubblicazione non si ripristina.",
         "REVIEW_REJECTED": "Rifiuto della versione.",
         "REVIEW_CHANGES_REQUESTED": "Richiesta di modifiche con feedback registrato.",
         "CANDIDATE_WITHDRAWN": "Ritiro registrato.",
         "REVISION_COMMAND_ABSENT": "Il comando non risulta registrato per il riferimento interrogato.",
         "CURRENT_REVIEW_REQUIRED": "Il replay di create restituisce l’identità corrente. Leggere lo stato di revisione per i dettagli.",
         "OWNER_ERROR": "Errore applicativo. Usare anche il campo code preesistente.",
-        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE": "La busta serializzata eccede il limite di lettura. Ritirare la proposta e prepararne una più piccola."
+        "ONB_PUBLICATION_ENVELOPE_TOO_LARGE": "La busta serializzata eccede il limite di lettura. Ritirare la proposta e prepararne una più piccola.",
+        "CSV_REQUIREMENTS_COMPILED": "Pratica CSV in preparazione. Le sezioni esecutive le compila l’Onboarding: riprendere dall’analisi del file.",
+        "CSV_REQUIREMENTS_REMAIN": "Pratica CSV da correggere o verificare di nuovo. Riprendere dall’analisi del file."
       }
     },
     "action": {

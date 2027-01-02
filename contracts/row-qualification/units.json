@@ -1,0 +1,32 @@
+{
+  "units": [
+    {
+      "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+      "unitProfileRef": {
+        "profileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+        "profileVersion": 1,
+        "unitRef": "collection:0",
+        "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962"
+      },
+      "contracts": {
+        "model": "ouf.row-model.v2",
+        "bundle": "ouf.mapping-bundle.v1",
+        "outcome": "ouf.lot-outcome.v1"
+      }
+    },
+    {
+      "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+      "unitProfileRef": {
+        "profileId": "78076059-951e-5e0b-b731-c8dbc3e4cab1",
+        "profileVersion": 1,
+        "unitRef": "table:0",
+        "schemaHash": "sha256:5e2bf065e5dd83fa0935aa8110e2415bc4156b92decf8b3638f1536565e0918b"
+      },
+      "contracts": {
+        "model": "ouf.row-model.v2",
+        "bundle": "ouf.mapping-bundle.v1",
+        "outcome": "ouf.lot-outcome.v1"
+      }
+    }
+  ]
+}

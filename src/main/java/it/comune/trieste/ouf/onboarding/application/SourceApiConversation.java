@@ -47,6 +47,7 @@ public class SourceApiConversation {
   private final ObjectProvider<SourceApiCadence> cadence;
   @org.springframework.beans.factory.annotation.Autowired private ObjectProvider<SourceApiSchemaNotices> schemaNotices;
   private final boolean enabled;
+  @Value("${ouf.onboarding.row-control.periodic-enabled:false}") private boolean periodic;
   private final String publicOrigin;
 
   SourceApiConversation(JdbcClient db, TransactionTemplate tx, ObjectMapper json, CanonicalHash hashes,
@@ -106,24 +107,40 @@ public class SourceApiConversation {
       var notice = schemaNotices.getObject().nextNotice(p);
       if (notice.isPresent()) return notice.get();
     }
-    var candidates = db.sql("""
+    // Resolve the last visible practice only in its owner's scope.
+    UUID position=after==null?null:db.sql("""
+        select practice_id from ouf_onboarding.api_conversation
+        where tenant_id=:t and subject_id=:u and page_ref=:after
+        """).param("t",p.tenantId()).param("u",p.subjectId()).param("after",after)
+        .query(UUID.class).optional().orElseThrow(SourceApiConversation::denied);
+    var visible = PageWindow.visible(position,64,4,cursor -> db.sql("""
         select p.* from ouf_onboarding.api_conversation p
         where tenant_id=:t and subject_id=:u and (cast(:after as uuid) is null or practice_id>:after)
           and (not exists (select 1 from ouf_onboarding.api_conversation_selection s where s.practice_id=p.practice_id)
                or exists (select 1 from ouf_onboarding.api_conversation_selection s
                           where s.practice_id=p.practice_id and s.completed_at is null))
-        order by practice_id limit 65
-        """).param("t", p.tenantId()).param("u", p.subjectId()).param("after", after, java.sql.Types.OTHER)
-        .query().listOfRows();
-    var visible = candidates.stream().limit(64).filter(r -> permitted(p, READ, "binding", (String)r.get("binding_ref"), "READ"))
-          .filter(r -> current(id(r)).map(s -> permitted(p, READ, "source", (String)s.get("source_id"), "READ")).orElse(true))
-          .limit(4).toList();
-    boolean scanContinues = candidates.size() == 65;
-    if (visible.isEmpty() && !scanContinues) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
+        order by practice_id limit 64
+        """).param("t", p.tenantId()).param("u", p.subjectId()).param("after", cursor, java.sql.Types.OTHER)
+        .query().listOfRows(), SourceApiConversation::id,
+        r -> permitted(p, READ, "binding", (String)r.get("binding_ref"), "READ")
+          && selection(id(r)).stream().allMatch(s -> permitted(p, READ, "source", (String)s.get("source_id"), "READ")));
+    if (visible.isEmpty()) return answer("EMPTY", "SOURCE_API_ENDPOINT_REQUIRED", Map.of(),
         input("SOURCE_API_ENDPOINT_REQUIRED", REGISTER_TOOL, "Qual è l’endpoint pubblico? Non incollare credenziali in chat."));
-    if (visible.size() == 1 && after == null && !scanContinues) return observe(p, visible.getFirst());
-    boolean more = visible.size() == 4 || scanContinues;
-    var rows = visible.subList(0, Math.min(visible.size(),3)).stream()
+    if (visible.size() == 1 && after == null) {
+      var only=visible.getFirst();
+      boolean needsChoice=periodic && db.sql("""
+          select exists(select from ouf_onboarding.row_model_history h
+            join ouf_onboarding.api_conversation_selection s on s.practice_id=h.practice_id
+              and s.profile_id::text=h.material::jsonb#>>'{model,source,unitProfileRef,profileId}'
+            where h.practice_id=:p and h.tenant_id=:t and s.completed_at is null
+              and h.material::jsonb#>>'{model,contract}'=:contract
+              and h.material::jsonb#>>'{model,source,mode}'='SCHEMA')
+          """).param("p",id(only)).param("t",p.tenantId()).param("contract",RowV2.CONTRACT).query(Boolean.class).single();
+      if (!needsChoice) return observe(p, only);
+    }
+    var window=PageWindow.of(visible,3);
+    boolean more = window.more();
+    var rows = window.items().stream()
         .map(r -> Map.of("practiceRef", id(r).toString(), "state", r.get("credential_state"))).toList();
     var arguments = new LinkedHashMap<String,Object>();
     arguments.put("practices", rows);
@@ -133,7 +150,8 @@ public class SourceApiConversation {
     rows.forEach(r -> options.add(choice(READ_TOOL, Map.of("view", "OPEN", "practiceRef", r.get("practiceRef")),
         reason, "Riprendi la pratica selezionata.")));
     if (more) {
-      var cursor = visible.size() == 4 ? rows.getLast().get("practiceRef") : id(candidates.get(63)).toString();
+      var boundary=window.items().getLast();
+      var cursor=boundary.get("page_ref").toString();
       arguments.put("nextCursor", cursor);
       options.add(choice(READ_TOOL, Map.of("view", "OPEN", "after", cursor), reason, "Leggi altre pratiche."));
     } else options.add(choice(REGISTER_TOOL, null, reason, "Apri una nuova pratica."));
@@ -149,7 +167,9 @@ public class SourceApiConversation {
     try {
       catalog = sources.collections(p.tenantId(), p.subjectId(), binding, limit, after, correlation);
     } catch (DomainFailure problem) {
-      if (!"ONB_API_SOURCE_CREDENTIAL_REJECTED".equals(problem.code())) throw problem;
+      // The read waits like any other. The person need not: only another credential can end this wait.
+      if (!"ONB_API_SOURCE_CREDENTIAL_REJECTED".equals(problem.code())
+          && !SourceApiFetchPort.Failure.CREDENTIAL_REJECTED.equals(problem.properties().get("reason"))) throw problem;
       rejectedCredential(row);
       return credentialView(owned(p, practice, "ouf.source.api.collections.read", "READ"));
     }
@@ -467,6 +487,7 @@ public class SourceApiConversation {
         throw conflict("SOURCE_API_CREDENTIAL_EXPIRED");
       db.sql("update " + PRACTICE + " set credential_ref=:ref,credential_state='BINDING_AVAILABLE',version=version+1 where practice_id=:id")
           .param("ref", reference).param("id", practice).update();
+      recovery.credentialChanged(p.tenantId(), binding);
       return credentialView(owned(p, practice, REGISTRATION, "COMMAND"));
     });
   }
@@ -563,7 +584,7 @@ public class SourceApiConversation {
       fields.put("unitProfileRef", pin);
       var review = reviews.readApiConversation(p, source, profile);
       if (review.isPresent() && !(Boolean.TRUE.equals(entry.get("already_bound")) && "ACTIVE".equals(review.get().get("state"))))
-        return reviewView(fields, review.get());
+        return reviewView(p,fields, review.get());
       return unitRequired(row, entry, Map.of("unitProfileRef", pin, "selection", fields.get("selection"), "selectionCount", visible.size()));
     }
     var state = ((int)entry.get("ordinal")) == 0 ? "COLLECTION_SELECTED" : "NEXT_COLLECTION";
@@ -582,15 +603,40 @@ public class SourceApiConversation {
     return answer(state, reason, fields, call(SourceApiNext.PREPARE, complete, reason, "Prepara la collezione corrente."));
   }
 
-  private Map<String,Object> reviewView(Map<String,Object> fields, Map<String,Object> review) {
+  private Map<String,Object> reviewView(PrincipalContext p,Map<String,Object> fields, Map<String,Object> review) {
     for (var name : List.of("onboardingVersionId", "configurationHash", "analysisId", "reviewUrl", "expiresAt")) {
       if (review.get(name) != null) fields.put(name, review.get(name).toString());
     }
     fields.put("expectedVersion", review.get("lockVersion"));
     if (review.get("challengeId") != null) fields.put("reviewUrl", publicUrl(ROOT + "/review/" + review.get("challengeId")));
     return switch ((String)review.get("state")) {
-      case "APPROVED" -> answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
-          input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
+      case "APPROVED" -> {
+        var intent="cadence:"+fields.get("practiceRef")+":"+fields.get("onboardingVersionId")+":"+fields.get("expectedVersion");
+        var initial=UUID.nameUUIDFromBytes(intent.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // Follow only the retained quota replies for this exact review. UNION also fences a cyclic chain.
+        var key=db.sql("""
+            with recursive keys(next_key) as (
+              select :key::uuid
+              union
+              select (c.receipt->>'commandKey')::uuid from keys k
+              join ouf_onboarding.api_conversation_command c on c.command_key=k.next_key
+              where c.tenant_id=:t and c.subject_id=:u and c.practice_id=:id
+                and c.receipt->>'state'='QUOTA_EXCEEDED' and c.receipt->>'sourceId'=:s
+                and c.receipt->>'collection'=:c and c.receipt->>'onboardingVersionId'=:v
+                and c.receipt->>'expectedVersion'=:expected
+            )
+            select next_key from keys k where not exists (
+              select 1 from ouf_onboarding.api_conversation_command used
+              where used.tenant_id=:t and used.subject_id=:u and used.command_key=k.next_key)
+            """).param("key",initial).param("id",UUID.fromString((String)fields.get("practiceRef")))
+            .param("t",p.tenantId()).param("u",p.subjectId()).param("s",fields.get("sourceId"))
+            .param("c",fields.get("collection")).param("v",fields.get("onboardingVersionId"))
+            .param("expected",fields.get("expectedVersion").toString()).query(UUID.class).optional()
+            .orElseThrow(()->conflict("ONB_COMMAND_KEY_CONFLICT"));
+        fields.put("commandKey",key.toString());
+        yield answer("CADENCE_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", fields,
+            input("SOURCE_API_CADENCE_REQUIRED", "source.api.cadence.set", "Ogni quanto vuoi acquisire questa collezione?"));
+      }
       case "IN_REVIEW" -> Boolean.TRUE.equals(review.get("humanReviewPending"))
           ? answer("REVIEW_PENDING", "SOURCE_REVIEW", fields,
               waitStep(fields, "APPROVE_OR_REJECT", "SOURCE_REVIEW", "Esamina la proposta di attribuzione nella THS."))
@@ -672,7 +718,7 @@ public class SourceApiConversation {
   }
 
   void lock(String scope) {
-    db.sql("select pg_advisory_xact_lock(hashtextextended(:k,0))").param("k", "api-conversation:" + scope).query().singleRow();
+    ConversationLock.acquire(db,scope);
   }
 
   void lockCommand(PrincipalContext p, UUID key) { lock(p.tenantId() + ":" + p.subjectId() + ":" + key); }

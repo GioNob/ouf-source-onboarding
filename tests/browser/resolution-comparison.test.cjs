@@ -82,7 +82,7 @@ test('Resolution compares actual incoming and selected candidate rows, keeps JSO
   await page.locator('.target').first().locator('option').filter({hasText:'Oggetto · '+b}).waitFor({state:'attached'});
   await page.locator('.target').first().selectOption(b);
   await page.getByText('Dati del candidato non disponibili: la riga non indica un oggetto vuoto.').waitFor();
-  fail=true;await page.locator('#refresh').click();await page.locator('#status').filter({hasText:'HTTP 403'}).waitFor();assert.equal(await page.locator('article.case-card').count(),0);
+  fail=true;await page.locator('#refresh').click();await page.locator('#ths-turn').filter({hasText:'Accesso negato'}).waitFor();assert.equal(await page.locator('article.case-card').count(),0);
   assert.equal(posts.length,1);assert.deepEqual(errors,[]);
  }catch(error){fs.mkdirSync('target/browser-evidence',{recursive:true});await page.screenshot({path:'target/browser-evidence/resolution-failure.png',fullPage:true});throw error;}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
 });

@@ -7,6 +7,7 @@ must remain unchanged; only missing manifest grants may be added. Device Flow
 uses ouf-human-admin and keeps bearer tokens in memory only.
 """
 from __future__ import annotations
+from r4a_permission_validity import validity
 import argparse, hashlib, json, os, stat, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
@@ -33,6 +34,7 @@ def manifest(path):
         required={"grantId","capabilityId","tenantId","subjectId","servicePrincipalId","organizationId","validFrom","validUntil","constraints"}
         if set(g)!=required: raise ValueError("invalid grant fields")
         if g["grantId"] in ids: raise ValueError("duplicate grantId")
+        validity(g["validFrom"], g["validUntil"])
         ids.add(g["grantId"])
         if g["subjectId"] is not None: raise ValueError("SERVICE grant subjectId must be null")
         if not isinstance(g["servicePrincipalId"],str) or not g["servicePrincipalId"]: raise ValueError("servicePrincipalId required")

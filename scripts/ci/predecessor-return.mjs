@@ -6,10 +6,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {app, caps, policy, sha256, startFixture, tenant} from './predecessor-fixture.mjs';
-import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, json, prepareTimeZero, readPicker,
+import {approveRowProvenance, attemptRowActivation, createReturnSource, issuePicker, json, prepareTimeZero, previewFileUnit, readPicker,
   verifyApprovedRowProvenance, verifyReturn, verifyTimeZeroBlocked, verifyTimeZeroFeed, writePredecessor, writeCandidate} from './predecessor-scenario.mjs';
 import {verifyAuthorizationReturn, writeAuthorizationCandidate} from './predecessor-authorization.mjs';
 import {startMandateFixture} from './predecessor-mandates.mjs';
+import {assertCandidateHistory, candidateMigrations, compareVersions} from './predecessor-migrations.mjs';
 
 const [previous, candidate] = process.argv.slice(2);
 for (const id of [previous, candidate]) assert.match(id, /^sha256:[0-9a-f]{64}$/);
@@ -20,28 +21,33 @@ assert.ok(process.env.OUF_ONB_DB_PASSWORD);
 const docker = (...args) => execFileSync('docker', args, {encoding: 'utf8', timeout: 45_000}).trim();
 const user = 'ouf_onboarding';
 // The candidate's migrations come from the source tree under test, never from a hand-kept list (task-62h).
-const MIGRATIONS = readdirSync(new URL('../../src/main/resources/db/migration/', import.meta.url))
-  .map(script => ({script, match: /^V([0-9]+)__.+\.sql$/.exec(script)}))
-  .filter(item => item.match).map(item => ({script: item.script, version: Number(item.match[1])}))
-  .sort((a, b) => a.version - b.version);
-const LATEST = String(MIGRATIONS.at(-1).version);
+const MIGRATIONS = candidateMigrations(readdirSync(new URL('../../src/main/resources/db/migration/', import.meta.url)));
+const LATEST = MIGRATIONS.at(-1).version;
 // The known ordered history after V43 stays pinned; later scripts extend it.
-assert.deepEqual(MIGRATIONS.filter(item => item.version >= 44 && item.version <= 56).map(item => item.script),
+assert.deepEqual(MIGRATIONS.filter(({version}) => compareVersions(version, '44') >= 0 && compareVersions(version, '59') <= 0)
+  .map(item => item.script),
   ['V44__managed_profile_distinct_values.sql', 'V45__managed_value_map_preparation.sql',
     'V46__managed_file_handoff.sql', 'V47__managed_file_unit_binding.sql',
     'V48__managed_profile_operation.sql', 'V49__analysis_mandate_registry.sql',
     'V50__authorization_capability_revisions.sql', 'V51__published_row_provenance.sql',
     'V52__api_unit_registration.sql', 'V53__source_api_conversation.sql',
-    'V54__source_api_recovery.sql', 'V55__schema_change_v4.sql', 'V56__analysis_mandate_api_unit.sql']);
+    'V54__source_api_recovery.sql', 'V55__schema_change_v4.sql', 'V56__analysis_mandate_api_unit.sql',
+    'V57__analysis_mandate_file_unit.sql', 'V58__row_model_history.sql', 'V59__row_model_alignment.sql']);
 function sql(query) {
   return docker('exec', db, 'psql', '-XAtq', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', user, '-c', query);
 }
-function history(last) {
+function history() {
   const rows = JSON.parse(sql(`select json_agg(row_to_json(h) order by installed_rank)
     from ouf_onboarding.flyway_schema_history h where version is not null`));
   assert.ok(rows.every(r => r.success));
-  if (last) assert.equal(rows.at(-1).version, last);
   return rows;
+}
+
+function verifyPeriodicTablesUnused() {
+  const unused = sql(`select not exists (select 1 from ouf_onboarding.row_periodic_owner_proof)
+    and not exists (select 1 from ouf_onboarding.row_periodic_veto)
+    and not exists (select 1 from ouf_onboarding.row_periodic_probe)`);
+  assert.equal(unused, 't', 'the periodic tables must remain present and empty with the periodic profile disabled');
 }
 
 async function ready(container, phase, probe = () => fetch(app + '/actuator/health/readiness', {
@@ -91,7 +97,7 @@ try {
     'server.address': '127.0.0.1',
     'ouf.iam.enabled': true, 'ouf.iam.issuer': fixture.issuer, 'ouf.iam.audience': fixture.audience,
     'ouf.authorization.ths.enabled': true, 'ouf.authorization.ths.public-origin': 'https://ths.example.invalid',
-    'ouf.workflow.ths.gateway-base-url': app, 'ouf.authorization.delegation.key-file': '/ci/delegation',
+    'ouf.workflow.ths.gateway-base-url': fixture.issuer, 'ouf.authorization.delegation.key-file': '/ci/delegation',
     'ouf.onboarding.udp-identity.gateway-url': fixture.issuer,
     'ouf.onboarding.udp-identity.token-file': '/ci/object-token',
     'ouf.onboarding.default-owner': 'ci-owner',
@@ -136,20 +142,21 @@ try {
   await ready(old, 'predecessor on empty database');
   const baseline = history();
   // Supported predecessors: V43 (before distinct values), V45 (before the durable picker), V46 and later (exact deployed).
-  const baselineVersion = Number(baseline.at(-1).version);
-  assert.ok([43, 45].includes(baselineVersion) || baselineVersion >= 46, 'unsupported predecessor migration ' + baselineVersion);
-  if (process.env.OUF_ONB_RETURN_BASELINE) assert.equal(baseline.at(-1).version, process.env.OUF_ONB_RETURN_BASELINE);
-  const predecessorHasDistinctValues = baselineVersion >= 45;
-  const predecessorHasPicker = baselineVersion >= 46;
-  const predecessorHasUnitBindings = baselineVersion >= 47;
-  const authorizationReturn = baselineVersion >= 49;
+  const baselineVersion = baseline.at(-1).version;
+  const atLeast = version => compareVersions(baselineVersion, version) >= 0;
+  assert.ok(['43', '45'].includes(baselineVersion) || atLeast('46'), 'unsupported predecessor migration ' + baselineVersion);
+  if (process.env.OUF_ONB_RETURN_BASELINE) assert.equal(baselineVersion, process.env.OUF_ONB_RETURN_BASELINE);
+  const predecessorHasDistinctValues = atLeast('45');
+  const predecessorHasPicker = atLeast('46');
+  const predecessorHasUnitBindings = atLeast('47');
+  const authorizationReturn = atLeast('49');
   if (process.env.PREDECESSOR_IMAGE) assert.ok(authorizationReturn, 'deployed descriptor predecessor must support V49');
   // Seed only the isolated IAM policy; the runtime writes every onboarding row through HTTP.
   const bundle = policy(authorizationReturn), payload = JSON.stringify(bundle);
   assert.ok(!payload.includes("'"));
   sql(`begin;
     ${authorizationReturn ? `insert into ouf_authorization.capability_registration(capability_id,owner_ref,descriptor,registered_by)
-      select c->>'capabilityId',case when c->>'capabilityId' like 'ouf.source.api.%' then 'onboarding' else 'ci-fixture' end,c,'ci-fixture' from jsonb_array_elements('${payload}'::jsonb->'capabilities') c
+      select c->>'capabilityId',case when c->>'capabilityId' like 'ouf.source.api.%' or c->>'capabilityId' like 'ouf.onboarding.%' then 'onboarding' else 'ci-fixture' end,c,'ci-fixture' from jsonb_array_elements('${payload}'::jsonb->'capabilities') c
       on conflict (capability_id) do nothing;` : ''}
     insert into ouf_authorization.policy_bundle(bundle_id,version,published_at,published_by,content_hash,bundle_payload)
       values ('ci-return',1,'${bundle.publishedAt}','ci-fixture','sha256:${sha256(payload)}','${payload}'::jsonb);
@@ -162,11 +169,8 @@ try {
 
   const next = run(candidate);
   await ready(next, 'candidate on populated database');
-  const candidateHistory = history(LATEST);
-  assert.deepEqual(candidateHistory.slice(0, baseline.length), baseline, 'candidate must retain the exact deployed migration history');
-  const expected = MIGRATIONS.filter(item => item.version > baselineVersion).map(item => item.script);
-  assert.ok(expected.length > 0, 'the candidate must add at least one migration to prove the return');
-  assert.deepEqual(candidateHistory.slice(baseline.length).map(row => row.script), expected);
+  const candidateHistory = history();
+  assertCandidateHistory(MIGRATIONS, baseline, candidateHistory);
   assert.equal(candidateHistory.find(row => row.version === '50').checksum, -895634266, 'V50 Authorization checksum');
   assert.equal(candidateHistory.find(row => row.version === '51').checksum, 1041418286, 'V51 ROW provenance checksum');
   for (const [version, checksum] of [['52', -844992028], ['53', 714125049], ['54', 1150843804], ['55', -2033758824]]) {
@@ -254,27 +258,40 @@ try {
       'command', (select to_jsonb(c) from ouf_onboarding.api_prepare_command c where command_key='${apiCommand}'))::text`);
   }
   const apiEvidence = apiRows();
-  const timeZero = baselineVersion >= 49 ? await prepareTimeZero(fixture, sourceApi, seed.legacyReview) : null;
-  const mandateReturn = authorizationReturn && baselineVersion < 56;
+  const timeZero = atLeast('49') ? await prepareTimeZero(fixture, sourceApi, seed.legacyReview) : null;
+  const mandateReturn = authorizationReturn && !atLeast('56');
   let fileUnit;
   if (mandateReturn) {
     const {assetId, profileId} = result.typedFile;
     const params = new URLSearchParams({profileId, view: 'UNIT', unitRef: 'table:0'});
-    fileUnit = await json(`/api/onboarding/v1/managed-files/${assetId}/preview?${params}`,
+    const retainedUnit = await json(`/api/onboarding/v1/managed-files/${assetId}/preview?${params}`,
       {headers: {Authorization: 'Bearer ' + fixture.bearer()}});
+    fileUnit = await previewFileUnit(fixture, result.typedFile);
+    for (const key of ['profileId', 'profileVersion', 'unitRef'])
+      assert.equal(fileUnit[key], retainedUnit[key]);
+    assert.equal(fileUnit.origin.assetId, assetId);
+    assert.match(fileUnit.schemaHash, /^sha256:[0-9a-f]{64}$/);
+    assert.notEqual(fileUnit.schemaHash, retainedUnit.schemaHash);
   }
   docker('stop', next);
+  verifyPeriodicTablesUnused();
   if (mandateReturn) {
     const mandates = await startMandateFixture(work, fixture, sql, registered.unitProfileRef, fileUnit);
     try {
-      const candidateTls = run(candidate, false, mandates);
+      const candidateTls = run(candidate, false, {...mandates, properties: {...mandates.properties,
+        'ouf.onboarding.row-model.enabled': true, 'ouf.onboarding.row-model.v2-enabled': true,
+        'ouf.onboarding.row-control.csv-gateway-cert-sha256': 'c'.repeat(64)}});
       await ready(candidateTls, 'candidate mandate API', mandates.ready);
       await mandates.writeCandidate(seed.file);
       docker('stop', candidateTls);
 
+      assert.equal(sql(`select count(*) from ouf_authorization.analysis_mandate_api
+        where discovery_kind='API_SCHEMA' and state='ACTIVE'`), '0');
+      assert.equal(sql('select count(*) from ouf_onboarding.row_control_status where not complete'), '0');
       const predecessorTls = run(previous, false, mandates);
       await ready(predecessorTls, 'predecessor return on candidate data', mandates.ready);
       await mandates.verifyReturn(result.typedFile);
+      assert.deepEqual(history(), candidateHistory);
       docker('stop', predecessorTls);
 
       docker('start', candidateTls);
@@ -289,6 +306,13 @@ try {
   docker('start', old);
   assert.equal(docker('inspect', '-f', '{{.Image}}', old), previous);
   await ready(old, 'predecessor return on candidate data');
+  assert.equal(sql('select count(*) from ouf_onboarding.row_model_history'), '0',
+    'the disabled candidate and predecessor must leave V58 empty');
+  for (const table of ['row_model_batch', 'row_model_command', 'row_model_catalog_event'])
+    assert.equal(sql(`select count(*) from ouf_onboarding.${table}`), '0');
+  assert.equal(sql("select count(*) from ouf_authorization.analysis_mandate_api where discovery_kind='API_SCHEMA' and state='EXPIRED'"),
+    mandateReturn ? '1' : '0');
+  assert.equal(sql("select count(*) from ouf_authorization.analysis_mandate_api where discovery_kind is not null and state='ACTIVE'"), '0');
   if (authorizationProof) {
     await verifyAuthorizationReturn(fixture, authorizationProof);
     assert.equal(authorizationEvidence(), revisionEvidence);
@@ -334,7 +358,8 @@ try {
   // The predecessor creates a new CSV source after the return.
   const returnSource = await createReturnSource(fixture, returnedProfile);
   assert.match(returnSource.assetId, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(history(LATEST), candidateHistory);
+  assert.deepEqual(history(), candidateHistory);
+  verifyPeriodicTablesUnused();
   // V47 and later write an explicit binding. For earlier predecessors the view resolves the legacy write.
   assert.equal(sql(`select to_regclass('ouf_onboarding.managed_file_unit_binding') is not null
     and to_regclass('ouf_onboarding.managed_file_effective_binding') is not null`), 't');
@@ -367,8 +392,8 @@ try {
     const upgraded = run(candidate, true);
     await ready(upgraded, 'time zero enabled after the predecessor return');
     await verifyTimeZeroFeed(fixture, sourceApi, timeZero);
-    assert.deepEqual(history(LATEST), candidateHistory);
   }
+  assert.deepEqual(history(), candidateHistory);
   console.log('D-080 PASS: predecessor reconciled profile and review, preserving the picker and migration history through V' + LATEST);
 } finally {
   fixture.close();

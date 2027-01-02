@@ -29,7 +29,7 @@ class ManagedProfileBudgetRuntimeTest {
     db.sql("update ouf_onboarding.managed_file_asset set status='QUARANTINED' where asset_id=:a").param("a",a).update();return j;
   }
   Map<String,Object> card(UUID a,UUID j){return files.profileRecoveryCard(a,j,principal,actor);}
-  ManagedProfileJobs.BudgetDecision decision(Map<String,Object> c,String key){return new ManagedProfileJobs.BudgetDecision(((Number)c.get("expectedVersion")).longValue(),((Number)c.get("expectedGeneration")).longValue(),(String)c.get("inputBindingHash"),(String)c.get("reviewHash"),key,"Dependency permission repaired; inspect the same immutable input",3,900);}
+  ManagedProfileJobs.BudgetDecision decision(Map<String,Object> c,String key){return new ManagedProfileJobs.BudgetDecision(((Number)c.get("expectedVersion")).longValue(),((Number)c.get("expectedGeneration")).longValue(),(String)c.get("inputBindingHash"),(String)c.get("reviewHash"),key,"Dependency permission repaired; inspect the same immutable input",ManagedProfileJobs.RECOVERY_PROFILE,900);}
   Map<String,Object> grant(UUID a,UUID j,String key){return files.grantProfileBudget(a,j,principal,actor,decision(card(a,j),key));}
   ManagedProfileJobs.Resume resumeDecision(Map<String,Object> c){return new ManagedProfileJobs.Resume(((Number)c.get("expectedVersion")).longValue(),((Number)c.get("expectedGeneration")).longValue(),(String)c.get("inputBindingHash"),(UUID)c.get("sessionId"));}
   Map<String,Object> resume(UUID a,UUID j,Map<String,Object> c){return files.resumeProfile(a,j,principal,actor,resumeDecision(c));}
@@ -69,15 +69,15 @@ class ManagedProfileBudgetRuntimeTest {
       assertThat(db.sql("select count(*) from ouf_onboarding.managed_profile_budget_session").query(Long.class).single()).isOne();
     }finally{pool.shutdownNow();}
   }
-  @Test void threeNewAttemptsExhaustAtCumulativeEightAndAnotherSessionRequiresAnotherHumanDecision(){
+  @Test void activatedRecoveryKeepsItsHistoryBeyondThreeFailures(){
     UUID a=asset(),j=failed(a);resume(a,j,grant(a,j,"first-session"));
     for(int n=6;n<=8;n++){var attempt=claim();assertThat(attempt).containsEntry("attempts",n);
       files.failProfile(j,"same-worker",generation(attempt),"ONB_FILE_PROFILE_FAILED","Gateway object read failed with status 503",Duration.ZERO,true);if(n<8)due(j);}
-    assertThat(files.profileJob(a,j)).containsEntry("state","FAILED").containsEntry("attempts",8).containsEntry("failure_class","EXHAUSTED");
-    assertThat(card(a,j)).containsEntry("sessionState","EXHAUSTED").containsEntry("budgetAvailableToGrant",true);
-    assertThat(files.claimProfile("worker",Duration.ofMinutes(2),Instant.now())).isEmpty();
-    assertThat(grant(a,j,"second-session")).containsEntry("sessionBaseAttempts",8).containsEntry("status","FAILED");
-    assertThat(db.sql("select count(*) from ouf_onboarding.managed_profile_budget_session").query(Long.class).single()).isEqualTo(2);
+    assertThat(files.profileJob(a,j)).containsEntry("state","RETRY_WAIT").containsEntry("attempts",8);
+    assertThat(card(a,j)).containsEntry("sessionState","ACTIVE").containsEntry("budgetAvailableToGrant",false);
+    due(j);
+    files.completeProfile(j,"same-worker",generation(claim()),csv,"profile://fixture");
+    assertThat(card(a,j)).containsEntry("sessionState","COMPLETED").containsEntry("cumulativeAttempts",9);
   }
   @Test void sameWorkerNameCannotCommitAnExpiredGeneration(){
     UUID a=asset();UUID j=(UUID)files.requestProfile(a,"initial").get("job_id");var first=claim();
@@ -97,18 +97,17 @@ class ManagedProfileBudgetRuntimeTest {
     assertThat(card(a,j)).containsEntry("status","CANCELLED").containsEntry("sessionState","CANCELLED").containsEntry("cumulativeAttempts",6);
     assertThat(files.claimProfile("worker",Duration.ofMinutes(2),Instant.now())).isEmpty();
   }
-  @Test void transientBackoffHasJitterAndRetryAfterBeyondElapsedBudgetStopsImmediately(){
+  @Test void transientBackoffRespectsLongRetryAfter(){
     UUID a=asset(),j=(UUID)files.requestProfile(a,"initial").get("job_id");var attempt=claim();
     files.failProfile(j,"same-worker",generation(attempt),"ONB_FILE_PROFILE_FAILED","Gateway object read failed with status 503",Duration.ZERO,true);
     double delay=db.sql("select extract(epoch from next_attempt_at-updated_at)::float8 from ouf_onboarding.file_profile_job where job_id=:j").param("j",j).query(Double.class).single();assertThat(delay).isBetween(3.5,6.5);
     due(j);attempt=claim();files.failProfile(j,"same-worker",generation(attempt),"ONB_FILE_PROFILE_FAILED","Gateway object read failed with status 503",Duration.ofHours(2),true);
-    assertThat(files.profileJob(a,j)).containsEntry("state","FAILED").containsEntry("failure_class","EXHAUSTED").containsEntry("attempts",2);
+    assertThat(files.profileJob(a,j)).containsEntry("state","RETRY_WAIT").containsEntry("failure_class","TRANSIENT").containsEntry("attempts",2);
     assertThat(files.claimProfile("worker",Duration.ofMinutes(2),Instant.now())).isEmpty();
   }
-  @Test void hoursOldQueuedOperationCannotRestartItsElapsedBudget(){
-    UUID a=asset(),j=UUID.randomUUID();db.sql("insert into ouf_onboarding.file_profile_job(job_id,asset_id,idempotency_key,created_at,budget_profile) values(:j,:a,'old',clock_timestamp()-interval '25 hours','managed-profile-initial.v1')").param("j",j).param("a",a).update();
-    assertThat(files.claimProfile("worker",Duration.ofMinutes(2),Instant.now())).isEmpty();
-    assertThat(files.profileJob(a,j)).containsEntry("attempts",0).containsEntry("state","FAILED").containsEntry("failure_class","EXHAUSTED");
+  @Test void after48HoursQueuedOperationContinues(){
+    UUID a=asset(),j=UUID.randomUUID();db.sql("insert into ouf_onboarding.file_profile_job(job_id,asset_id,idempotency_key,created_at,budget_profile) values(:j,:a,'old',clock_timestamp()-interval '48 hours','managed-profile-initial.v1')").param("j",j).param("a",a).update();
+    assertThat(claim()).containsEntry("attempts",1).containsEntry("state","RUNNING");
     assertThat(files.requestProfile(a,"fresh-key").get("job_id")).isEqualTo(j);
   }
   @Test void unknownOutcomeOrInputDriftCannotBeOverriddenByBudget(){
@@ -154,21 +153,30 @@ class ManagedProfileBudgetRuntimeTest {
     db.sql("""
         insert into ouf_onboarding.managed_profile_budget_session(session_id,job_id,asset_id,tenant_id,subject_id,command_key,
           request_hash,input_binding_hash,decision_ref,reason,profile,base_attempts,prior_job,prior_session_id,prior_quarantine_id,
-          issued_job_version,issued_generation,maximum_attempts,maximum_elapsed_seconds,issued_at,expires_at,state,activated_at,resume_request_hash)
+          issued_job_version,issued_generation,start_within_seconds,issued_at,expires_at,state,activated_at,resume_request_hash)
         select :id,job_id,asset_id,tenant_id,subject_id,'hours-old',request_hash,input_binding_hash,gen_random_uuid(),reason,profile,
-          base_attempts,prior_job,session_id,prior_quarantine_id,issued_job_version,issued_generation,3,900,issued_at-interval '2 hours',
-          expires_at-interval '2 hours','ACTIVE',case when :active then issued_at-interval '2 hours' else null end,
+          base_attempts,prior_job,session_id,prior_quarantine_id,issued_job_version,issued_generation,900,issued_at-interval '48 hours',
+          expires_at-interval '48 hours','ACTIVE',case when :active then issued_at-interval '48 hours' else null end,
           case when :active then request_hash else null end from ouf_onboarding.managed_profile_budget_session where job_id=:j
         """).param("id",expired).param("active",activated).param("j",j).update();
     db.sql("update ouf_onboarding.file_profile_job set recovery_session_id=:s,state=:state,completed_at=null,generation=generation+1,lock_version=lock_version+1 where job_id=:j")
         .param("s",expired).param("state",activated?"READY":"FAILED").param("j",j).update();
     if(activated)db.sql("update ouf_onboarding.managed_file_asset set status='STAGED' where asset_id=:a").param("a",a).update();
   }
-  @Test void hoursExpiredSessionStopsBeforeAnotherAttemptAndRetainsCumulativeFive(){
+  @Test void activatedSessionContinuesAfter48Hours(){
     UUID a=asset(),j=failed(a);expiredSessionFixture(a,j,true);
-    assertThat(files.claimProfile("worker",Duration.ofMinutes(2),Instant.now())).isEmpty();
-    assertThat(files.profileJob(a,j)).containsEntry("attempts",5).containsEntry("state","FAILED").containsEntry("failure_class","EXHAUSTED");
-    assertThat(card(a,j)).containsEntry("sessionState","EXHAUSTED");
+    assertThat(card(a,j)).containsEntry("profile",ManagedProfileJobs.RECOVERY_PROFILE)
+        .containsEntry("startWithinSeconds",900).doesNotContainKeys("maximumAttempts","maximumElapsedSeconds");
+    assertThat(db.sql("select profile,start_within_seconds from ouf_onboarding.managed_profile_budget_session where state='ACTIVE'")
+        .query().singleRow()).containsEntry("profile",ManagedProfileJobs.RECOVERY_PROFILE).containsEntry("start_within_seconds",900);
+    for(int n=6;n<=9;n++){
+      var attempt=claim();
+      assertThat(attempt).containsEntry("attempts",n);
+      files.failProfile(j,"same-worker",generation(attempt),"ONB_FILE_PROFILE_FAILED","Gateway object read failed with status 503",Duration.ZERO,true);
+      due(j);
+    }
+    assertThat(claim()).containsEntry("attempts",10).containsEntry("state","RUNNING");
+    assertThat(card(a,j)).containsEntry("sessionState","ACTIVE");
   }
   @Test void expiredUnstartedGrantCannotBeResumedAndNextGrantIsAnotherExplicitSession(){
     UUID a=asset(),j=failed(a);expiredSessionFixture(a,j,false);var before=card(a,j);

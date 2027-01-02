@@ -13,7 +13,7 @@ test('trusted review UI compares geometry and scalar values, submits exact evide
     if(!file){res.writeHead(404).end();return;}
     res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-    res.end(fs.readFileSync(path.join(root,file)));
+    res.end(require('./ths-asset.cjs')(file));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const browser=await chromium.launch({headless:true});
@@ -36,7 +36,7 @@ test('trusted review UI compares geometry and scalar values, submits exact evide
     assert.equal(await page.locator('#submit').isDisabled(),true);
     await page.unroute('**/api/udp/**');
     await page.route('**/api/udp/**',route=>route.fulfill({status:403,json:{code:'DENIED'}}));
-    await page.goto(`${base}/trusted-human/r2f?kind=geometry&id=${id}`);await page.getByRole('status').filter({hasText:'Non hai i permessi'}).waitFor();assert.equal(await page.locator('#decision').isHidden(),true);
+    await page.goto(`${base}/trusted-human/r2f?kind=geometry&id=${id}`);await page.getByRole('status').filter({hasText:'Accesso negato'}).waitFor();assert.equal(await page.locator('#decision').isHidden(),true);
     await page.unroute('**/api/udp/**');
     const scalar={conflictId:id,objectId:id,state:'OPEN',currentRevision:'canonical-old',propertyIri:'name',policyRef:'policy://authority/1',csrfToken:'scalar-token',candidates:[{contributionId:'one',sourceId:'registry',value:'<img src=x onerror=alert(1)>',provenance:{source:'registry'}},{contributionId:'two',sourceId:'survey',value:'Second',provenance:{source:'survey'}}]};
     await page.route('**/api/udp/**',route=>route.fulfill(route.request().method()==='POST'?{status:409,json:{code:'STALE'}}:{json:scalar}));

@@ -85,8 +85,7 @@ test('50b-B02 offers abort alone when required and reconciles a lost response wi
   assert.match(await page.locator('#effects').innerText(), /non ha fornito un riepilogo completo/);
   await page.getByRole('radio', {name: /Interrompi/}).check();
   await page.locator('#confirm').click();
-  await page.getByRole('status').filter({hasText: 'Esito della decisione da verificare'}).waitFor();
-  await page.getByRole('button', {name: 'Rileggi lo stato'}).click();
+  // A lost decision triggers a GET automatically.
   await page.getByRole('status').filter({hasText: 'Lo stato è cambiato'}).waitFor();
   assert.equal(await page.locator('#run-state').innerText(), 'Interrotto');
   assert.equal(await page.locator('#decision').isHidden(), true);
@@ -105,7 +104,7 @@ test('50b-B03 rejects invalid links, hides denied runs and reuses the session-ex
   await page.getByRole('status').filter({hasText: 'non identifica'}).waitFor();
   assert.equal(reads, 0);
   await page.goto(url);
-  await page.getByRole('status').filter({hasText: 'non è disponibile per il tuo account'}).waitFor();
+  await page.getByRole('status').filter({hasText: 'Accesso negato'}).waitFor();
   assert.equal(await page.locator('#run').isHidden(), true);
   status = 401;
   await page.reload();

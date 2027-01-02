@@ -99,10 +99,12 @@ public record AcquisitionLimits(int maxRows, int maxColumns, int maxCellChars, i
     if ("SHEET".equals(profile.get("unitKind")) || "LAYER".equals(profile.get("unitKind")))
       return unitMeasures((String) profile.get("unitKind"), profile, columns);
     var metadata = ManagedReviewSnapshot.child(profile, "metadata");
-    Object rows = metadata.get("rows");
+    Object rows = metadata.get("acquisitionRows");
+    if (rows == null) rows = metadata.get("rows");
     if (rows == null) rows = profile.get("rowCount");
     if (rows == null) rows = profile.get("featureCount");
-    return measures(rows, columns, metadata.get("maxCellChars"));
+    Object chars = metadata.get("acquisitionMaxCellChars");
+    return measures(rows, columns, chars == null ? metadata.get("maxCellChars") : chars);
   }
 
   Measurements unitMeasures(String kind, Map<?,?> evidence, int columns) {

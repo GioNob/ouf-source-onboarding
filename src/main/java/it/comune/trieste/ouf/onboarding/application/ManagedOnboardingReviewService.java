@@ -22,7 +22,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ManagedOnboardingReviewService {
   public static final String PREPARE="ouf.managed-source.onboarding.review.prepare";
   public static final String READ="ouf.managed-source.onboarding.read";
+  @org.springframework.beans.factory.annotation.Autowired
+  private org.springframework.beans.factory.ObjectProvider<RowPublication> publications;
+  private RowPublication rowPublication(){return publications==null?null:publications.getIfAvailable();}
   private final JdbcClient db;
+  @org.springframework.beans.factory.annotation.Autowired(required=false)
+  private RowCsvPractice csv;
   private final OnboardingService onboarding;
   private final ManagedFileService files;
   @org.springframework.beans.factory.annotation.Autowired private SourceApiService apiSources;
@@ -33,12 +38,24 @@ public class ManagedOnboardingReviewService {
   private final TransactionTemplate tx;
   private final ManagedValueMapPreparation valueMaps;
   private final AcquisitionLimits acquisitionLimits;
+  public record RowModelBinding(String contract,String batchId,String analysisId) {
+    public RowModelBinding {
+      RowJson.require(RowV2.CONTRACT.equals(contract) && batchId!=null && batchId.matches("[a-f0-9]{64}")
+          && analysisId!=null && UUID.fromString(analysisId).toString().equals(analysisId),"ROW_BINDING");
+    }
+  }
   public record Prepare(String sourceId,UUID onboardingVersionId,long expectedVersion,
       String commandKey,ManagedFileExecutionProposal.Proposal executionProposal,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       String candidateAction,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      SourceUnitProfiles.Reference unitProfileRef) {
+      SourceUnitProfiles.Reference unitProfileRef,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      RowModelBinding rowModelBinding) {
+    public Prepare(String sourceId,UUID version,long expectedVersion,String key,ManagedFileExecutionProposal.Proposal proposal,
+        String action,SourceUnitProfiles.Reference pin){
+      this(sourceId,version,expectedVersion,key,proposal,action,pin,null);
+    }
     public Prepare(String sourceId,UUID version,long expectedVersion,String key,ManagedFileExecutionProposal.Proposal proposal,String action){
       this(sourceId,version,expectedVersion,key,proposal,action,null);
     }
@@ -100,6 +117,14 @@ public class ManagedOnboardingReviewService {
         ||request.expectedVersion()<0||request.expectedVersion()>9007199254740991L)
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
     url(request.onboardingVersionId()); // Validate delivery configuration before any mutation.
+    if (csv!=null && csv.contains(request.onboardingVersionId())) {
+      requireManagedOwner(p,request.sourceId());
+      return csv.prepare(p,request,hashes.of(request));
+    }
+    var publicationPin=request.unitProfileRef();
+    var binding=request.rowModelBinding();
+    if(binding!=null && (rowPublication()==null || request.candidateAction()!=null || publicationPin==null
+        || !"table:0".equals(publicationPin.unitRef())))throw fail(HttpStatus.CONFLICT,"ROW_BINDING");
     if(request.unitProfileRef()!=null && SourceApiSchema.UNIT_REF.equals(request.unitProfileRef().unitRef())) {
       var selected=apiSources.verify(request.unitProfileRef(),p.tenantId(),p.subjectId());
       var version=ownedVersion(p,request.sourceId(),request.onboardingVersionId());
@@ -116,9 +141,14 @@ public class ManagedOnboardingReviewService {
       var evidence=files.evidenceFor(extraction);
       if(!selected.assetId().toString().equals(selection.get("assetId")) || !selected.profileId().toString().equals(selection.get("fileProfileId"))
           || !pin.unitRef().equals(ManagedFileService.unitRef(evidence)))throw fail(HttpStatus.CONFLICT,"ONB_UNIT_SELECTION_CHANGED");
-      if(selected.pin()==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
+      // The configured ROW rule binds the retained source, not its MCP projection.
+      publicationPin=selected.pin()!=null ? selected.pin()
+          : files.retainedUnit(evidence,pin);
+      if(selected.pin()==null && binding==null)request=new Prepare(request.sourceId(),request.onboardingVersionId(),request.expectedVersion(),request.commandKey(),
           request.executionProposal(),request.candidateAction());
     }
+    if(rowPublication()!=null && request.candidateAction()==null)
+      rowPublication().prepare(p,ownedVersion(p,request.sourceId(),request.onboardingVersionId()),files,publicationPin,binding,request.expectedVersion());
     String fingerprint=hashes.of(request);
     if(request.candidateAction()!=null && (!Set.of("WITHDRAW","RESTART_DRAFT").contains(request.candidateAction())
         ||request.executionProposal()!=null))throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_REQUEST_INVALID");
@@ -302,7 +332,7 @@ public class ManagedOnboardingReviewService {
         @SuppressWarnings("unchecked") var extraction=(Map<String,Object>)upgraded.get("extractionProfile");
         @SuppressWarnings("unchecked") var runtime=(Map<String,Object>)extraction.get("runtime");
         @SuppressWarnings("unchecked") var chosen=(Map<String,Object>)extraction.get("selection");
-        chosen.put("unitProfileRef",request.unitProfileRef().asMap());
+        chosen.put("unitProfileRef",evidence.get("unitProfileRef"));
         for(String field:List.of("unitRef","unitKind","readParameters"))runtime.put(field,evidence.get(field));
         configuration=upgraded;
       }
@@ -314,7 +344,11 @@ public class ManagedOnboardingReviewService {
       Map<String,Object> current,Map<String,Object> draft,Map<String,Object> verified){
     var actor=new OnboardingService.Actor(p.subjectId(),"HUMAN_USER",Set.of(PREPARE));
     long version=request.expectedVersion();
-    if(request.executionProposal()!=null){
+    if(rowPublication()!=null){
+      draft=rowPublication().attach(p,request.onboardingVersionId(),version,draft);
+      if(verified!=null)verified=rowPublication().attach(p,request.onboardingVersionId(),version,verified);
+    }
+    if(request.executionProposal()!=null || draft.containsKey("rowModel")){
       current=onboarding.patchVersion(request.sourceId(),request.onboardingVersionId(),version,draft,actor,correlation);
       version=((Number)current.get("lock_version")).longValue();
     }
@@ -375,6 +409,28 @@ public class ManagedOnboardingReviewService {
         .ifPresent(id->files.requireTenantOwner(id,p.tenantId(),p.subjectId()));
   }
 
+  private void closeCandidate(UUID version,String hash){
+    db.sql("update ouf_onboarding.onboarding_version set state='REJECTED',configuration_hash=:h,frozen_at=coalesce(frozen_at,clock_timestamp()),lock_version=lock_version+1,updated_at=clock_timestamp() where onboarding_version_id=:v")
+        .param("v",version).param("h",hash).update();
+    valueMaps.cancel(version);
+    db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where onboarding_version_id=:v and status='CREATED'")
+        .param("v",version).update();
+    db.sql("update ouf_onboarding.managed_onboarding_review set readiness_generation=readiness_generation+1,readiness_lease_until=null where onboarding_version_id=:v")
+        .param("v",version).update();
+  }
+
+  /** The file of these open candidates has expired. Their source is free again for a new upload. The caller holds their locks. */
+  void closeExpired(Collection<UUID> versions){
+    db.sql("""
+        select onboarding_version_id,source_id from ouf_onboarding.onboarding_version v
+        where onboarding_version_id in (:versions) and state in ('DRAFT','IN_REVIEW')
+          and not exists(select from ouf_onboarding.csv_practice p where p.practice_id=v.onboarding_version_id)
+        """).param("versions",versions).query().listOfRows().forEach(row->{
+          var version=(UUID)row.get("onboarding_version_id");
+          closeCandidate(version,hashes.of(onboarding.version((String)row.get("source_id"),version).get("configuration")));
+        });
+  }
+
   private Map<String,Object> recoverCandidate(PrincipalContext p,Prepare request,String fingerprint,
       Map<String,Object> review,String correlation){
     String source=request.sourceId();
@@ -423,13 +479,7 @@ public class ManagedOnboardingReviewService {
           var envelope=onboarding.previewPublication(current);
           if(envelope.exceedsLimit())onboarding.auditEnvelopeWithdrawal(source,version,actor,correlation,envelope);
         }
-        db.sql("update ouf_onboarding.onboarding_version set state='REJECTED',configuration_hash=:h,frozen_at=coalesce(frozen_at,clock_timestamp()),lock_version=lock_version+1,updated_at=clock_timestamp() where onboarding_version_id=:v")
-            .param("v",version).param("h",hash).update();
-        valueMaps.cancel(version);
-        db.sql("update ouf_onboarding.approval_challenge set status='INVALIDATED' where onboarding_version_id=:v and status='CREATED'")
-            .param("v",version).update();
-        db.sql("update ouf_onboarding.managed_onboarding_review set readiness_generation=readiness_generation+1,readiness_lease_until=null where onboarding_version_id=:v")
-            .param("v",version).update();
+        closeCandidate(version,hash);
       }
       case "RESTART_DRAFT" -> {
         // Only the latest never-published lineage can restart. Active parents use revision.prepare.
@@ -530,7 +580,17 @@ public class ManagedOnboardingReviewService {
       return SourceApiNext.registration(apiSources.readSource(p.tenantId(),p.subjectId(),source));
     }
     requireLatestOwner(p,source,version);
+    if (csv!=null && csv.contains(version)) {
+      visibleReviews(p,source,version);
+      return csv.latest(p,source,version);
+    }
     return readAuthorized(p,source,version,ifObservationVersion);
+  }
+
+  /** The state alone of a CSV practice, for an owner reading that has its own permission. */
+  Optional<ManagedMcpObservation.State> csvState(PrincipalContext p,String source,UUID version) {
+    if (csv==null || !csv.contains(version)) return Optional.empty();
+    return Optional.of(csv.state(p,source,version));
   }
 
   public boolean mayReadApiLatest(PrincipalContext p,String source) {
@@ -599,6 +659,7 @@ public class ManagedOnboardingReviewService {
   @Transactional(isolation=Isolation.REPEATABLE_READ)
   public Map<String,Object> read(PrincipalContext p,String source,UUID version,String ifObservationVersion){
     authorize(p,READ,"READ",source,version);
+    if (csv!=null && csv.contains(version)) return csv.read(p,source,version);
     return readAuthorized(p,source,version,ifObservationVersion);
   }
 
@@ -693,6 +754,12 @@ public class ManagedOnboardingReviewService {
     if("REJECTED".equals(current.get("state"))&&db.sql("select exists(select 1 from ouf_onboarding.managed_candidate_recovery where candidate_id=:v and operation='WITHDRAW')")
         .param("v",current.get("onboarding_version_id")).query(Boolean.class).single())result.put("candidateDisposition","WITHDRAWN");
     result.put("humanApprovalRequired",!Set.of("APPROVED","ACTIVE","SUPERSEDED").contains(current.get("state")));
+    UploadedFileExpiry.file(db,(UUID)current.get("onboarding_version_id")).ifPresent(file->files.expiry(List.of(file)).values().stream()
+        .filter(expiry->!"SCHEDULED".equals(expiry.get("phase"))).forEach(expiry->result.put("fileExpiry",expiry)));
+    // Closed by the expiry of its file: nobody refused it.
+    if("REJECTED".equals(current.get("state"))&&result.get("fileExpiry") instanceof Map<?,?> expiry&&"EXPIRED".equals(expiry.get("phase"))
+        &&!db.sql("select exists(select from ouf_onboarding.approval_decision where onboarding_version_id=:v)")
+            .param("v",current.get("onboarding_version_id")).query(Boolean.class).single())result.put("candidateDisposition","WITHDRAWN");
     if(review!=null){
       if(!Objects.equals(review.get("configuration_hash"),current.get("configuration_hash")))
         throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_CONFIGURATION_DRIFT");
@@ -725,8 +792,8 @@ public class ManagedOnboardingReviewService {
     if("REJECTED".equals(current.get("state"))&&review!=null){
       if(!"WITHDRAWN".equals(result.get("candidateDisposition"))){
         notes=db.sql("select review_feedback::text from ouf_onboarding.approval_decision where onboarding_version_id=:v and review_outcome='CHANGES_REQUESTED'")
-            .param("v",current.get("onboarding_version_id")).query(String.class).optional().orElse("[]");
-        if(!"[]".equals(notes))result.put("state","CHANGES_REQUESTED");
+            .param("v",current.get("onboarding_version_id")).query(String.class).optional().filter(value->!"[]".equals(value)).orElse(null);
+        if(notes!=null)result.put("state","CHANGES_REQUESTED");
       }
       latestRefusal=db.sql("select not exists(select 1 from ouf_onboarding.onboarding_version where source_id=:s and version>:n)")
           .param("s",current.get("source_id")).param("n",current.get("version")).query(Boolean.class).single();
@@ -753,7 +820,8 @@ public class ManagedOnboardingReviewService {
           -(session?((Number)budget.get("session_base_attempts")).longValue():0));
       value.put("sessionId",budget.get("readiness_session_id"));value.put("decisionRef",budget.get("decision_ref"));
       value.put("budgetExpiresAt",budget.get("budget_deadline"));
-      value.put("budgetExhausted",Boolean.TRUE.equals(budget.get("budget_exhausted")));
+      value.put("budgetExhausted",requiresHumanBudget(budget));
+      value.put("alertOpen",Boolean.TRUE.equals(budget.get("budget_exhausted")) && !"ACTIVE".equals(budget.get("readiness_phase")));
       value.put("counterLineageVerified",Boolean.TRUE.equals(budget.get("budget_lineage_valid")));
       boolean approved=!envelopeBlocked&&!result.containsKey("provenancePublicationBlocked")
           &&approvedReview(current,result.get("challengeStatus"));
@@ -762,14 +830,21 @@ public class ManagedOnboardingReviewService {
       value.put("leased",Boolean.TRUE.equals(budget.get("leased")));
       value.put("delayed",Boolean.TRUE.equals(budget.get("delayed")));
       String reason=budgetGrantReason(current,budget);
-      boolean available=approved&&reason!=null;
+      boolean available=approved&&reason!=null&&requiresHumanBudget(budget);
       value.put("humanBudgetGrantAvailable",available);
       if(available)value.put("reconciledBudgetReason",reason);
       value.put("newBudgetProfile",Map.of("profile","managed-review-recovery.v1","maximumAttempts",3,"maximumElapsedSeconds",900));
       value.put("requiresAuthenticatedHumanResume",true);result.put("activationProgress",value);
     }
+    if (Set.of("APPROVED","REVOKED","SUPERSEDED").contains(current.get("state")))
+      RowPeriodicInstall.status(db,(UUID)current.get("onboarding_version_id")).ifPresent(state->{
+        result.put("installMessage",RowPeriodicInstall.message(state));
+        result.put("activationProgress",Map.of("leased",!RowPeriodicInstall.stopped(state),
+            "humanActivationAllowed",false,"requiresAuthenticatedHumanResume",false,"installState",state));
+      });
     var fields=ManagedMcpObservation.version(result,SourceRevisionService.revisionEligible(db,current));
-    String validator=hashes.of(Arrays.asList(fields,notes,latestRefusal));
+    // Never make an observation validator a digest of a private THS comment.
+    String validator=hashes.of(List.of(CodelistChatProjection.workflow(fields),notes!=null,latestRefusal));
     fields.put("observationVersion",validator);
     return new Observation(fields,notes,latestRefusal,validator);
   }
@@ -787,7 +862,7 @@ public class ManagedOnboardingReviewService {
           "onboardingVersionId",result.get("onboardingVersionId"),"expectedVersion",result.get("lockVersion"),
           "newCommandKeyRequired",true));
     if(observation.feedback()!=null)
-      result.put("reviewFeedback",onboarding.retainedJson(observation.feedback(),List.class));
+      result.put("changesRequested",true);
     if(observation.latestRefusal()&&(observation.feedback()!=null||Boolean.TRUE.equals(result.get("sameFileRedraftAllowed")))){
       var current=loadVersion.get();
       var selection=ManagedReviewSnapshot.child(ManagedReviewSnapshot.child(ManagedReviewSnapshot.object(current.get("configuration")),"extractionProfile"),"selection");
@@ -807,14 +882,116 @@ public class ManagedOnboardingReviewService {
     authorize(p,"ouf.onboarding.configuration.write","COMMAND",String.valueOf(review.get("source_id")),(UUID)review.get("onboarding_version_id"));
     return review;
   }
-  @Transactional public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
+  private UUID csvReview(PrincipalContext p,UUID challenge) {
+    if (csv==null) return null;
+    UUID id=csv.challenge(p.tenantId(),challenge).orElse(null);
+    if (id!=null) {
+      String source=db.sql("select source_id from ouf_onboarding.csv_practice where practice_id=:p").param("p",id)
+          .query(String.class).single();
+      authorize(p,"ouf.onboarding.configuration.write","COMMAND",source,id);
+    }
+    return id;
+  }
+  public Map<String,Object> humanMeanings(PrincipalContext p,UUID challenge,RowCsvMeanings.Command command) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    try { return csv.meanings(p,challenge,id,command); }
+    catch (IllegalArgumentException invalid) {
+      String code=RowCsvAccess.PERSONAL.equals(invalid.getMessage())?RowCsvAccess.PERSONAL:RowCsvMeanings.SELECTION;
+      throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+          org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,code,code);
+    }
+  }
+
+  public Map<String,Object> humanAccess(PrincipalContext p,UUID challenge,RowCsvAccess.Command command) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    try { return csv.access(p,challenge,id,command); }
+    catch (IllegalArgumentException invalid) {
+      if (RowV2.INVALID_SELECTION.equals(invalid.getMessage()) || RowCsvAccess.PERSONAL.equals(invalid.getMessage())
+          || RowCsvAccess.CONFLICT.equals(invalid.getMessage()))
+        throw new it.comune.trieste.ouf.onboarding.domain.DomainFailure(
+            org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,invalid.getMessage(),invalid.getMessage());
+      throw invalid;
+    }
+  }
+
+  /** The values of the file, for the trusted page only: no other route may call this. */
+  public com.fasterxml.jackson.databind.node.ObjectNode humanValues(PrincipalContext p,UUID challenge,int from) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    return csv.values(p,challenge,id,from);
+  }
+
+  /** The rows of a card, for the trusted page only: no other route may call these. */
+  public com.fasterxml.jackson.databind.node.ObjectNode humanRows(PrincipalContext p,UUID challenge,Integer line) {
+    return csv.rowSheet(p,challenge,rowReview(p,challenge),line);
+  }
+
+  public Map<String,Object> humanContinueVisible(PrincipalContext p,UUID challenge,int version,int revision,UUID receipt) {
+    return csv.continueVisible(p,challenge,rowReview(p,challenge),version,revision,receipt);
+  }
+
+  public byte[] humanRowList(PrincipalContext p,UUID challenge) { return csv.rowList(p,challenge,rowReview(p,challenge)); }
+
+  public Map<String,Object> humanRowChoice(PrincipalContext p,UUID challenge,RowCsvChoices.Command command) {
+    return csv.rows(p,challenge,rowReview(p,challenge),command);
+  }
+
+  /** The practice whose file has no row that can enter: there is no card yet. */
+  public com.fasterxml.jackson.databind.node.ObjectNode humanRefusedRows(PrincipalContext p,UUID practice,Integer line) {
+    if (csv==null || !csv.contains(practice)) throw new SecurityException();
+    return csv.rowSheet(p,null,practice,line);
+  }
+
+  public Map<String,Object> humanRefusedRowAnswer(PrincipalContext p,UUID practice,RowCsvChoices.Command command) {
+    if (csv==null || !csv.contains(practice)) throw new SecurityException();
+    return csv.answerRows(p,practice,command);
+  }
+
+  public byte[] humanRefusedRowList(PrincipalContext p,UUID practice) {
+    if (csv==null || !csv.contains(practice)) throw new SecurityException();
+    return csv.rowList(p,null,practice);
+  }
+
+  private UUID rowReview(PrincipalContext p,UUID challenge) {
+    UUID id=csvReview(p,challenge);
+    if (id==null) throw new SecurityException();
+    return id;
+  }
+
+  /** Only the card read after CSV resolution and authorization uses CSV error handling. */
+  public static final class CsvCardFailure extends RuntimeException {
+    private CsvCardFailure(RuntimeException cause) { super("CSV card read failed",cause); }
+    @Override public RuntimeException getCause() { return (RuntimeException)super.getCause(); }
+  }
+
+  public Map<String,Object> humanCard(PrincipalContext p,UUID challenge){
+    UUID id=csvReview(p,challenge);
+    if (id!=null) {
+      try { return csv.card(p,challenge,id); }
+      catch (RuntimeException failure) { throw new CsvCardFailure(failure); }
+    }
+    var checked=humanReview(p,challenge);
+    var prior=onboarding.version((String)checked.get("source_id"),(UUID)checked.get("onboarding_version_id"));
+    if(Set.of("IN_REVIEW","APPROVED").contains(prior.get("state")))
+      verifyRowRelease(p,ManagedReviewSnapshot.object(prior.get("configuration")));
+    return tx.execute(status -> humanCardLocked(p,challenge,prior));
+  }
+
+  private Map<String,Object> humanCardLocked(PrincipalContext p,UUID challenge,Map<String,Object> prior){
     var review=humanReview(p,challenge);
     String source=String.valueOf(review.get("source_id"));
     UUID versionId=(UUID)review.get("onboarding_version_id");
+    var file=UploadedFileExpiry.file(db,versionId);
+    file.ifPresent(id->UploadedFileExpiry.requireAvailable(db,id));
     var comparison=schemaNotices.getObject().authorizedComparison(p,source,versionId);
     var card=new LinkedHashMap<>(onboarding.approvalCard(challenge));
     var version=onboarding.version(source,versionId);
+    if(!Objects.equals(prior.get("configuration_hash"),version.get("configuration_hash")))throw fail(HttpStatus.CONFLICT,"ROW_STALE_VERSION");
     card.put("onboardingState",version.get("state"));card.put("lockVersion",version.get("lock_version"));
+    var rowLink=ManagedReviewSnapshot.child(ManagedReviewSnapshot.object(version.get("configuration")),"rowModel");
+    if(!rowLink.isEmpty())card.put("rowModel",rowLink.get("model"));
     var progress=receipt(version,review);
     card.put("progress",progress);card.put("onboardingState",progress.get("state"));
     if (onboarding.apiTimeZeroPending((String)version.get("source_id"))) card.put("sourceApiConversation",true);
@@ -822,6 +999,7 @@ public class ManagedOnboardingReviewService {
       card.remove("configuration");
       return card;
     }
+    file.ifPresent(id->files.expiry(List.of(id)).values().forEach(expiry->card.put("fileExpiry",expiry)));
     var snapshot=snapshot(version);
     if(!snapshot.isEmpty())card.put("reviewSnapshot",snapshot);
     comparison.ifPresent(value -> {
@@ -857,7 +1035,10 @@ public class ManagedOnboardingReviewService {
   public record BudgetDecision(String configurationHash,long expectedVersion,long expectedGeneration,
       String commandKey,String reason,int maximumAttempts,int maximumElapsedSeconds){}
   private static boolean transientReadinessCode(Object code){
-    return code instanceof String value && value.matches("ONB_READINESS_(DEPENDENCY_(408|429|502|503|504|UNAVAILABLE)|CAPACITY_PAUSED|INTERRUPTED)");
+    if (!(code instanceof String value)) return false;
+    if (value.matches("ONB_READINESS_DEPENDENCY_[0-9]{3}"))
+      return RowRetry.temporary(Integer.parseInt(value.substring(value.length()-3)));
+    return value.matches("ONB_READINESS_(DEPENDENCY_UNAVAILABLE|CAPACITY_PAUSED|INTERRUPTED)");
   }
   private Map<String,Object> budgetState(UUID challenge){
     return db.sql("""
@@ -873,7 +1054,7 @@ public class ManagedOnboardingReviewService {
           b.base_attempts session_base_attempts,b.maximum_attempts session_maximum_attempts,
           b.maximum_elapsed_seconds session_maximum_seconds,b.issued_at session_issued_at,
           b.expires_at session_expires_at,b.state session_state,b.decision_ref,
-          ((r.readiness_session_id is null and r.readiness_attempts between 0 and 128) or (b.session_id is not null
+          ((r.readiness_session_id is null and r.readiness_attempts>=0) or (b.session_id is not null
             and r.readiness_attempts>=b.base_attempts and b.configuration_hash=r.configuration_hash)) budget_lineage_valid,
           case when r.readiness_session_id is null
             then r.readiness_started_at+interval '24 hours'
@@ -920,10 +1101,16 @@ public class ManagedOnboardingReviewService {
     return availableBudget(state);
   }
 
+  // A refusal may require a new human review. Outages and interrupted leases only slow down.
+  private static boolean requiresHumanBudget(Map<String,Object> state) {
+    return Boolean.TRUE.equals(state.get("budget_exhausted")) &&
+        ("BLOCKED".equals(state.get("readiness_phase")) || humanRecheckCode((String)state.get("readiness_last_code")));
+  }
+
   private static ReadinessDenial availableBudget(Map<String,Object> state){
     if(!Boolean.TRUE.equals(state.get("budget_lineage_valid")))
       return new ReadinessDenial(HttpStatus.CONFLICT,"ONB_READINESS_COUNTER_LINEAGE_UNPROVEN");
-    if(Boolean.TRUE.equals(state.get("budget_exhausted")))return new ReadinessDenial(HttpStatus.CONFLICT,"ONB_READINESS_BUDGET_EXHAUSTED");
+    if(requiresHumanBudget(state))return new ReadinessDenial(HttpStatus.CONFLICT,"ONB_READINESS_BUDGET_EXHAUSTED");
     if(Boolean.TRUE.equals(state.get("delayed")))return new ReadinessDenial(HttpStatus.TOO_MANY_REQUESTS,"ONB_READINESS_BACKOFF");
     return null;
   }
@@ -1022,7 +1209,8 @@ public class ManagedOnboardingReviewService {
     String source=String.valueOf(review.get("source_id"));UUID version=(UUID)review.get("onboarding_version_id");
     var current=onboarding.version(source,version);String hash=String.valueOf(current.get("configuration_hash"));
     if(decision==null||!Objects.equals(decision.configurationHash(),hash)||!Objects.equals(review.get("configuration_hash"),hash))throw fail(HttpStatus.PRECONDITION_FAILED,"ONB_REVIEW_STALE_CARD");
-    if("ACTIVE".equals(current.get("state")))return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
+    if("ACTIVE".equals(current.get("state")) || "APPROVED".equals(current.get("state"))
+        && RowPeriodicInstall.status(db,version).isPresent())return new ActivationClaim(challenge,version,source,hash,((Number)current.get("lock_version")).longValue(),0,Map.of(),receipt(current,review),true,false);
     onboarding.requireCurrentApiRevision(version);
     onboarding.admittedApiCadence(source,version);
     if(!approvedReview(current,onboarding.approvalCard(challenge).get("status")))throw fail(HttpStatus.CONFLICT,"ONB_REVIEW_APPROVAL_REQUIRED");
@@ -1037,7 +1225,7 @@ public class ManagedOnboardingReviewService {
     }
     if(denial!=null)throw denial.failure();
     boolean recheck="PAUSED".equals(state.get("readiness_phase"))&&humanRecheckCode((String)state.get("readiness_last_code"));
-    long generation=db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=coalesce(readiness_started_at,clock_timestamp()),readiness_attempts=readiness_attempts+1,readiness_generation=readiness_generation+1,readiness_phase='CHECKING_COMPATIBILITY',readiness_lease_until=least(clock_timestamp()+interval '60 seconds',cast(:deadline as timestamptz)),readiness_next_at=null,readiness_last_code=null where challenge_id=:c returning readiness_generation").param("c",challenge).param("deadline",state.get("budget_deadline")).query(Long.class).single();
+    long generation=db.sql("update ouf_onboarding.managed_onboarding_review set readiness_started_at=coalesce(readiness_started_at,clock_timestamp()),readiness_attempts=readiness_attempts+1,readiness_generation=readiness_generation+1,readiness_phase='CHECKING_COMPATIBILITY',readiness_lease_until=clock_timestamp()+interval '60 seconds',readiness_next_at=null,readiness_last_code=null where challenge_id=:c returning readiness_generation").param("c",challenge).query(Long.class).single();
     return new ActivationClaim(challenge,version,source,hash,decision.expectedVersion(),generation,(Map<String,Object>)current.get("configuration"),receipt(current,review),false,recheck);
   }
   @Transactional public void activationPhase(ActivationClaim claim,String phase){
@@ -1058,10 +1246,10 @@ public class ManagedOnboardingReviewService {
   @Transactional public void activationFailure(ActivationClaim claim,String code,boolean transientFailure){activationFailure(claim,code,transientFailure,0);}
   @Transactional public void activationFailure(ActivationClaim claim,String code,boolean transientFailure,int retryAfterSeconds){
     String safe=code!=null&&code.matches("[A-Z0-9_]{1,100}")?code:"ONB_READINESS_FAILED";
-    var counts=db.sql("select readiness_attempts from ouf_onboarding.managed_onboarding_review where challenge_id=:c and readiness_generation=:g").param("c",claim.challenge()).param("g",claim.generation()).query(Integer.class).optional();
+    var counts=db.sql("select case when readiness_started_at<=clock_timestamp()-interval '24 hours' then 128 else readiness_attempts end from ouf_onboarding.managed_onboarding_review where challenge_id=:c and readiness_generation=:g").param("c",claim.challenge()).param("g",claim.generation()).query(Integer.class).optional();
     if(counts.isEmpty())return;
     int base=switch(counts.get()){case 1->5;case 2->15;case 3->60;case 4->300;default->900;};
-    int delay=Math.max(retryAfterSeconds,java.util.concurrent.ThreadLocalRandom.current().nextInt(Math.max(1,base*4/5),base*6/5+1));
+    int delay=Math.max(retryAfterSeconds,base==900?900:java.util.concurrent.ThreadLocalRandom.current().nextInt(base,base*6/5+1));
     db.sql("update ouf_onboarding.managed_onboarding_review set readiness_phase=:p,readiness_lease_until=null,readiness_next_at=case when :retry then clock_timestamp()+make_interval(secs=>:delay) else null end,readiness_last_code=:code where challenge_id=:c and readiness_generation=:g and readiness_lease_until>clock_timestamp()")
         .param("p",transientFailure?"PAUSED":"BLOCKED").param("retry",transientFailure).param("delay",delay).param("code",safe).param("c",claim.challenge()).param("g",claim.generation()).update();
   }
@@ -1149,14 +1337,57 @@ public class ManagedOnboardingReviewService {
     return receipt(current,review);
   }
 
-  public record Feedback(String section,String target,String comment){}
+  public record Feedback(String section,String target,String comment,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String agentNote) {
+    public Feedback(String section,String target,String comment) { this(section,target,comment,null); }
+
+    boolean validNote() {
+      if (agentNote!=null && (comment!=null || agentNote.isBlank())) return false;
+      String text=agentNote!=null?agentNote:comment;
+      return text==null || text.length()<=500
+          && text.chars().noneMatch(c->Character.isISOControl(c) && c!='\n' && c!='\r' && c!='\t');
+    }
+  }
   public record Decision(String configurationHash,long expectedVersion,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
       List<Feedback> reviewFeedback,
       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-      String comparisonFingerprint){
-    public Decision(String hash,long version){this(hash,version,null,null);}
-    public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null);}
+      String comparisonFingerprint,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      String termReviewFingerprint,
+      @com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=ConsentField.class)
+      com.fasterxml.jackson.databind.JsonNode consentExpiresAt,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      List<Integer> shownLinkOrdinals,
+      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+      Boolean confirmReplacement){
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms,
+                    com.fasterxml.jackson.databind.JsonNode consent,List<Integer> links){
+      this(hash,version,feedback,comparison,terms,consent,links,null);
+    }
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms,
+                    com.fasterxml.jackson.databind.JsonNode consent){
+      this(hash,version,feedback,comparison,terms,consent,null);
+    }
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison,String terms){
+      this(hash,version,feedback,comparison,terms,com.fasterxml.jackson.databind.node.NullNode.instance);
+    }
+    public Decision(String hash,long version){this(hash,version,null,null,null);}
+    public Decision(String hash,long version,List<Feedback> feedback){this(hash,version,feedback,null,null);}
+    public Decision(String hash,long version,List<Feedback> feedback,String comparison){this(hash,version,feedback,comparison,null);}
+  }
+
+  public Map<String,Object> blockCsvReviewTerms(PrincipalContext person,UUID challenge,long version,Map<String,String> issues) {
+    UUID practice=csvReview(person,challenge);
+    if (practice==null) throw new SecurityException();
+    return csv.blockReviewTerms(person,challenge,practice,version,issues);
+  }
+
+  public Map<String,Object> setCsvReviewTermWait(PrincipalContext person,UUID challenge,long version,Map<String,String> issues) {
+    UUID practice=csvReview(person,challenge);
+    if (practice==null) throw new SecurityException();
+    return csv.setReviewTermWait(person,challenge,practice,version,issues);
   }
   private String validateFeedback(Map<String,Object> version,List<Feedback> feedback){
     if(feedback==null||feedback.isEmpty()||feedback.size()>128)throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_INVALID");
@@ -1164,8 +1395,7 @@ public class ManagedOnboardingReviewService {
     for(var note:feedback){
       if(note==null||note.section()==null||!Set.of("FIELD","IDENTITY","SEMANTIC","LIMITS").contains(note.section())
           ||note.target()==null||!ManagedReviewSnapshot.child(snapshot,note.section()).containsKey(note.target())
-          ||!seen.add(List.of(note.section(),note.target()))||note.comment()!=null&&(note.comment().length()>500
-          ||note.comment().chars().anyMatch(c->Character.isISOControl(c)&&c!='\n'&&c!='\r'&&c!='\t')))
+          ||!seen.add(List.of(note.section(),note.target()))||note.agentNote()!=null||!note.validNote())
         throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_FEEDBACK_INVALID");
     }
     String value=onboarding.write(feedback);
@@ -1176,12 +1406,33 @@ public class ManagedOnboardingReviewService {
     if(!Set.of("confirm","reject","changes","activate").contains(action)||decision==null
         ||(!"changes".equals(action)&&decision.reviewFeedback()!=null))
       throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
+    UUID practice=csvReview(p,challenge);
+    if (decision.shownLinkOrdinals()!=null && (practice==null || !"confirm".equals(action)))
+      throw fail(HttpStatus.BAD_REQUEST,RowCsvLinks.INVALID);
+    if (decision.confirmReplacement()!=null && (practice==null || !"confirm".equals(action)))
+      throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
+    if (decision.consentExpiresAt()!=null && !decision.consentExpiresAt().isMissingNode()
+        && !decision.consentExpiresAt().isNull() && (practice==null || !"confirm".equals(action)))
+      throw fail(HttpStatus.BAD_REQUEST,"ONB_REVIEW_ACTION_INVALID");
+    if (practice!=null) return csv.decide(p,challenge,practice,action,decision,authentication);
     if ("confirm".equals(action)) {
       var review=humanReview(p,challenge);
+      verifyRowRelease(p,ManagedReviewSnapshot.object(onboarding.version((String)review.get("source_id"),
+          (UUID)review.get("onboarding_version_id")).get("configuration")));
       schemaNotices.getObject().verifyComparison(p,(String)review.get("source_id"),
           (UUID)review.get("onboarding_version_id"),decision.comparisonFingerprint());
     }
     return tx.execute(status -> applyHumanAction(p,challenge,action,decision,authentication));
+  }
+
+  void checkMapping(ActivationClaim claim) {
+    if (claim.configuration().containsKey("rowModel")) onboarding.checkMapping(claim);
+  }
+
+  void verifyRowRelease(PrincipalContext p,Map<?,?> config) {
+    if(!config.containsKey("rowModel"))return;
+    if(rowPublication()==null)throw fail(HttpStatus.CONFLICT,"ROW_CONTRACT");
+    rowPublication().live(config,p.tenantId());
   }
 
   private Map<String,Object> applyHumanAction(PrincipalContext p,UUID challenge,String action,Decision decision,String authentication) {

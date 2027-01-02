@@ -224,11 +224,11 @@ class XlsxProfileOperationRuntimeTest {
     var unit = files.unitView(null, profile, TENANT, SUBJECT, "UNIT", "sheet:0", 0, 128, null);
     var pin = new SourceUnitProfiles.Reference(profile, ((Number)unit.get("profileVersion")).intValue(), "sheet:0", (String)unit.get("schemaHash"));
     var actor = new OnboardingService.Actor(SUBJECT, "HUMAN_USER");
-    var draft = files.onboardIdempotent(null, null, "edicole-xlsx", "Edicole", "owner", "urn:fixture:class", List.of("core@1"),
-        List.of("codice"), List.of(new ManagedFileService.FieldDecision("codice", "INCLUDE", "OPEN", "urn:fixture:codice", "IDENTITY", null, null, null),
-            new ManagedFileService.FieldDecision("aperta il", "EXCLUDE", "OPEN", null, null, null, null, null)),
-        null, actor, "fixture", "create-1", TENANT, null, null, null, null, pin);
-    var version = onboarding.version("edicole-xlsx", (UUID)draft.get("onboardingVersionId"));
+    var draft=files.onboard(null, null, "edicole-xlsx", "Edicole", "owner", "urn:fixture:class", List.of("core@1"),
+        List.of("codice"), List.of(new ManagedFileService.FieldDecision("codice", "INCLUDE","RESTRICTED", "urn:fixture:codice", "IDENTITY", null, null, null),
+            new ManagedFileService.FieldDecision("aperta il", "EXCLUDE","RESTRICTED", null, null, null, null, null)),
+        null, actor, "fixture", TENANT, null, null, null, null, pin);
+    var version = onboarding.version("edicole-xlsx", (UUID)draft.get("onboarding_version_id"));
     var runtime = (Map<String,Object>)((Map<String,Object>)((Map<String,Object>)version.get("configuration")).get("extractionProfile")).get("runtime");
     // The DRAFT carries exactly what the compiler turns into managed-xlsx-v1 (f1_06): unit, kind and read parameters.
     assertThat(runtime).containsEntry("unitRef", "sheet:0").containsEntry("unitKind", "SHEET")

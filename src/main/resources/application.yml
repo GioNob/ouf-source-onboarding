@@ -6,20 +6,118 @@ spring:
     url: ${OUF_ONB_DB_URL:jdbc:postgresql://127.0.0.1:5432/ouf_onboarding}
     username: ${OUF_ONB_DB_USER}
     password: ${OUF_ONB_DB_PASSWORD}
+    hikari:
+      # Short queries only: compiling one can take seconds, running it takes milliseconds.
+      connection-init-sql: set jit=off
+      initialization-fail-timeout: -1
+      data-source-properties:
+        connectTimeout: 4
+        loginTimeout: 5
   flyway:
     schemas: ouf_onboarding
     default-schema: ouf_onboarding
     create-schemas: true
 management:
   endpoints.web.exposure.include: health,info,metrics,prometheus
-  endpoint.health.probes.enabled: true
+  # StartupAvailability checks the pool without making every health request acquire a connection.
+  health.db.enabled: false
+  endpoint.health:
+    probes.enabled: true
+    group.liveness.include: livenessState
+    group.readiness.include: readinessState,startup
+    # The functions that wait for a file of the installation: names and states only. The rest of the health tells no detail.
+    group.functions:
+      include: configuration,startup
+      show-details: always
+      status.order: DOWN,OUT_OF_SERVICE,INVALID,WAITING,UP
 ouf:
   onboarding:
+    csv-meaning-review-enabled: ${OUF_ONBOARDING_CSV_MEANING_REVIEW_ENABLED:false}
+    file-expiry:
+      default-days: ${OUF_ONB_FILE_EXPIRY_DEFAULT_DAYS:30}
+      notice-days: ${OUF_ONB_FILE_EXPIRY_NOTICE_DAYS:7}
+      min-days: ${OUF_ONB_FILE_EXPIRY_MIN_DAYS:7}
+      max-days: ${OUF_ONB_FILE_EXPIRY_MAX_DAYS:365}
+      standard-retention-ref: ${OUF_ONB_FILE_EXPIRY_STANDARD_RETENTION_REF:retention://managed-files/30d}
+    codelist-doubts.enabled: ${OUF_ONB_CODELIST_DOUBTS_ENABLED:false}
+    open-data:
+      enabled: ${OUF_ONB_OPEN_DATA_ENABLED:false}
+      object-url-enabled: ${OUF_ONB_OPEN_DATA_OBJECT_URL_ENABLED:false}
+    row-control:
+      csv-gateway-cert-sha256: ${OUF_ONB_ROW_CONTROL_CSV_GATEWAY_CERT_SHA256:}
+      enabled: ${OUF_ONB_ROW_CONTROL_ENABLED:false}
+      routes-file: ${OUF_ONB_ROW_CONTROL_ROUTES_FILE:}
+      poll-ms: ${OUF_ONB_ROW_CONTROL_POLL_MS:1000}
+    row-model:
+      meaning-metadata-enabled: ${OUF_ONB_ROW_MODEL_MEANING_METADATA_ENABLED:false}
+      discovery-v2-enabled: ${OUF_ONB_ROW_MODEL_DISCOVERY_V2_ENABLED:false}
+      discovery-proof-url: ${OUF_ONB_ROW_MODEL_DISCOVERY_PROOF_URL:}
+      codelist-v1-enabled: ${OUF_ONB_ROW_CODELIST_V1_ENABLED:false}
+      codelist-v3-enabled: ${OUF_ONB_ROW_CODELIST_V3_ENABLED:false}
+      codelist-v2-enabled: ${OUF_ONB_ROW_CODELIST_V2_ENABLED:false}
+      first-lot-client: ${OUF_ONB_ROW_FIRST_LOT_CLIENT:}
+      first-lot-url: ${OUF_ONB_ROW_FIRST_LOT_URL:}
+      first-lot-token-file: ${OUF_ONB_ROW_FIRST_LOT_TOKEN_FILE:}
+      csv-column-access-v1: ${OUF_ONB_ROW_MODEL_CSV_COLUMN_ACCESS_V1:false}
+      links-choice: ${OUF_ONB_ROW_MODEL_LINKS_CHOICE:false}
+      visibility-enabled: ${OUF_ONB_ROW_MODEL_VISIBILITY_ENABLED:false}
+      visibility-close-seconds: ${OUF_ONB_ROW_MODEL_VISIBILITY_CLOSE_SECONDS:60}
+      visibility-name-claims: ${OUF_ONB_ROW_MODEL_VISIBILITY_NAME_CLAIMS:name,preferred_username}
+      permits-not-before: ${OUF_ONB_ROW_MODEL_PERMITS_NOT_BEFORE:1970-01-01T00:00:00Z}
+      v2-enabled: ${OUF_ONB_ROW_MODEL_V2_ENABLED:false}
+      # One number for the whole installation: OUF_CSV_MAX_ROWS. The own name of the module still wins.
+      csv-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MAX_ROWS:${OUF_CSV_MAX_ROWS:10000}}
+      # What the other modules were installed with, as gateway=N,ingestion=N,udp=N. The lowest number is the one in force.
+      csv-module-max-rows: ${OUF_ONB_ROW_MODEL_CSV_MODULE_MAX_ROWS:}
+      csv-max-cells: ${OUF_ONB_ROW_MODEL_CSV_MAX_CELLS:2000000}
+      csv-lot-bulk-enabled: ${OUF_ONB_ROW_MODEL_CSV_LOT_BULK_ENABLED:false}
+      csv-lot-max-elements: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_ELEMENTS:10000}
+      csv-lot-max-state-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_STATE_BYTES:33554432}
+      csv-lot-max-delivery-bytes: ${OUF_ONB_ROW_MODEL_CSV_LOT_MAX_DELIVERY_BYTES:67108864}
+      csv-page-rows: ${OUF_ONB_ROW_MODEL_CSV_PAGE_ROWS:8192}
+      csv-page-bytes: ${OUF_ONB_ROW_MODEL_CSV_PAGE_BYTES:2097152}
+      csv-reading-max-bytes: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_BYTES:268435456}
+      csv-reading-idle: ${OUF_ONB_ROW_MODEL_CSV_READING_IDLE:PT5M}
+      csv-reading-max-age: ${OUF_ONB_ROW_MODEL_CSV_READING_MAX_AGE:PT30M}
+      csv-row-number-enabled: ${OUF_ONB_ROW_MODEL_CSV_ROW_NUMBER_ENABLED:false}
+      csv-partial-min-readable-per-mille: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_READABLE_PER_MILLE:950}
+      csv-partial-min-values: ${OUF_ONB_ROW_MODEL_CSV_PARTIAL_MIN_VALUES:20}
+      csv-staging-cleanup-enabled: ${OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_ENABLED:false}
+      csv-staging-cleanup-after: ${OUF_ONB_ROW_MODEL_CSV_STAGING_CLEANUP_AFTER:PT24H}
+      csv-schema-version: ${OUF_ONB_ROW_MODEL_CSV_SCHEMA_VERSION:}
+      csv-policy-version: ${OUF_ONB_ROW_MODEL_CSV_POLICY_VERSION:}
+      csv-eligible-from: ${OUF_ONB_ROW_MODEL_CSV_ELIGIBLE_FROM:}
+      ingestion-readers: ${OUF_ONB_ROW_MODEL_INGESTION_READERS:}
+      udp-readers: ${OUF_ONB_ROW_MODEL_UDP_READERS:}
+      catalog-token-file: ${OUF_ONB_ROW_MODEL_CATALOG_TOKEN_FILE:}
+      assess-token-file: ${OUF_ONB_ROW_MODEL_ASSESS_TOKEN_FILE:}
+      assess-token-directory: ${OUF_ONB_ROW_MODEL_ASSESS_TOKEN_DIRECTORY:}
+      workload-client: ${OUF_ONB_ROW_MODEL_WORKLOAD_CLIENT:}
+      gateway-audience: ${OUF_ONB_ROW_MODEL_GATEWAY_AUDIENCE:}
+      gateway-issuer: ${OUF_ONB_ROW_MODEL_GATEWAY_ISSUER:}
+      issuer-public-key: ${OUF_ONB_ROW_MODEL_ISSUER_PUBLIC_KEY:}
+      ingestion-client: ${OUF_ONB_ROW_MODEL_INGESTION_CLIENT:}
+      udp-client: ${OUF_ONB_ROW_MODEL_UDP_CLIENT:}
+      ingestion-next-client: ${OUF_ONB_ROW_MODEL_INGESTION_NEXT_CLIENT:}
+      udp-next-client: ${OUF_ONB_ROW_MODEL_UDP_NEXT_CLIENT:}
+      ingestion-check-url: ${OUF_ONB_ROW_MODEL_INGESTION_CHECK_URL:}
+      udp-check-url: ${OUF_ONB_ROW_MODEL_UDP_CHECK_URL:}
+      distinct-url: ${OUF_ONB_ROW_MODEL_DISTINCT_URL:}
+      codelist-url: ${OUF_ONB_ROW_MODEL_CODELIST_URL:}
+      enabled: ${OUF_ONB_ROW_MODEL_ENABLED:false}
+      semantic-client: ${OUF_ONB_ROW_MODEL_SEMANTIC_CLIENT:}
+      workload-tenant: ${OUF_ONB_ROW_MODEL_WORKLOAD_TENANT:}
+      catalog-url: ${OUF_ONB_ROW_MODEL_CATALOG_URL:}
+      terms-url: ${OUF_ONB_ROW_MODEL_TERMS_URL:}
+      assess-url: ${OUF_ONB_ROW_MODEL_ASSESS_URL:}
+      token-file: ${OUF_ONB_ROW_MODEL_TOKEN_FILE:}
+      profiles-file: ${OUF_ONB_ROW_MODEL_PROFILES_FILE:}
+      units-hash: ${OUF_ONB_ROW_MODEL_V2_UNITS_HASH:}
     units:
       multiple-sources-per-asset: ${OUF_ONB_UNITS_MULTIPLE_SOURCES_PER_ASSET:false}
     source-time-zone: "${OUF_ONBOARDING_SOURCE_TIME_ZONE:}"
     files:
-      media-types: ${OUF_ONBOARDING_FILES_MEDIA_TYPES:text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/geopackage+sqlite3}
+      media-types: ${OUF_ONBOARDING_FILES_MEDIA_TYPES:text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/geopackage+sqlite3,application/zip}
       gpkg:
         geometry-access-label: ${OUF_ONBOARDING_FILES_GPKG_GEOMETRY_ACCESS_LABEL:}
       csv.max-bytes: ${OUF_ONBOARDING_FILES_CSV_MAX_BYTES:10485760}
@@ -47,7 +145,6 @@ ouf:
     default-owner: ${OUF_ONB_DEFAULT_OWNER:}
     wait-max-seconds: ${OUF_ONB_WAIT_MAX_SECONDS:3600}
     handoff-retention-seconds: ${OUF_ONB_HANDOFF_RETENTION_SECONDS:86400}
-    approval-challenge-ttl: PT10M
     semantic:
       gateway-url: ${OUF_ONB_SEMANTIC_GATEWAY_URL:}
       token-file: ${OUF_ONB_SEMANTIC_TOKEN_FILE:}

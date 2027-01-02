@@ -1,10 +1,15 @@
 name: Managed profile canonical authorization catalogue
 on:
   push:
-    paths: ['catalogue/managed-profile-ths-oauth-request-v1.json','tests/test_managed_profile_ths_scope_contract.py','catalogue/r4a-managed-profile-recovery.json','catalogue/r4a-managed-file-intake.json','src/main/resources/authorization/managed-profile-recovery-role-v1.json','src/main/java/it/comune/trieste/ouf/onboarding/api/ManagedProfileRecoveryApi.java','tests/test_managed_profile_recovery_catalogue.py','.github/workflows/managed-profile-recovery-catalogue.yml']
+    paths: ['catalogue/managed-profile-ths-oauth-request-v1.json','tests/test_managed_profile_ths_scope_contract.py','catalogue/r4a-managed-profile-recovery.json','catalogue/r4a-managed-file-intake.json','src/main/resources/authorization/managed-profile-recovery-role-v1.json','src/main/java/it/comune/trieste/ouf/onboarding/api/ManagedProfileRecoveryApi.java','tests/test_managed_profile_recovery_catalogue.py','catalogue/*.json','src/main/java/it/comune/trieste/ouf/onboarding/authorization/ReleaseCapabilityRegistration.java','tests/test_release_catalogues_unique.py','.github/workflows/managed-profile-recovery-catalogue.yml']
   pull_request:
-    paths: ['catalogue/managed-profile-ths-oauth-request-v1.json','tests/test_managed_profile_ths_scope_contract.py','catalogue/r4a-managed-profile-recovery.json','catalogue/r4a-managed-file-intake.json','src/main/resources/authorization/managed-profile-recovery-role-v1.json','src/main/java/it/comune/trieste/ouf/onboarding/api/ManagedProfileRecoveryApi.java','tests/test_managed_profile_recovery_catalogue.py','.github/workflows/managed-profile-recovery-catalogue.yml']
+    paths: ['catalogue/managed-profile-ths-oauth-request-v1.json','tests/test_managed_profile_ths_scope_contract.py','catalogue/r4a-managed-profile-recovery.json','catalogue/r4a-managed-file-intake.json','src/main/resources/authorization/managed-profile-recovery-role-v1.json','src/main/java/it/comune/trieste/ouf/onboarding/api/ManagedProfileRecoveryApi.java','tests/test_managed_profile_recovery_catalogue.py','catalogue/*.json','src/main/java/it/comune/trieste/ouf/onboarding/authorization/ReleaseCapabilityRegistration.java','tests/test_release_catalogues_unique.py','.github/workflows/managed-profile-recovery-catalogue.yml']
 permissions: {contents: read}
+env:
+  # A stalled download stops after a minute, then checkout tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   owner-manifest-role-closure:
     runs-on: ubuntu-24.04
@@ -15,3 +20,5 @@ jobs:
       - run: python3 -I -S -B -m unittest discover -s tests -p test_managed_profile_recovery_catalogue.py -v
 
       - run: python3 -I -S -B -m unittest discover -s tests -p test_managed_profile_ths_scope_contract.py -v
+
+      - run: python3 -I -S -B -m unittest discover -s tests -p test_release_catalogues_unique.py -v

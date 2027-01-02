@@ -178,11 +178,14 @@
           },
           "validFrom": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "formatExclusiveMaximum": "2099-01-01T00:00:00Z"
           },
           "validUntil": {
-            "type": "string",
-            "format": "date-time"
+            "oneOf": [
+              {"const": "UNTIL_REVOKED"},
+              {"type": "string", "format": "date-time", "formatExclusiveMaximum": "2099-01-01T00:00:00Z"}
+            ]
           }
         },
         "oneOf": [

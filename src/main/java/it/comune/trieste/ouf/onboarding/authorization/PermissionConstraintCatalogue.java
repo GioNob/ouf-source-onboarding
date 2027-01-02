@@ -82,7 +82,11 @@ public final class PermissionConstraintCatalogue {
     Assessment assess(String tenant, OufRoleCatalogue.Snapshot before, PermissionProposalService.Change change,
             List<Grant> proposedGrants) {
         var result = new Assessment();
-        var after = change.roleCatalogue() == null ? before : change.roleCatalogue();
+        var after = change.resultingRoles() == null ? before : change.resultingRoles();
+        var changed = new HashSet<String>();
+        for (var entry : change.installation() ? change.entries() : List.of(change)) {
+            if (entry.grantId() != null) changed.add(entry.grantId());
+        }
         if (after != null) {
             var baseline = new HashMap<RolePermission, OufRoleCatalogue.Permission>();
             if (before != null) {
@@ -104,7 +108,7 @@ public final class PermissionConstraintCatalogue {
             // Old direct proposals did not snapshot roles. In that case retain the compiled grant identity.
             if (after != null && grant.grantId().startsWith(OufRoleCatalogue.PREFIX)) continue;
             inspect(result, null, grant.grantId(), grant.capabilityId(), grant.constraints(),
-                    !grant.grantId().equals(change.grantId()));
+                    !changed.contains(grant.grantId()));
         }
         return result;
     }
@@ -112,8 +116,17 @@ public final class PermissionConstraintCatalogue {
     private void inspect(Assessment result, String role, String grantId, String capabilityId,
             GrantConstraints constraints, boolean unchanged) {
         if (constraints == null) return;
-        if (!constraints.allowedDataLabels().isEmpty())
-            check(result, role, grantId, capabilityId, "allowedDataLabels", "dataAccessLabel", unchanged);
+        // Admission is checked without a label. A constrained grant can only
+        // match a separate, labelled resource decision by the data owner.
+        if (!constraints.allowedDataLabels().isEmpty()) {
+            boolean admission = "capability".equals(constraints.resourceType())
+                    && (capabilityId.equals("ouf.onboarding.configuration.read")
+                        || capabilityId.startsWith("urban.") || capabilityId.startsWith("lineage."));
+            if (admission && attributes.containsKey(capabilityId))
+                result.add(new Finding(role, grantId, capabilityId, "allowedDataLabels", "dataAccessLabel",
+                        unchanged ? Kind.INERT_UNCHANGED : null));
+            else check(result, role, grantId, capabilityId, "allowedDataLabels", "dataAccessLabel", unchanged);
+        }
         if (!constraints.allowedDetailLevels().isEmpty())
             check(result, role, grantId, capabilityId, "allowedDetailLevels", "detailLevel", unchanged);
     }

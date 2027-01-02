@@ -32,7 +32,7 @@ class ManagedProfileTransportTest {
     }finally{server.stop(0);}
   }
   @Test void networkClassificationIsTypedAndCannotTrustPrivateExceptionText(){
-    for(var cause:new java.io.IOException[]{new SocketTimeoutException("PRIVATE_CANARY"),new ConnectException("PRIVATE_CANARY")}){
+    for(var cause:new java.io.IOException[]{new SocketTimeoutException("PRIVATE_CANARY"),new java.net.SocketException(),new java.io.EOFException(),new org.apache.hc.core5.http.NoHttpResponseException("fixture"),new ConnectException("PRIVATE_CANARY")}){
       var failure=ManagedFileObjectReadFailure.network(new ResourceAccessException("token=PRIVATE_CANARY",cause));assertThat(failure.retryable()).isTrue();assertThat(failure.getMessage()).doesNotContain("PRIVATE_CANARY");}
     for(var cause:new java.io.IOException[]{new UnknownHostException("PRIVATE_HOST"),new javax.net.ssl.SSLException("PRIVATE_TLS"),new java.io.IOException("SocketTimeoutException PRIVATE")})
       assertThat(ManagedFileObjectReadFailure.network(new ResourceAccessException("PRIVATE",cause)).retryable()).isFalse();

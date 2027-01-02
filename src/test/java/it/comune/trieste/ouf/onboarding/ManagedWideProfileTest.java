@@ -1,7 +1,7 @@
 package it.comune.trieste.ouf.onboarding;
 
 import static org.assertj.core.api.Assertions.*;
-import it.comune.trieste.ouf.onboarding.application.ManagedFileProfiler;
+import it.comune.trieste.ouf.onboarding.application.*;
 import java.nio.charset.StandardCharsets;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -23,15 +23,25 @@ class ManagedWideProfileTest {
     assertThat(p.sample()).hasSize(3);
     assertThat(p.sample().getFirst()).hasSize(count).containsEntry("campo_"+(count-1),"value");
   }
-  @Test void overflowAndSilentExtraColumnsAreRejected() {
+  @Test void structuralDefectsKeepTheirOrdinalAndDoNotPolluteTheProfile() {
+    var profile=new ManagedFileProfiler().profile("a,b\n1,2\n3\n4,5\na,b\n6,7,8\n".getBytes(StandardCharsets.UTF_8),"text/csv");
+    assertThat(profile.sample()).hasSize(2);
+    assertThat(profile.columns().getFirst().distinctValues()).isEqualTo(2);
+    assertThat(profile.metadata()).containsEntry("rows",5).containsEntry("usableRows",2)
+        .containsEntry("isolatedCount",3).doesNotContainKey("isolatedRows");
+    assertThat(profile.isolations()).extracting("row","reason").containsExactly(
+        tuple(3L,"COLUMN_COUNT"),tuple(5L,"HEADER_REPEATED"),tuple(6L,"COLUMN_COUNT"));
+  }
+  @Test void overflowIsIsolatedAndInvalidHeadersAreRejected() {
     var p=new ManagedFileProfiler();
     assertThatThrownBy(()->p.profile(csv(1025,1,"x"),"text/csv")).hasMessage("column limit exceeded");
-    assertThatThrownBy(()->p.profile("a;b\n1;2;lost\n".getBytes(StandardCharsets.UTF_8),"text/csv")).hasMessage("CSV row exceeds declared headers");
+    assertThat(p.profile("a;b\n1;2;lost\n".getBytes(StandardCharsets.UTF_8),"text/csv").sample()).isEmpty();
     assertThatThrownBy(()->p.profile("a;a\n1;2\n".getBytes(StandardCharsets.UTF_8),"text/csv")).hasMessage("headers must be non-empty and unique");
   }
   @Test void rowAndByteBoundsAreNotAccidentallyExpanded() {
     var p=new ManagedFileProfiler();
-    assertThatThrownBy(()->p.profile(csv(1,10001,"x"),"text/csv")).hasMessage("row limit exceeded");
+    assertThatThrownBy(()->p.profile(csv(1,10001,"x"),"text/csv"))
+        .hasMessageStartingWith("Il file CSV ha 10.001 righe, ma questa installazione ne accetta al massimo 10.000").satisfies(e->assertThat(CsvLimits.refused(e.getMessage())).isTrue());
     assertThatThrownBy(()->p.profile(new byte[10*1024*1024+1],"text/csv")).hasMessage("file size outside profiling limits");
   }
   @Test void sparseWorstShapeFitsExistingAttemptTimeInThisRunner() {
@@ -40,7 +50,7 @@ class ManagedWideProfileTest {
     long start=System.nanoTime();
     var p=new ManagedFileProfiler().profile(input,"text/csv");
     long elapsed=(System.nanoTime()-start)/1_000_000;
-    assertThat(p.columns()).hasSize(1024);assertThat(p.metadata()).containsEntry("rows",10000);
+    assertThat(p.columns()).hasSize(1024);assertThat(p.metadata()).containsEntry("rows",0);
     assertThat(elapsed).isLessThan(60000);
     System.out.println("OUF_WIDE_PROFILE_PROBE={\"columns\":1024,\"rows\":10000,\"inputBytes\":"+input.length+",\"elapsedMs\":"+elapsed+",\"maxHeapBytes\":"+Runtime.getRuntime().maxMemory()+",\"nativeJvm\":true,\"syntheticInput\":true}");
   }

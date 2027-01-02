@@ -1,0 +1,24 @@
+[
+  {
+    "ownerRef": "ingestion",
+    "descriptor": {
+      "capabilityId": "ouf.ingestion.onboarding.quarantines.read",
+      "operation": "READ",
+      "requiredScope": "ouf.ingestion.onboarding.quarantines.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  },
+  {
+    "ownerRef": "udp",
+    "descriptor": {
+      "capabilityId": "ouf.udp.lot.onboarding.quarantine.read",
+      "operation": "READ",
+      "requiredScope": "ouf.udp.lot.onboarding.quarantine.read",
+      "allowedActors": [
+        "SERVICE"
+      ]
+    }
+  }
+]

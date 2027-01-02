@@ -84,7 +84,7 @@ test('table review reconciles MCP edits and records per-item Semantic decisions 
         const card = {challenge_id: challenge, status: receipt ? 'DECIDED' : 'OPEN',
           target_content_hash: hash, expires_at: '2999-01-01T00:00:00Z', items};
         return route.fulfill({json: {tableRevision: revision, decisionBytes: 61440,
-          semantic: {allowedActions: ['DECIDE'], card}}});
+          semantic: {state: receipt ? 'DECIDED' : 'UNDER_REVIEW', allowedActions: [receipt ? 'REVISE_ITEMS' : 'WAIT_HUMAN_DECISION'], card}}});
       }
       const cursor = url.searchParams.get('cursor');
       reads.push(cursor);
@@ -277,20 +277,22 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     await page.getByRole('heading',{name:'Stai approvando l’adozione della classe «Luogo di spettacolo» (Performance venue)'}).waitFor();
     assert.match(await page.locator('article dl').innerText(),/Agenzia per l’Italia Digitale \(AgID\)/);
     assert.match(await page.locator('article dl').innerText(),/Descrizione non disponibile nella fonte/);
-    assert.match(await page.locator('.warnings').innerText(),/Licenza mancante/);
-    assert.match(await page.locator('.warnings').innerText(),/Controllare la copertura/);
+    await page.locator('article dl').getByText('Tipo di dato · http://www.w3.org/2001/XMLSchema#string',{exact:true}).waitFor();
+    assert.match(await page.locator('section.warnings').innerText(),/Licenza mancante/);
+    assert.match(await page.locator('section.warnings').innerText(),/Controllare la copertura/);
     assert.equal(await page.getByRole('link',{name:'Consulta la fonte'}).getAttribute('href'),'https://example.org/venues.ttl');
     await page.locator('article input').check();sessionExpired=true;await page.locator('#approve').click();
     await page.getByRole('heading',{name:'Sessione scaduta: accedi di nuovo'}).waitFor();
-    await page.getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
+    await page.getByRole('region',{name:'Accesso richiesto'}).getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
     assert.equal(new URL(page.url()).search,'?challenge='+id);
     assert.match(await page.locator('article output:visible').innerText(),/Approva le proposte selezionate/);
     assert.equal(await page.locator('article input').isChecked(),true);assert.equal(posts.length,0);
     await page.locator('article input[type=checkbox]').check();await page.locator('#approve').click();
     await page.getByRole('status').filter({hasText:'1 decisioni registrate'}).waitFor();
     assert.deepEqual(posts[0].body,{decision:'APPROVED',expectedContentHash:hash});assert.equal(posts[0].csrf,'test-csrf');
-    assert.equal(posts.length,1);assert.equal(await page.locator('#complete').isDisabled(),true);
-    await page.locator('article input[type=checkbox]').check();await page.locator('#complete').click();
+    assert.equal(posts.length,1);assert.equal(await page.locator('#complete').isEnabled(),true);
+    assert.equal(await page.locator('article input[type=checkbox]').isChecked(),true);
+    await page.locator('#complete').click();
     await page.getByText('Stato: ACTIVE',{exact:true}).waitFor();assert.equal(posts.length,2);
     assert.deepEqual(posts[1].body,{approvalDecisionId:id,contentHash:hash});
     await page.reload();await page.locator('article.card').waitFor();assert.equal(posts.length,2);
@@ -301,7 +303,7 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
     await page.locator('article input').check();sessionExpired=true;await page.locator('#approve').click();
     await page.getByRole('button',{name:'Accedi di nuovo'}).waitFor();
     semantic={...semantic,target_content_hash:'d'.repeat(64)};
-    await page.getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
+    await page.getByRole('region',{name:'Accesso richiesto'}).getByRole('button',{name:'Accedi di nuovo'}).click();await page.locator('article.card').waitFor();
     assert.equal(await page.locator('article input').isChecked(),false);assert.equal(posts.length,2);
     await t.test('d084_16 mostra la scheda DATATYPE restituita dal Semantic', async () => {
       const component = {nome:'strade', etichetta:'Strade <img>', tipo:'Testo', cardinalità:'Più valori',
@@ -317,8 +319,8 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
       assert.deepEqual(await table.locator('thead th').allTextContents(), ['Nome','Tipo','Cardinalità','Obbligatorio','Vincoli']);
       assert.deepEqual(await table.locator('tbody tr > *').allTextContents(), ['strade · Strade <img>','Testo','Più valori','Sì','Lunghezza massima 80']);
       assert.equal(await table.locator('img').count(), 0);
-      assert.match(await page.locator('.warnings').innerText(), /Il componente «strade»/);
-      assert.doesNotMatch(await page.locator('.warnings').innerText(), /Licenza/);
+      assert.match(await page.locator('section.warnings').innerText(), /Il componente «strade»/);
+      assert.doesNotMatch(await page.locator('section.warnings').innerText(), /Licenza/);
       await page.getByText('Prima pubblicazione', {exact:true}).waitFor();
       review.versionePrecedente = '1.0';
       const old = {name:'strade',type:'string',cardinality:'MANY',required:false};
@@ -415,7 +417,7 @@ test('workflow HUMAN UI makes no automatic decisions and resumes exact approval 
         } else {
           assert.deepEqual(route.request().postDataJSON(),{configurationHash:'sha256:'+hash,expectedVersion:source.lockVersion});
           if (!route.request().url().endsWith('/activate')) {
-            await route.fulfill({status:412,json:{code:'ONB_REVIEW_STALE_CARD'}});
+            await route.abort('failed');
           } else if (!dependencyCorrected) {
             source.progress.activationProgress=blocked;
             await route.fulfill({status:409,json:{code:blocked.readiness_last_code,detail:'fixture value omitted from the card'}});
@@ -626,14 +628,14 @@ async function semanticBatchReview(browser, base) {
     await choices.nth(0).selectOption('APPROVED');
     await page.getByText('Approvi e pubblichi 2 termini in un solo insieme di pubblicazione. Chiedi modifiche per 1. Rifiuti 0.').waitFor();
     await confirm.click();
-    await page.getByRole('button',{name:'Accedi di nuovo'}).click();
+    await page.getByRole('region',{name:'Accesso richiesto'}).getByRole('button',{name:'Accedi di nuovo'}).click();
     await confirm.waitFor();
     assert.deepEqual(await choices.evaluateAll(fields=>fields.map(field=>field.value)),request.items.map(item=>item.decision));
     assert.equal(await comments.nth(2).inputValue(),request.items[2].comment);
     assert.equal(posts.length,0);
     mode = 'success';
     await confirm.click();
-    const result = /Decisioni registrate: 2 termini pubblicati, 1 con modifiche richieste, 0 rifiutati.*Torna nella chat/;
+    const result = /Decisioni registrate: 2 termini pubblicati, 1 con modifiche richieste, 0 rifiutati.*Torna alla chat e scrivi «fatto»/;
     await page.locator('#status').filter({hasText:result}).waitFor();
     assert.deepEqual(posts,[{body:request,path:'/trusted-human/semantic/api/'+card.challenge_id+'/decision',csrf:'fixture-csrf'}]);
     assert.equal(await choices.count(),0);
@@ -649,11 +651,12 @@ async function semanticBatchReview(browser, base) {
     await comments.nth(2).fill(request.items[2].comment);
     const before = reads;
     await confirm.click();
-    await page.locator('#status').filter({hasText:'THS_WORKFLOW_OWNER_UNAVAILABLE'}).waitFor();
-    assert.equal(reads,before+1);
+    // The answer was lost: the page waits and reads again by itself. The decision is never sent twice.
+    await page.locator('#ths-turn').filter({hasText:'Aspetta qui'}).waitFor();
+    await page.waitForFunction(()=>document.title.includes('Aspetta qui'));
+    while (reads===before) await page.waitForTimeout(50);
     assert.equal(await confirm.isDisabled(),true);
     mode = 'success';
-    await page.locator('#refresh').click();
     await page.locator('article p').filter({hasText:result}).waitFor();
     assert.equal(await confirm.count(),0);
     assert.equal(posts.length,2);
@@ -687,7 +690,7 @@ async function semanticBatchReview(browser, base) {
     current = {...card.items[0],challenge_id:card.items[0].challengeId,reviewBatchId:card.challenge_id,status:'OPEN'};
     await page.goto(base+'/trusted-human/semantic/?challenge='+current.challenge_id);
     await page.getByText('Questa proposta si decide nella revisione del lotto').waitFor();
-    assert.equal(await page.getByRole('button').count(),0);
+    assert.deepEqual(await page.getByRole('button').allTextContents(),['Portami lì','Aggiorna lo stato']);
     assert.equal(await page.getByRole('link',{name:'Apri la revisione del lotto'}).getAttribute('href'),'?challenge='+card.challenge_id);
     assert.deepEqual(errors,[]);
   } finally { await page.close(); }
