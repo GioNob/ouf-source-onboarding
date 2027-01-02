@@ -835,6 +835,8 @@ class PermissionProposalRuntimeTest {
    var mixed=new OufRoleCatalogue.Snapshot(ISSUER,catalogue.roles(),List.of(catalogue.assignments().getFirst(),temporary));
    var assign=new PermissionProposalService.Change("REPLACE_ROLES",null,null,"Operatore",mixed);
    var rolesId=proposals.propose(proposer,assign,"assign-before-renew").proposalId();
+   // D-256: a person has the working day to read the permissions.
+   assertThat(proposals.card(root,rolesId).expiresAt()).isBetween(now.plusSeconds(8*3600-60),now.plusSeconds(8*3600+600));
    proposals.decide(root,rolesId,0,new PermissionProposalService.Confirmation(proposals.card(root,rolesId).proposedHash()),true);
    var renewedUntil=now.plusSeconds(300L*86400);
    var args=json.createObjectNode().put("operation","RENEW_EXPIRY").put("until",renewedUntil.toString());

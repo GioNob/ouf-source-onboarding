@@ -59,8 +59,11 @@ class RowCsvUpdateTest extends RowCsvPracticeFixture {
         .hasMessage("IDEMPOTENCY_CONFLICT");
     var read=JSON.writeValueAsBytes(JSON.createObjectNode().put("selectionRef",ref.toString()));
     assertThat(selection.selection(p.user,read)).isEqualTo(selected);
+    // D-256: with a day-long mandate the person has the working day to choose.
+    when(archive.selectionMandate(any(),eq(plan))).thenReturn(Optional.of(new RowModelArchive.SelectionMandate(UUID.randomUUID(),expiry.plusSeconds(86400))));
     create.put("selectionRevision",2).put("commandKey",UUID.randomUUID().toString());
-    selection.selection(p.user,JSON.writeValueAsBytes(create));
+    assertThat(Instant.parse(selection.selection(p.user,JSON.writeValueAsBytes(create)).get("expiresAt").asText()))
+        .isBetween(expiry.plusSeconds(8*3600-300),expiry.plusSeconds(8*3600));
     assertThat(selection.selection(p.user,read).path("state").asText()).isEqualTo("STALE");
     db.sql("update ouf_onboarding.csv_destination_selection set expires_at=clock_timestamp() where selection_ref=:ref")
         .param("ref",ref).update();

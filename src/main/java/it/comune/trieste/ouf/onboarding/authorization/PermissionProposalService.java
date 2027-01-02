@@ -5,6 +5,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import it.comune.trieste.ouf.authorization.*;
 import it.comune.trieste.ouf.authorization.AuthorizationPolicy.*;
 import it.comune.trieste.ouf.onboarding.domain.*;
+import it.comune.trieste.ouf.onboarding.application.ReviewCardLifetime;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
 import java.time.Instant;
 import java.sql.Timestamp;
 import java.util.*;
@@ -21,6 +24,7 @@ public class PermissionProposalService {
  @org.springframework.beans.factory.annotation.Autowired private CsvDraftRule csv;
  @org.springframework.beans.factory.annotation.Autowired private CsvExecutionRule execution;
  @org.springframework.beans.factory.annotation.Value("${ouf.authorization.renewal.max-days:400}") private int maxDays=400;
+ @Value(ReviewCardLifetime.PROPERTY) private Duration lifetime=Duration.ofHours(8);
  private final PermissionConstraintCatalogue constraints;
  private final CapabilityRevisionRegistry descriptors;
  private final JdbcClient db;private final ObjectMapper json;private final CanonicalHash hash;
@@ -375,7 +379,7 @@ public class PermissionProposalService {
    throw new DomainFailure(HttpStatus.TOO_MANY_REQUESTS,"AUTH_PROPOSAL_LIMIT","AUTH_PROPOSAL_LIMIT",Map.of("retryable",true,"retryAfter",60));
   var beforeRoles=roles.current(p.tenantId());
   var time=now();
-  var expires=time.plusSeconds(900);
+  var expires=time.plus(ReviewCardLifetime.checked(lifetime));
   PolicyBundle proposed;
   if(change.renewal()){
    roles.verifyManagedGrants(active);

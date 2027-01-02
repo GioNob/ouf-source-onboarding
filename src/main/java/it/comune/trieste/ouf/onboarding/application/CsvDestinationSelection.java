@@ -8,6 +8,7 @@ import java.time.*;
 import java.util.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -18,6 +19,7 @@ public final class CsvDestinationSelection {
   private final TransactionTemplate tx;
   private final RowModelArchive archive;
   private final CsvVersionDestinations lists;
+  @Value(ReviewCardLifetime.PROPERTY) private Duration lifetime=Duration.ofHours(8);
 
   CsvDestinationSelection(JdbcClient db,TransactionTemplate tx,RowModelArchive archive,CsvVersionDestinations lists) {
     this.db=db;
@@ -93,9 +95,10 @@ public final class CsvDestinationSelection {
     owned(actor,"""
         insert into ouf_onboarding.csv_destination_selection
           (selection_ref,mandate_ref,plan_id,selection_revision,tenant_id,issuer,subject_id,command_key,expires_at)
-        values(:ref,:m,:plan,:r,:t,:i,:u,:key,least(clock_timestamp()+interval '15 minutes',:expiry))
+        values(:ref,:m,:plan,:r,:t,:i,:u,:key,least(clock_timestamp()+:life*interval '1 second',:expiry))
         on conflict do nothing
         """).param("ref",ref).param("m",mandate.ref()).param("plan",plan).param("r",rev).param("key",key)
+        .param("life",ReviewCardLifetime.checked(lifetime).toSeconds())
         .param("expiry",java.sql.Timestamp.from(mandate.expiry())).update();
     return owned(actor,"select selection_ref from ouf_onboarding.csv_destination_selection where "+OWN+
         " and plan_id=:plan and selection_revision=:r and command_key=:key")
