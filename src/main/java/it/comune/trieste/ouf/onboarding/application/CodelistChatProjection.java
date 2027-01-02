@@ -172,8 +172,10 @@ public final class CodelistChatProjection {
         "ingestionCompatibilityObserved","provenancePublicationBlocked","parentVersionId","parentConfigurationHash",
         "publicationRef","canonicalType","outcomeReceiptRef","publishedDataUrl","visibilityUrl","closedByOther","publicColumns");
     if(body.get("referenceReviewPending") instanceof Boolean pending) out.put("referenceReviewPending",pending);
-    // CSV's executable configuration contains the private pin. Only THS uses it.
-    if (input.has("profileHash") && input.has("revision")) out.remove("configurationHash");
+    // CSV's executable configuration contains the private pin. Its digest leaves only with an open card of
+    // meanings: the analysis binds the external search to it and does not pass it on to the chat.
+    if (input.has("profileHash") && input.has("revision") && !(input.path("humanReviewPending").asBoolean()
+        && "IN_REVIEW".equals(input.path("state").asText()) && input.has("meaningReview"))) out.remove("configurationHash");
     if (body.get("rowOutcome") instanceof RowCsvRowOutcome.Decision decision) {
       out.set("rowOutcome",decision.summary);
       if (decision.reviewUrl!=null) out.put("reviewUrl",decision.reviewUrl);

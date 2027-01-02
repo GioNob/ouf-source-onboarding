@@ -10602,6 +10602,15 @@ class RowCsvPersistenceTest {
     readings("HELD","DRAFT","CSV_REQUIREMENTS_COMPILED","READ_AGAIN");
   }
 
+  // The analysis starts the external search only with the digest of the open card, and the card checks it on delivery.
+  @Test @Tag("columnAccess") @Tag("meanings") void anOpenCardTellsTheAnalysisTheDigestOfItsConfiguration() {
+    meaningCard();
+    var read=CodelistChatProjection.workflow(reviews.read(user,id,scope.practiceRef()));
+    assertThat(read.path("state").asText()).isEqualTo("IN_REVIEW");
+    assertThat(read.path("configurationHash").asText()).matches("sha256:[0-9a-f]{64}").isEqualTo(
+        csv.card(human,UUID.fromString(read.path("challengeId").asText()),scope.practiceRef()).get("configuration_hash"));
+  }
+
   // The latest reading never asked for the analysis: without its mandate it tells the state and nothing else.
   @Test @Tag("columnAccess") @Tag("meanings") void withoutTheMandateTheLatestReadingTellsOnlyTheState() {
     meaningCard();

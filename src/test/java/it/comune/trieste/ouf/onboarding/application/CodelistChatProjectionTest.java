@@ -36,6 +36,20 @@ class CodelistChatProjectionTest {
     assertFalse(CodelistChatProjection.workflow(card).has("reviewRenewal"));
   }
 
+  @Test void onlyAnOpenCardOfMeaningsReturnsTheDigestOfItsConfiguration() {
+    var digest="sha256:"+"c".repeat(64);
+    var card=new HashMap<String,Object>(Map.of("state","IN_REVIEW","humanReviewPending",true,"configurationHash",digest,
+        "profileHash",digest,"revision",1,"meaningReview",Map.of("total",2,"confirmed",1,"settled",false)));
+    assertEquals(digest,CodelistChatProjection.workflow(card).path("configurationHash").asText());
+    for (var closed:List.of(Map.<String,Object>of("state","APPROVED"),Map.<String,Object>of("humanReviewPending",false))) {
+      var other=new HashMap<>(card);
+      other.putAll(closed);
+      assertFalse(CodelistChatProjection.workflow(other).has("configurationHash"));
+    }
+    card.remove("meaningReview");
+    assertFalse(CodelistChatProjection.workflow(card).has("configurationHash"));
+  }
+
   @Test void notesStayInThsEvenWithLegacyChatNotice() {
     for (String section:List.of("FIELD","IDENTITY","SEMANTIC")) {
       var notes=JSON.createArrayNode();
